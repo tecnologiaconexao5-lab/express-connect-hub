@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Search, Plus, Star, ChevronLeft, ChevronRight, Filter, Copy, Check, Eye, Trash2, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { Search, Plus, Star, ChevronLeft, ChevronRight, Filter, Copy, Check, Eye, Trash2, AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,6 +18,7 @@ import { fromPrestadorRow, PrestadorRow } from "@/lib/dbMappers";
 import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
 import { useAuth } from "@/contexts/AuthContext";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
+import { AprovarPrestadorModal } from "./AprovarPrestadorModal";
 
 interface Props {
   onSelect: (p: Prestador) => void;
@@ -64,7 +65,9 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
   const [adminPassword, setAdminPassword] = useState("");
   // E2E-05D — contador de novos cadastros do APP aguardando validação (vem do banco).
   const [appPendingCount, setAppPendingCount] = useState(0);
-  const [aprovandoId, setAprovandoId] = useState<string | null>(null);
+  // Filtro dedicado: apenas cadastros do APP (app_motorista) aguardando validação.
+  const [origemAppPendente, setOrigemAppPendente] = useState(false);
+  const [prestadorAprovar, setPrestadorAprovar] = useState<Prestador | null>(null);
 
   const fetchPrestadores = useCallback(async () => {
     try {
@@ -76,9 +79,10 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
       let dataQuery = supabase.from("prestadores").select("*");
 
       const trimmedBusca = busca.trim();
+      const condicoesBusca: string[] = [];
       if (trimmedBusca) {
         const pattern = `%${trimmedBusca}%`;
-        const orFilter = [
+        condicoesBusca.push(
           `nome_completo.ilike.${pattern}`,
           `cpf_cnpj.ilike.${pattern}`,
           `telefone.ilike.${pattern}`,
@@ -88,14 +92,32 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
           `tipo_parceiro.ilike.${pattern}`,
           `status.ilike.${pattern}`,
           `origem_cadastro.ilike.${pattern}`,
-        ].join(",");
-        countQuery = countQuery.or(orFilter);
-        dataQuery = dataQuery.or(orFilter);
+        );
       }
-      if (statusFilter !== "todos") {
-        // E2E-05D — aceita aliases: 'analise' cobre 'em_analise'; 'ativo' cobre 'aprovado'.
-        countQuery = countQuery.in("status", statusAliases(statusFilter));
-        dataQuery = dataQuery.in("status", statusAliases(statusFilter));
+
+      if (origemAppPendente) {
+        // Filtro exclusivo do banner: só cadastros do APP aguardando validação.
+        // Combina busca + status (analise/em_analise OU nulo) + origem APP numa
+        // ÚNICA chamada .or() — PostgREST não aceita múltiplos parâmetros 'or'.
+        const statusAppAnalise = statusAliases("analise").join(",");
+        const grupos: string[] = [];
+        if (condicoesBusca.length > 0) grupos.push(`or(${condicoesBusca.join(",")})`);
+        grupos.push(`or(status.in.(${statusAppAnalise}),status.is.null)`);
+        grupos.push(`origem_cadastro.eq.app_motorista`);
+        const filtroApp = grupos.length === 1 ? grupos[0] : `and(${grupos.join(",")})`;
+        countQuery = countQuery.or(filtroApp);
+        dataQuery = dataQuery.or(filtroApp);
+      } else {
+        if (condicoesBusca.length > 0) {
+          const orFilter = condicoesBusca.join(",");
+          countQuery = countQuery.or(orFilter);
+          dataQuery = dataQuery.or(orFilter);
+        }
+        if (statusFilter !== "todos") {
+          // E2E-05D — aceita aliases: 'analise' cobre 'em_analise'; 'ativo' cobre 'aprovado'.
+          countQuery = countQuery.in("status", statusAliases(statusFilter));
+          dataQuery = dataQuery.in("status", statusAliases(statusFilter));
+        }
       }
       if (tipoFilter !== "todos") {
         countQuery = countQuery.eq("tipo_parceiro", tipoFilter);
@@ -208,31 +230,18 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
     } finally {
       setIsLoading(false);
     }
-  }, [busca, statusFilter, tipoFilter, regiaoFilter, scoreFilter, page]);
+  }, [busca, statusFilter, tipoFilter, regiaoFilter, scoreFilter, origemAppPendente, page]);
 
-  // Aprovação direta de cadastro vindo do APP do Motorista.
-  const handleAprovarPrestador = async (prestador: Prestador) => {
-    if (!prestador.id || aprovandoId) return;
-    setAprovandoId(prestador.id);
-    try {
-      const { error } = await supabase
-        .from("prestadores")
-        .update({ status: "ativo", liberado_app: true, updated_at: new Date().toISOString() })
-        .eq("id", prestador.id);
-      if (error) throw error;
-
-      toast.success(`Prestador ${prestador.nomeCompleto} aprovado!`, {
-        description: "Cadastro do APP liberado para operar na Rede de Oportunidades.",
-      });
-      await fetchPrestadores();
-    } catch (error) {
-      toast.error("Não foi possível aprovar o prestador.", {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setAprovandoId(null);
-    }
+  // Aprovação de cadastro vindo do APP do Motorista → modal 1-clique
+  // (ativa o prestador, libera permissões, gera credencial e monta o convite WhatsApp).
+  const handleAprovarPrestador = (prestador: Prestador) => {
+    if (!prestador.id) return;
+    setPrestadorAprovar(prestador);
   };
+
+  const handleAprovacaoConcluida = useCallback(async () => {
+    await fetchPrestadores();
+  }, [fetchPrestadores]);
 
   useEffect(() => {
     fetchPrestadores();
@@ -352,7 +361,11 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
             size="sm"
             variant="outline"
             className="ml-auto h-7 text-[11px] border-amber-300 text-amber-800 hover:bg-amber-100"
-            onClick={() => handleFilterChange(setStatusFilter)("analise")}
+            onClick={() => {
+              setOrigemAppPendente(true);
+              setStatusFilter("analise");
+              setPage(1);
+            }}
           >
             Ver em análise
           </Button>
@@ -376,13 +389,38 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         </Button>
       </div>
 
+      {/* Chip do filtro: apenas cadastros do APP aguardando validação */}
+      {origemAppPendente && (
+        <Badge variant="outline" className="gap-1 border-amber-300 bg-amber-50 text-amber-800">
+          📱 Cadastros do APP em análise
+          <button
+            type="button"
+            aria-label="Remover filtro de cadastros do APP"
+            className="rounded-full p-0.5 hover:bg-amber-200"
+            onClick={() => {
+              setOrigemAppPendente(false);
+              setStatusFilter("todos");
+              setPage(1);
+            }}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </Badge>
+      )}
+
       {/* Filtros expandidos */}
       {showFilters && (
         <Card className="border-muted/60 shadow-sm animate-in slide-in-from-top-2 duration-200">
           <CardContent className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
             <div className="space-y-1.5">
               <label className="text-[10px] uppercase font-bold text-muted-foreground">Status</label>
-              <Select value={statusFilter} onValueChange={handleFilterChange(setStatusFilter)}>
+              <Select
+                value={statusFilter}
+                onValueChange={(value) => {
+                  setOrigemAppPendente(false);
+                  handleFilterChange(setStatusFilter)(value);
+                }}
+              >
                 <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="todos">Todos os Status</SelectItem>
@@ -532,14 +570,13 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
                           <Button
                             size="sm"
                             className="h-7 gap-1 bg-emerald-600 px-2 text-[10px] font-bold text-white hover:bg-emerald-700"
-                            disabled={aprovandoId === p.id}
                             onClick={(e) => {
                               e.stopPropagation();
-                              void handleAprovarPrestador(p);
+                              handleAprovarPrestador(p);
                             }}
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            {aprovandoId === p.id ? "Aprovando..." : "Aprovar Prestador"}
+                            Aprovar Prestador
                           </Button>
                         )}
                         <Badge className={`text-[9px] uppercase font-bold px-2 ${STATUS_COR[normalizarStatusPrestador(p.status)] || "bg-gray-100 text-gray-600"}`}>
@@ -765,6 +802,15 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AprovarPrestadorModal
+        prestador={prestadorAprovar}
+        open={!!prestadorAprovar}
+        onOpenChange={(open) => {
+          if (!open) setPrestadorAprovar(null);
+        }}
+        onSuccess={handleAprovacaoConcluida}
+      />
     </div>
   );
 };

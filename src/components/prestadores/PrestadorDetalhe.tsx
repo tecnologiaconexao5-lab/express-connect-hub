@@ -62,6 +62,7 @@ import {
   reativarCandidatoTalent,
 } from "@/services/recrutamento/talentComunicacaoService";
 import { gerirAcessoPrestador, type AcaoGestaoAcessoPrestador } from "@/services/prestadores/gestaoAcessoPrestadorService";
+import { AprovarPrestadorModal } from "./AprovarPrestadorModal";
 
 const BUCKET_PRESTADORES = "documentos_prestadores";
 const DRAFT_KEY = "conexao_prestador_draft";
@@ -273,11 +274,12 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
 
   const [p, setP] = useState<Partial<Prestador>>(getInitialState);
   const [isLoading, setIsLoading] = useState(false);
-  const [emailAcesso, setEmailAcesso] = useState("");
+  const [emailAcesso, setEmailAcesso] = useState((initial?.email || "").trim());
   const [contaAcessoExiste, setContaAcessoExiste] = useState<boolean | null>(null);
   const [consultandoContaAcesso, setConsultandoContaAcesso] = useState(false);
   const [acaoAcessoEmCurso, setAcaoAcessoEmCurso] = useState<AcaoGestaoAcessoPrestador | null>(null);
   const [senhaTemporaria, setSenhaTemporaria] = useState<string | null>(null);
+  const [modalAprovarOpen, setModalAprovarOpen] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
   const initialStateRef = useRef<string>(JSON.stringify(initial || getDefaultPrestador()));
@@ -327,7 +329,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     void gerirAcessoPrestador({ acao: "consultar", prestadorId: p.id })
       .then((resultado) => {
         if (!ativo) return;
-        setEmailAcesso(resultado.email || "");
+        setEmailAcesso((prev) => resultado.email || prev || "");
         setContaAcessoExiste(resultado.contaExiste);
         if (resultado.status) {
           setP((prev) => ({
@@ -2343,7 +2345,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm">Gerenciamento de Acesso</CardTitle>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Painel de ativação e acesso do motorista ao aplicativo. O e-mail de login é independente do contato comercial.
+                  Painel de ativação e acesso do prestador ao aplicativo. O e-mail de login é independente do contato comercial.
                 </p>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -2357,7 +2359,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                         : "border-slate-200 bg-slate-50"
                 }`}>
                   <div>
-                    <p className="text-sm font-bold text-foreground">Status do motorista</p>
+                    <p className="text-sm font-bold text-foreground">Status do prestador</p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {consultandoContaAcesso
                         ? "Sincronizando status e conta de acesso..."
@@ -2368,7 +2370,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                             : statusAcesso === "analise"
                               ? "Aguardando validação antes da ativação."
                               : statusAcesso === "bloqueado"
-                                ? "O acesso está bloqueado e o motorista não pode entrar no aplicativo."
+                                ? "O acesso está bloqueado e o prestador não pode entrar no aplicativo."
                                 : "O cadastro não está liberado para acesso ao aplicativo."}
                     </p>
                   </div>
@@ -2384,7 +2386,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                     {consultandoContaAcesso
                       ? "Verificando"
                       : motoristaAtivo
-                        ? "Motorista Ativo"
+                        ? "Prestador Ativo"
                         : statusAcesso === "ativo"
                           ? "Ativo · acesso pendente"
                           : STATUS_LABEL[statusAcesso] || "Não liberado"}
@@ -2472,20 +2474,11 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       type="button"
                       size="lg"
                       className="gap-2 bg-emerald-600 px-6 text-base font-semibold hover:bg-emerald-700"
-                      onClick={() => void executarAcaoAcesso("ativar_e_gerar_credenciais")}
-                      disabled={
-                        !!acaoAcessoEmCurso ||
-                        consultandoContaAcesso ||
-                        !p.id ||
-                        !emailAcesso.trim()
-                      }
+                      onClick={() => setModalAprovarOpen(true)}
+                      disabled={!!acaoAcessoEmCurso || consultandoContaAcesso || !p.id}
                     >
-                      {acaoAcessoEmCurso === "ativar_e_gerar_credenciais"
-                        ? <Loader2 className="h-5 w-5 animate-spin" />
-                        : <KeyRound className="h-5 w-5" />}
-                      {acaoAcessoEmCurso === "ativar_e_gerar_credenciais"
-                        ? "Ativando e gerando credencial..."
-                        : "Ativar Motorista e Gerar Credencial"}
+                      <KeyRound className="h-5 w-5" />
+                      Ativar Prestador e Gerar Credencial
                     </Button>
                   )}
                 </div>
@@ -3409,6 +3402,22 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AprovarPrestadorModal
+        prestador={p}
+        open={modalAprovarOpen}
+        onOpenChange={setModalAprovarOpen}
+        onSuccess={() => {
+          setP((prev) => ({
+            ...prev,
+            status: "ativo",
+            liberadoApp: true,
+            permissoes: Object.fromEntries(PERMISSOES_APP.map(({ field }) => [field, true])),
+          }));
+          setContaAcessoExiste(true);
+          setIsDirty(true);
+        }}
+      />
     </div>
   );
 };

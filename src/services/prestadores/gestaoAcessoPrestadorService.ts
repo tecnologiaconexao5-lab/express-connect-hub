@@ -28,9 +28,32 @@ interface GestaoAcessoPrestadorError {
   error?: string;
 }
 
+/**
+ * Obtém um access token válido, tentando renovar a sessão antes de cair
+ * para a sessão em memória.
+ */
+async function obterAccessTokenAtual(): Promise<string | null> {
+  try {
+    const { data, error } = await supabase.auth.refreshSession();
+    if (!error && data.session?.access_token) return data.session.access_token;
+  } catch {
+    // Sem refresh token válido — tenta a sessão corrente abaixo.
+  }
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function gerirAcessoPrestador(
   input: GestaoAcessoPrestadorInput,
 ): Promise<GestaoAcessoPrestadorResult> {
+  // Garante um token fresco: o token em memória pode ter expirado e a Edge Function
+  // valida o JWT do usuário (autorizarOperador). Sem isto o invoke devolve 401
+  // "Sessão inválida ou expirada.".
+  const accessToken = await obterAccessTokenAtual();
   const { data, error } = await supabase.functions.invoke<
     GestaoAcessoPrestadorResult | GestaoAcessoPrestadorError
   >("gestao-acesso-prestador", {
@@ -39,6 +62,7 @@ export async function gerirAcessoPrestador(
       prestador_id: input.prestadorId,
       email: input.email,
     },
+    ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
   });
 
   if (error) {

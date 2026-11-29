@@ -50,12 +50,13 @@ describe("Gestão de acesso de prestadores", () => {
     expect(source).toContain("Gerenciamento de Acesso");
     expect(source).toContain("Preferências escolhidas no app");
     expect(source).toContain("Ambos (Contrato e Esporádico)");
-    expect(source).toContain("Ativar Motorista e Gerar Credencial");
-    expect(source).toContain('executarAcaoAcesso("ativar_e_gerar_credenciais")');
+    expect(source).toContain("Ativar Prestador e Gerar Credencial");
+    expect(source).toContain("setModalAprovarOpen(true)");
+    expect(source).toContain("AprovarPrestadorModal");
     expect(source).toContain('executarAcaoAcesso("bloquear")');
     expect(source).toContain('executarAcaoAcesso("reenviar_credenciais")');
     expect(source).toContain("motoristaAtivo ? (");
-    expect(source).toContain("Motorista Ativo");
+    expect(source).toContain("Prestador Ativo");
     expect(source).not.toContain("onClick={liberarAcessoApp}");
     const edge = ler("supabase/functions/gestao-acesso-prestador/index.ts");
     expect(edge).toContain('status: "ativo"');

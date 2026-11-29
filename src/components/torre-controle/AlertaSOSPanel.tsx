@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  History,
   Loader2,
   MapPin,
   Phone,
   ShieldAlert,
   Siren,
+  TestTube,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
@@ -56,6 +58,10 @@ export default function AlertaSOSPanel() {
   const [parecer, setParecer] = useState<ParecerTorre | "">("");
   const [observacaoEncerramento, setObservacaoEncerramento] = useState("");
   const [salvandoEncerramento, setSalvandoEncerramento] = useState(false);
+  const [historicoOpen, setHistoricoOpen] = useState(false);
+  const [historico, setHistorico] = useState<OcorrenciaSegurancaApp[]>([]);
+  const [historicoLoading, setHistoricoLoading] = useState(false);
+  const [simulando, setSimulando] = useState(false);
   const idsConhecidos = useRef<Set<string>>(new Set());
 
   const carregar = useCallback(async () => {
@@ -201,10 +207,50 @@ export default function AlertaSOSPanel() {
     }
   }
 
-  if (loading && ocorrencias.length === 0) return null;
-  if (ocorrencias.length === 0) return null;
+  async function simularAlerta() {
+    setSimulando(true);
+    try {
+      const { data: prestador } = await supabase
+        .from("prestadores")
+        .select("id")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!prestador) {
+        toast.error("Nenhum prestador parceiro cadastrado para simular o alerta.");
+        return;
+      }
+      const { error } = await supabase.from("ocorrencias_seguranca_app").insert({
+        prestador_id: prestador.id,
+        tipo: "sos_emergencia",
+        severidade: "critica",
+        descricao: "Alerta SIMULADO pela Torre de Controle (teste de fluxo).",
+      });
+      if (error) throw error;
+      toast.success("Alerta SOS simulado. O beep e o fluxo de atendimento foram acionados.");
+      await carregar();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível simular o alerta.");
+    } finally {
+      setSimulando(false);
+    }
+  }
+
+  async function abrirHistorico() {
+    setHistoricoOpen(true);
+    setHistoricoLoading(true);
+    try {
+      const dados = await listarOcorrenciasSeguranca({ status: "todos", limite: 200 });
+      setHistorico(dados);
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível carregar o histórico.");
+    } finally {
+      setHistoricoLoading(false);
+    }
+  }
 
   const maisRecente = ocorrencias[0];
+  const semAlertas = ocorrencias.length === 0;
 
   return (
     <>
