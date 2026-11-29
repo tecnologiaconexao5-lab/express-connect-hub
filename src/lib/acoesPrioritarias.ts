@@ -7,6 +7,10 @@ export interface OSData {
   previsaoTermino?: string | null;
   enderecos?: any[];
   localizacaoEntregaJson?: any;
+  created_at?: string;
+  updated_at?: string;
+  /** Status operacional já classificado (etapa do App / programação). */
+  statusOperacional?: string;
 }
 
 export type TipoAcao =
@@ -28,6 +32,10 @@ export interface ActionItem {
   acaoSugerida: string;
   osId?: string;
   tipo: TipoAcao;
+  /** Data/hora de referência do alerta (ISO). */
+  timestamp?: string;
+  /** Status operacional atual da OS (etapa do App / programação). */
+  statusOperacional?: string;
 }
 
 export const PESO_PRIORIDADE: Record<string, number> = { critica: 0, alta: 1, media: 2, baixa: 3 };
@@ -151,6 +159,16 @@ export function gerarAcoesPrioritarias(
       os: "—", cliente: "—", prestador: "—",
       acaoSugerida: "Validar comprovante", tipo: "comprovante_orfao",
     });
+  }
+
+  // Enriquece cada alerta com data/hora e status operacional da OS correspondente.
+  const osPorId = new Map(osAtivas.map((o) => [o.id, o]));
+  for (const item of items) {
+    if (!item.osId) continue;
+    const os = osPorId.get(item.osId);
+    if (!os) continue;
+    item.timestamp = os.updated_at || os.created_at;
+    item.statusOperacional = os.statusOperacional;
   }
 
   items.sort((a, b) => PESO_PRIORIDADE[a.prioridade] - PESO_PRIORIDADE[b.prioridade]);

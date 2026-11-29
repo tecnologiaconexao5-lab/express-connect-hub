@@ -29,6 +29,8 @@ export interface MapLocation {
   currentStage?: string;
   origin?: string;
   destination?: string;
+  /** Torre: operação classificada como "Em Rota" (mesma regra do KPI). */
+  emRota?: boolean;
   /** Roteirizador: cor/id da rota + dados completos da parada. */
   routeColor?: string;
   routeId?: string;
@@ -634,7 +636,7 @@ export default function MapboxMap({
                 </p>
               )}
               {selectedLocation.accuracy != null && (
-                <p className="text-[10px] text-gray-500 mb-0.5">Precisão: ±{selectedLocation.accuracy}m</p>
+                <p className="text-[10px] text-gray-500 mb-0.5">Precisão: ±{Math.round(selectedLocation.accuracy)} m</p>
               )}
               {(() => {
                 const bat = selectedLocation.bateria;

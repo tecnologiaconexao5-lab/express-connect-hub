@@ -2,11 +2,12 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import {
   MapPin, Truck, AlertTriangle, AlertCircle, Clock, CheckCircle, FileX,
   ArrowRight, Activity, Wifi, WifiOff, Navigation, Package,
-  DollarSign, ShieldAlert, RefreshCw, Play, MessageSquare, Inbox,
+  DollarSign, ShieldAlert, RefreshCw, Play, MessageSquare, Inbox, Search,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { supabase } from "@/lib/supabase";
@@ -30,7 +31,7 @@ import { ChatTorrePanel } from "@/components/torre-controle/ChatTorrePanel";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { DetalhesOperacaoSheet } from "@/components/torre-controle/DetalhesOperacaoSheet";
 import { APP_EVENT_TYPES, isAppEventType, eventTypeToLabel, eventTypeToCategory } from "@/components/torre-controle/eventAdapter";
-import { computeGpsState, computeOperationalStatus, computeSlaState, montarMapaAlocacoesPorOS, resolverPosicaoMarcador, montarMarcadorGPS, montarMarcadorAlocacaoSemOS, type AlocacaoSemOS } from "@/components/torre-controle/markerAdapter";
+import { computeGpsState, computeOperationalStatus, computeSlaState, montarMapaAlocacoesPorOS, resolverPosicaoMarcador, montarMarcadorGPS, montarMarcadorAlocacaoSemOS, OPERATIONAL_STATUS_CONFIG, type AlocacaoSemOS } from "@/components/torre-controle/markerAdapter";
 import { buscarAlocacoesSemOS } from "@/services/rastreamento/trackingService";
 import type { TipoEventoTimeline, TimelineEvent } from "@/components/torre-controle/types";
 import { TIMELINE_LABELS, TIMELINE_ICONS, TIMELINE_COLORS, SEVERIDADE_BADGE } from "@/components/torre-controle/timelineVisuals";
@@ -78,6 +79,45 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const isUuid = (valor: string | null | undefined): boolean =>
   !!valor && UUID_REGEX.test(valor);
 
+/**
+ * Regra ÚNICA de "Em Rota" — usada tanto pelo KPI superior quanto pelo filtro
+ * do mapa. Considera o estado operacional classificado + os status/etapas brutas
+ * do App (em_rota, em_deslocamento, viagem_aceita, em_coleta, em_entrega e etapas
+ * ativas). Garante que KPI e filtro mostrem SEMPRE o mesmo número.
+ */
+const STATUS_OPERACIONAL_EM_ROTA = new Set(["em_deslocamento", "em_coleta", "em_entrega"]);
+const TOKENS_EM_ROTA = ["em_rota", "em_deslocamento", "viagem_aceita", "em_coleta", "em_entrega", "saiu_em_rota"];
+
+function estaEmRota(
+  operationalStatus: string | null | undefined,
+  alocStatus: string | null | undefined,
+  etapaApp: string | null | undefined,
+  osStatus: string | null | undefined,
+): boolean {
+  if (operationalStatus && STATUS_OPERACIONAL_EM_ROTA.has(operationalStatus)) return true;
+  const tokens = [alocStatus, etapaApp, osStatus]
+    .filter((t): t is string => typeof t === "string" && t.length > 0)
+    .map((t) => t.toLowerCase());
+  return tokens.some((t) => TOKENS_EM_ROTA.some((k) => t.includes(k)));
+}
+
+/** DD/MM HH:mm em America/Sao_Paulo. */
+const dataHoraCurta = (valor?: string | null): string => {
+  if (!valor) return "";
+  const d = new Date(valor);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .format(d)
+    .replace(",", "");
+};
+
 const timeAgo = (timestamp: string): string => {
   const diffMs = Date.now() - new Date(timestamp).getTime();
   const diffMin = Math.floor(diffMs / 60000);
@@ -116,7 +156,7 @@ interface FiltrosMapaProps {
 const FiltrosMapa = ({ mapFilter, markers, semCoordenadas, onFilterChange }: FiltrosMapaProps) => {
   const filtros = [
     { key: "todas", label: "Todas", count: markers.length, color: "bg-slate-500" },
-    { key: "em_rota", label: "Em Rota", count: markers.filter(m => m.status === "em_rota" || m.status === "em_coleta" || m.status === "em_entrega").length, color: "bg-green-500" },
+    { key: "em_rota", label: "Em Rota", count: markers.filter(m => m.emRota).length, color: "bg-green-500" },
     { key: "gps_ativo", label: "GPS Ativo", count: markers.filter(m => m.gpsState === "atualizado").length, color: "bg-emerald-500" },
     { key: "parados", label: "Parados", count: markers.filter(m => m.status === "parado").length, color: "bg-amber-500" },
     { key: "gps_antigo", label: "GPS Antigo", count: markers.filter(m => m.gpsState === "antigo" || m.gpsState === "muito_antigo").length, color: "bg-orange-500" },
@@ -672,6 +712,8 @@ const TorreControle = () => {
   };
 
   const [mapFilter, setMapFilter] = useState<string>("todas");
+  // Filtro rápido da Timeline por OS ou Prestador.
+  const [timelineBusca, setTimelineBusca] = useState("");
 
   const semCoordenadas = useMemo(
     () => osAtivas.filter(os => !extrairCoordenadasOS(os)),
@@ -679,11 +721,18 @@ const TorreControle = () => {
   );
 
   const osAtivasResolvidas = useMemo(
-    () => osAtivas.map(os => ({
-      ...os,
-      cliente: nomeCliente(os.cliente),
-      prestador: nomePrestador(os.prestador),
-    })),
+    () => osAtivas.map(os => {
+      const alocStatus = (os as any).alocStatus || os.status;
+      const etapaApp = (os as any).etapaApp || null;
+      const hasOcorrencia = os.status === "com ocorrencia";
+      const operationalStatus = computeOperationalStatus(alocStatus, etapaApp, hasOcorrencia);
+      return {
+        ...os,
+        cliente: nomeCliente(os.cliente),
+        prestador: nomePrestador(os.prestador),
+        statusOperacional: OPERATIONAL_STATUS_CONFIG[operationalStatus]?.label || os.status,
+      };
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [osAtivas, nomeClienteMap, nomePrestadorMap]
   );
@@ -748,6 +797,7 @@ const TorreControle = () => {
             currentStage: etapaApp ? APP_EVENT_LABELS_FALLBACK[etapaApp] || etapaApp : null,
             origin: (os as any).origem || null,
             destination: (os as any).destino || null,
+            emRota: estaEmRota(operationalStatus, alocStatus, etapaApp, os.status),
           };
         })
         .filter((m): m is NonNullable<typeof m> => m !== null);
@@ -769,7 +819,10 @@ const TorreControle = () => {
           const posicao = resolverPosicaoMarcador(aloc.id, posicoes);
           const marcador = montarMarcadorAlocacaoSemOS(aloc, posicao || null);
           if (!marcador) return null;
-          return marcador as MapLocation;
+          return {
+            ...(marcador as MapLocation),
+            emRota: estaEmRota(marcador.status, aloc.status, marcador.currentStage || null, null),
+          };
         })
         .filter((m): m is NonNullable<typeof m> => m !== null);
 
@@ -781,7 +834,7 @@ const TorreControle = () => {
   const filteredMarkers = useMemo(
     () => markers.filter(m => {
       if (mapFilter === "todas") return true;
-      if (mapFilter === "em_rota") return m.status === "em_rota" || m.status === "em_coleta" || m.status === "em_entrega";
+      if (mapFilter === "em_rota") return !!m.emRota;
       if (mapFilter === "atrasadas") return m.sla === "atrasado";
       if (mapFilter === "ocorrencias") return m.status === "ocorrencia";
       if (mapFilter === "concluidas") return m.status === "concluida";
@@ -792,6 +845,13 @@ const TorreControle = () => {
       return true;
     }),
     [markers, mapFilter]
+  );
+
+  // Centraliza o veículo no mapa: ao filtrar EM ROTA com um único resultado,
+  // foca esse marcador (selectedLocationId dispara o flyTo no MapboxMap).
+  const mapFocusId = useMemo(
+    () => selectedActionOsId ?? (mapFilter === "em_rota" && filteredMarkers.length === 1 ? filteredMarkers[0].id : undefined),
+    [selectedActionOsId, mapFilter, filteredMarkers],
   );
 
   const mapCounters = useMemo(() => ({
@@ -835,12 +895,9 @@ const TorreControle = () => {
 
   const executiveKpis = useMemo<KpiItem[]>(() => {
     const ativas = osAtivas.filter(o => !isOSConcluida(o.status)).length;
-    // Fonte primária: alocações em rota (independe de o GPS/coordenada existir).
-    // Fallback: marcadores no mapa.
-    const emRota = Math.max(
-      stats.emRota,
-      markers.filter(m => m.status === "em_rota").length,
-    );
+    // "Em Rota" usa EXATAMENTE a mesma regra do filtro do mapa (m.emRota),
+    // garantindo que o número do KPI e o contador do filtro coincidam sempre.
+    const emRota = markers.filter(m => m.emRota).length;
     const emColeta = markers.filter(m => m.status === "em_coleta").length;
     const emEntrega = markers.filter(m => m.status === "em_entrega").length;
     const parados = mapCounters.parados;
@@ -880,6 +937,17 @@ const TorreControle = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [timelineEvents, nomeClienteMap, nomePrestadorMap]
   );
+
+  // Timeline filtrada por OS ou Prestador (busca livre no topo do card).
+  const timelineVisiveis = useMemo(() => {
+    const termo = timelineBusca.trim().toLowerCase();
+    if (!termo) return timelineEventsResolvidos;
+    return timelineEventsResolvidos.filter((e) =>
+      [e.os, e.prestador, e.cliente, e.descricao]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(termo)),
+    );
+  }, [timelineEventsResolvidos, timelineBusca]);
 
   const contextualTimelineEvents = useMemo(
     () => selectedActionItem
@@ -1033,7 +1101,7 @@ const TorreControle = () => {
                 showControls={true}
                 showClustering={true}
                 title="Torre de Controle - Rastreamento"
-                selectedLocationId={selectedActionOsId ?? undefined}
+                selectedLocationId={mapFocusId}
                 onMarkerClick={() => setSelectedActionOsId(null)}
                 onOpenDetails={(loc) => {
                   setSelectedActionOsId(loc.id);
@@ -1070,10 +1138,19 @@ const TorreControle = () => {
                   <CardTitle className="text-base">Timeline Operacional</CardTitle>
                 </div>
                 <Badge variant="secondary" className="text-[10px] uppercase tracking-wider">
-                  {timelineEvents.length} eventos
+                  {timelineBusca.trim() ? `${timelineVisiveis.length}/${timelineEvents.length}` : timelineEvents.length} eventos
                 </Badge>
               </div>
               <CardDescription className="text-xs mt-1">Clique em um evento para abrir a OS</CardDescription>
+              <div className="relative mt-2">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
+                <Input
+                  value={timelineBusca}
+                  onChange={(e) => setTimelineBusca(e.target.value)}
+                  placeholder="Filtrar por OS ou prestador..."
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
             </CardHeader>
             <CardContent className="flex-1 overflow-y-auto p-0 bg-muted/20 min-h-0">
               {timelineLoading && timelineEvents.length === 0 ? (
@@ -1084,11 +1161,15 @@ const TorreControle = () => {
                 <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
                   Nenhum evento registrado
                 </div>
+              ) : timelineVisiveis.length === 0 ? (
+                <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
+                  Nenhum evento para este filtro
+                </div>
               ) : (
                 <div className="relative">
                   {/* Linha vertical conectando eventos */}
                   <div className="absolute left-[27px] top-0 bottom-0 w-[2px] bg-border/60"></div>
-                  {timelineEventsResolvidos.map((event) => {
+                  {timelineVisiveis.map((event) => {
                     const cores = TIMELINE_COLORS[event.tipoEvento];
                     const Icone = TIMELINE_ICONS[event.tipoEvento];
                     const clicavel = event.os !== "—";
@@ -1111,7 +1192,9 @@ const TorreControle = () => {
                                 {TIMELINE_LABELS[event.tipoEvento]}
                               </span>
                             </span>
-                            <span className="text-[10px] text-muted-foreground font-mono tabular-nums">{timeAgo(event.timestamp)}</span>
+                            <span className="text-[10px] text-muted-foreground font-mono tabular-nums whitespace-nowrap shrink-0">
+                              {dataHoraCurta(event.timestamp)} · {timeAgo(event.timestamp)}
+                            </span>
                           </span>
                           <span className="text-xs font-medium leading-tight truncate block">{event.descricao}</span>
                           <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5 truncate">

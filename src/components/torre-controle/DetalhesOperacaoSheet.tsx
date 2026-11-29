@@ -15,6 +15,7 @@ import { supabase } from "@/lib/supabase";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
 import { obterPosicaoAtual, obterPosicaoAtualPorAlocacao, TrackingPosition } from "@/services/rastreamento/trackingService";
 import { buscarPOD, PODData } from "@/services/podService";
+import { resolverMidiaPod } from "@/services/comprovantes/podMediaService";
 import { obterLabelStatus, obterClasseBadgeStatus } from "@/components/operacao/escalaStatus";
 import { TimelineEvent } from "./types";
 import { ActionItem, ComprovantePendente, calcularRiscoOperacional } from "@/lib/acoesPrioritarias";
@@ -41,6 +42,42 @@ const timeAgo = (timestamp: string): string => {
   const diffH = Math.floor(diffMin / 60);
   if (diffH < 24) return `${diffH}h`;
   return `${Math.floor(diffH / 24)}d`;
+};
+
+/** Rótulos das etapas do App do Motorista (usados no cabeçalho e no painel). */
+const ETAPA_APP_LABEL: Record<string, string> = {
+  viagem_aceita: "Viagem aceita",
+  cheguei_coleta: "Chegou na coleta",
+  carregamento_iniciado: "Carregamento iniciado",
+  carregamento_finalizado: "Carregamento finalizado",
+  romaneio_informado: "Romaneio informado",
+  foto_romaneio: "Foto do romaneio",
+  km_inicial_informado: "KM inicial",
+  saiu_em_rota: "Saiu em rota",
+  chegou_entrega: "Chegou na entrega",
+  descarregamento_iniciado: "Descarga iniciada",
+  descarga_finalizada: "Descarga finalizada",
+  km_final_informado: "KM final",
+  assinatura_capturada: "Assinatura",
+  pod_registrado: "POD registrado",
+  servico_finalizado: "Serviço finalizado",
+};
+
+/** Formata DD/MM HH:mm em America/Sao_Paulo. */
+const dataHoraCurta = (valor?: string | null): string => {
+  if (!valor) return "";
+  const d = new Date(valor);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .format(d)
+    .replace(",", "");
 };
 
 interface AlocacaoRow {
@@ -101,6 +138,116 @@ interface DetalhesOperacaoSheetProps {
   resolverPrestador?: (id?: string | null) => string;
 }
 
+interface DeliveryProofRow {
+  id: string;
+  status?: string | null;
+  receiver_name?: string | null;
+  receiver_document?: string | null;
+  receiver_relationship?: string | null;
+  photo_url?: string | null;
+  foto_canhoto_url?: string | null;
+  signature_url?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  gps_accuracy?: number | null;
+  observation?: string | null;
+  delivered_at?: string | null;
+  created_at?: string | null;
+  pin?: string | null;
+  foto_entrega_resolvida?: string | null;
+  foto_canhoto_resolvida?: string | null;
+  assinatura_resolvida?: string | null;
+}
+
+interface VolumeMovimentoRow {
+  id: string;
+  tipo_evento: string;
+  foto_path?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  observacao?: string | null;
+  registrado_em: string;
+  foto_resolvida?: string | null;
+}
+
+interface VolumeOSRow {
+  id: string;
+  status_atual: string;
+}
+
+interface EvidenciasOS {
+  proofs: DeliveryProofRow[];
+  movimentos: VolumeMovimentoRow[];
+  volumes: VolumeOSRow[];
+}
+
+interface EtapaEvidenciaProps {
+  numero: number;
+  titulo: string;
+  descricao: string;
+  concluida: boolean;
+  horario?: string | null;
+  fotos?: { url: string; label: string }[];
+  coords?: { lat?: number | null; lng?: number | null; accuracy?: number | null } | null;
+  detalhes?: { label: string; value: string }[];
+}
+
+function EtapaEvidencia({ numero, titulo, descricao, concluida, horario, fotos = [], coords, detalhes = [] }: EtapaEvidenciaProps) {
+  const fotosValidas = fotos.filter((f) => f.url);
+  return (
+    <div className={`rounded-xl border p-3 ${concluida ? "border-emerald-200 bg-emerald-50/40" : "border-dashed border-slate-300 bg-muted/10"}`}>
+      <div className="flex items-center gap-2">
+        <span className={`h-6 w-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${concluida ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-600"}`}>
+          {numero}
+        </span>
+        <p className="text-sm font-semibold">{titulo}</p>
+        <Badge className={`ml-auto text-[9px] ${concluida ? "bg-emerald-500 text-white" : "bg-amber-400 text-amber-950"}`}>
+          {concluida ? "Concluído" : "Aguardando envio pelo App"}
+        </Badge>
+      </div>
+      <p className="text-[11px] text-muted-foreground mt-0.5">{descricao}</p>
+      {concluida ? (
+        <div className="mt-2 space-y-2">
+          {horario && (
+            <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+              <Clock className="w-3 h-3" /> {dataHoraCurta(horario)}
+            </p>
+          )}
+          {detalhes.length > 0 && (
+            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+              {detalhes.map((d) => (
+                <div key={d.label} className="min-w-0">
+                  <p className="text-[9px] uppercase tracking-wider text-muted-foreground">{d.label}</p>
+                  <p className="font-medium truncate">{d.value}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {coords && (coords.lat != null || coords.lng != null) && (
+            <p className="text-[10px] text-muted-foreground flex items-center gap-1">
+              <MapPin className="w-3 h-3" />
+              {coords.lat != null ? Number(coords.lat).toFixed(6) : "—"}, {coords.lng != null ? Number(coords.lng).toFixed(6) : "—"}
+              {coords.accuracy != null ? ` · ±${Math.round(Number(coords.accuracy))} m` : ""}
+            </p>
+          )}
+          {fotosValidas.length > 0 && (
+            <div className="grid grid-cols-2 gap-2">
+              {fotosValidas.map((f) => (
+                <a key={f.label} href={f.url} target="_blank" rel="noreferrer" className="block">
+                  <img src={f.url} alt={f.label} className="w-full max-h-44 object-cover rounded-lg border" loading="lazy" />
+                  <span className="text-[9px] text-muted-foreground">{f.label}</span>
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <p className="mt-2 text-[11px] text-amber-700">Aguardando envio pelo App</p>
+      )}
+    </div>
+  );
+}
+
 export function DetalhesOperacaoSheet({
   osId,
   open,
@@ -123,6 +270,8 @@ export function DetalhesOperacaoSheet({
   const [tracking, setTracking] = useState<TrackingPosition | null>(null);
   const [composicao, setComposicao] = useState<ComposicaoFinanceiraRow | null>(null);
   const [osFull, setOsFull] = useState<Record<string, any> | null>(null);
+  const [evidencias, setEvidencias] = useState<EvidenciasOS>({ proofs: [], movimentos: [], volumes: [] });
+  const [evidenciasLoading, setEvidenciasLoading] = useState(false);
 
   const alocacaoAtiva = useMemo(
     () => alocacoes.find(a => a.status !== "cancelada" && a.status !== "recusada") || alocacoes[0] || null,
@@ -199,6 +348,89 @@ export function DetalhesOperacaoSheet({
       .maybeSingle();
     if (data) setComposicao(data as ComposicaoFinanceiraRow);
   }
+
+  // Marcos de comprovação do App (delivery_proofs + volume_movimentacoes).
+  async function fetchEvidencias() {
+    if (!osId) return;
+    setEvidenciasLoading(true);
+    try {
+      const alocacaoId = alocacaoAtiva?.id;
+
+      // delivery_proofs: tenta por operation_id (sempre existe) e por os_id (se houver).
+      const proofsMap = new Map<string, DeliveryProofRow>();
+      const coletarProofs = async (builder: PromiseLike<any>) => {
+        try {
+          const { data } = await builder;
+          for (const row of ((data as DeliveryProofRow[]) || [])) {
+            if (row?.id) proofsMap.set(row.id, row);
+          }
+        } catch {
+          // Coluna/registro ausente — ignora e segue com a outra fonte.
+        }
+      };
+      if (alocacaoId) {
+        await coletarProofs(
+          supabase.from("delivery_proofs").select("*").eq("operation_id", alocacaoId).order("created_at", { ascending: false }),
+        );
+      }
+      if (!alocSemOSId) {
+        await coletarProofs(
+          supabase.from("delivery_proofs").select("*").eq("os_id", osId).order("created_at", { ascending: false }),
+        );
+      }
+      const proofsRaw = Array.from(proofsMap.values());
+      const proofs = await Promise.all(
+        proofsRaw.map(async (r) => {
+          const [foto, canhoto, assinatura] = await Promise.all([
+            resolverMidiaPod(r.photo_url),
+            resolverMidiaPod(r.foto_canhoto_url),
+            resolverMidiaPod(r.signature_url),
+          ]);
+          return {
+            ...r,
+            foto_entrega_resolvida: foto,
+            foto_canhoto_resolvida: canhoto,
+            assinatura_resolvida: assinatura,
+          } as DeliveryProofRow;
+        }),
+      );
+
+      // volume_movimentacoes + os_volumes da OS (só quando há OS real).
+      let movimentosRaw: VolumeMovimentoRow[] = [];
+      let volumes: VolumeOSRow[] = [];
+      if (!alocSemOSId) {
+        try {
+          const [movRes, volRes] = await Promise.all([
+            supabase
+              .from("volume_movimentacoes")
+              .select("*")
+              .eq("ordem_servico_id", osId)
+              .order("registrado_em", { ascending: true }),
+            supabase.from("os_volumes").select("id, status_atual").eq("ordem_servico_id", osId),
+          ]);
+          movimentosRaw = (movRes.data as VolumeMovimentoRow[]) || [];
+          volumes = (volRes.data as VolumeOSRow[]) || [];
+        } catch {
+          // Tabelas/colunas opcionais ausentes — mantém o painel de provas.
+        }
+      }
+      const movimentos = await Promise.all(
+        movimentosRaw.map(async (m) => ({ ...m, foto_resolvida: await resolverMidiaPod(m.foto_path) })),
+      );
+
+      setEvidencias({ proofs, movimentos, volumes });
+    } catch (e) {
+      console.warn("[Evidências] Falha ao carregar marcos do App:", e);
+    } finally {
+      setEvidenciasLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !osId) return;
+    void fetchEvidencias();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, osId, alocacaoAtiva?.id]);
 
   const liveTracking = useMemo(() => {
     if (!osId) return null;
@@ -320,6 +552,21 @@ export function DetalhesOperacaoSheet({
     return { label: "SLA no Prazo", cls: "bg-emerald-500 text-white" };
   }, [isConcluida, isAtrasada, selectedOSData]);
 
+  // Status exibido no cabeçalho: reflete a operação REAL (etapa do App / status
+  // da programação) e nunca mostra "pendente" quando a OS já está em andamento.
+  const statusExibicao = useMemo(() => {
+    const osStatusRaw = String((osForm as any)?.status || "").trim();
+    if (isConcluida) return { label: "Concluída", cls: "bg-emerald-500 text-white" };
+    if (isAtrasada) return { label: "Atrasada", cls: "bg-rose-500 text-white" };
+    if (etapaApp) return { label: ETAPA_APP_LABEL[etapaApp] || etapaApp, cls: "bg-indigo-500 text-white" };
+    if (alocacaoAtiva?.status) return { label: obterLabelStatus(alocacaoAtiva.status), cls: "bg-blue-500 text-white" };
+    const norm = osStatusRaw.toLowerCase();
+    if (!osStatusRaw || norm === "pendente" || norm === "em_analise" || norm === "rascunho") {
+      return { label: "Em andamento", cls: "bg-blue-500 text-white" };
+    }
+    return { label: osStatusRaw, cls: "bg-blue-500 text-white" };
+  }, [isConcluida, isAtrasada, etapaApp, alocacaoAtiva, osForm]);
+
   const InfoRow = ({ icon, label, value, mono }: { icon: React.ReactNode; label: string; value: string; mono?: boolean }) => (
     <div className="flex items-center gap-3 py-2 border-b border-border/30 last:border-0">
       <span className="w-7 h-7 rounded-lg bg-muted/30 flex items-center justify-center text-muted-foreground shrink-0">
@@ -356,25 +603,70 @@ export function DetalhesOperacaoSheet({
     return [];
   }, [osForm, osFull]);
 
-  if (!osId) return null;
+  // ===== Marcos de Comprovação Operacional (Evidências) =====
+  const chegadaEvidencia = useMemo(
+    () =>
+      evidencias.movimentos.find((m) => m.tipo_evento === "conferencia_coleta") ||
+      evidencias.movimentos.find((m) => m.tipo_evento === "carregamento") ||
+      null,
+    [evidencias.movimentos],
+  );
 
-  const etapaLabel: Record<string, string> = {
-    viagem_aceita: "Viagem aceita",
-    cheguei_coleta: "Chegou na coleta",
-    carregamento_iniciado: "Carregamento iniciado",
-    carregamento_finalizado: "Carregamento finalizado",
-    romaneio_informado: "Romaneio informado",
-    foto_romaneio: "Foto do romaneio",
-    km_inicial_informado: "KM inicial",
-    saiu_em_rota: "Saiu em rota",
-    chegou_entrega: "Chegou na entrega",
-    descarregamento_iniciado: "Descarga iniciada",
-    descarga_finalizada: "Descarga finalizada",
-    km_final_informado: "KM final",
-    assinatura_capturada: "Assinatura",
-    pod_registrado: "POD registrado",
-    servico_finalizado: "Serviço finalizado",
-  };
+  const retiradaEvidencia = useMemo(
+    () => evidencias.movimentos.find((m) => m.tipo_evento === "carregamento") || null,
+    [evidencias.movimentos],
+  );
+
+  const volumesResumo = useMemo(() => {
+    const total = evidencias.volumes.length;
+    const conferidos = evidencias.volumes.filter((v) => v.status_atual && v.status_atual !== "aguardando_coleta").length;
+    return { total, conferidos };
+  }, [evidencias.volumes]);
+
+  const entregaEvidencia = useMemo(() => {
+    const prova = evidencias.proofs.find(
+      (p) => p.foto_entrega_resolvida || p.foto_canhoto_resolvida || p.assinatura_resolvida || p.delivered_at,
+    );
+    if (prova) {
+      return {
+        foto: prova.foto_entrega_resolvida || null,
+        canhoto: prova.foto_canhoto_resolvida || null,
+        assinatura: prova.assinatura_resolvida || null,
+        recebedor: prova.receiver_name || null,
+        documento: prova.receiver_document || null,
+        pin: prova.pin || null,
+        quando: prova.delivered_at || prova.created_at || null,
+        status: prova.status || null,
+        coords: { lat: prova.latitude, lng: prova.longitude, accuracy: prova.gps_accuracy },
+      };
+    }
+    if (pod) {
+      return {
+        foto: pod.foto_entrega_url || null,
+        canhoto: pod.foto_canhoto_url || null,
+        assinatura: pod.assinatura_url || null,
+        recebedor: pod.nome_recebedor || null,
+        documento: pod.documento_recebedor || null,
+        pin: null,
+        quando: pod.data_hora_entrega || null,
+        status: pod.status || null,
+        coords: { lat: pod.latitude, lng: pod.longitude, accuracy: undefined },
+      };
+    }
+    return null;
+  }, [evidencias.proofs, pod]);
+
+  const ocorrenciasEvidencia = useMemo(() => {
+    const movs = evidencias.movimentos.filter((m) =>
+      ["recusa", "retorno_base", "divergencia"].includes(m.tipo_evento),
+    );
+    const proofs = evidencias.proofs.filter((p) =>
+      ["not_delivered", "delivered_with_note", "recusado", "devolucao"].includes(String(p.status || "").toLowerCase()),
+    );
+    return { movs, proofs };
+  }, [evidencias]);
+
+  if (!osId) return null;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -386,13 +678,9 @@ export function DetalhesOperacaoSheet({
               <SheetTitle className="text-base">
                 {selectedActionItem?.os || osForm?.numero || (alocSemOSId ? `Alocação ${alocSemOSId.slice(0, 8)}` : `OS-${osId.slice(0, 8)}`)}
               </SheetTitle>
-              {isConcluida ? (
-                <Badge className="bg-emerald-500 text-white text-[10px]">Concluída</Badge>
-              ) : isAtrasada ? (
-                <Badge className="bg-rose-500 text-white text-[10px]">Atrasada</Badge>
-              ) : (
-                <Badge className="bg-blue-500 text-white text-[10px]">Em andamento</Badge>
-              )}
+              <Badge className={`${statusExibicao.cls} text-[10px]`}>
+                {statusExibicao.label}
+              </Badge>
               {selectedActionItem && (
                 <Badge
                   className={`text-[10px] ${
@@ -437,16 +725,6 @@ export function DetalhesOperacaoSheet({
                   ? <Badge className={gpsBadgeInfo.cls}>{gpsBadgeInfo.label}</Badge>
                   : <Badge className="bg-rose-500 text-white">GPS Offline</Badge>
               )}
-              {selectedActionItem?.prioridade && (
-                <Badge className={
-                  selectedActionItem.prioridade === "critica" ? "bg-rose-600 text-white"
-                  : selectedActionItem.prioridade === "alta" ? "bg-orange-500 text-white"
-                  : selectedActionItem.prioridade === "media" ? "bg-yellow-500 text-white"
-                  : "bg-slate-400 text-white"
-                }>
-                  {selectedActionItem.prioridade}
-                </Badge>
-              )}
               <Badge className={pendenciasCount > 0 ? "bg-amber-500 text-white" : "bg-emerald-500 text-white"}>
                 {pendenciasCount > 0 ? (
                   <>
@@ -485,7 +763,7 @@ export function DetalhesOperacaoSheet({
                   <TabsTrigger
                     key={t.value}
                     value={t.value}
-                    className="rounded-none border-b-2 border-transparent data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent px-3 py-2.5 text-[11px] font-semibold gap-1.5 shrink-0"
+                    className="rounded-none border-b-2 border-transparent px-3 py-2.5 text-[11px] font-semibold gap-1.5 shrink-0 text-slate-600 hover:text-slate-900 hover:bg-transparent data-[state=active]:border-orange-500 data-[state=active]:text-orange-700 data-[state=active]:bg-orange-50 data-[state=active]:shadow-none"
                   >
                     <t.icon className="w-3.5 h-3.5" />
                     {t.label}
@@ -530,12 +808,12 @@ export function DetalhesOperacaoSheet({
                   <div>
                     <SectionDivider title="Status da Operação" />
                     <InfoRow icon={<Package className="w-4 h-4" />} label="OS" value={selectedActionItem?.os || osForm?.numero || `OS-${osId.slice(0, 8)}`} />
-                    <InfoRow icon={<Gauge className="w-4 h-4" />} label="Status OS" value={osForm?.status || "—"} />
+                    <InfoRow icon={<Gauge className="w-4 h-4" />} label="Status Operacional" value={statusExibicao.label} />
                     {alocacaoAtiva && (
                       <InfoRow icon={<CheckCircle className="w-4 h-4" />} label="Status Programação" value={obterLabelStatus(alocacaoAtiva.status)} />
                     )}
                     {etapaApp && (
-                      <InfoRow icon={<ArrowRight className="w-4 h-4" />} label="Etapa no App" value={etapaLabel[etapaApp] || etapaApp} />
+                      <InfoRow icon={<ArrowRight className="w-4 h-4" />} label="Etapa no App" value={ETAPA_APP_LABEL[etapaApp] || etapaApp} />
                     )}
                     <InfoRow icon={<Hash className="w-4 h-4" />} label="Prioridade" value={osForm?.prioridade || "—"} />
                     <InfoRow icon={<User className="w-4 h-4" />} label="Responsável" value={osForm?.responsavel || "—"} />
@@ -758,7 +1036,7 @@ export function DetalhesOperacaoSheet({
                         <InfoRow icon={<MapPin className="w-4 h-4" />} label="Latitude" value={liveTracking.latitude.toFixed(6)} mono />
                         <InfoRow icon={<MapPin className="w-4 h-4" />} label="Longitude" value={liveTracking.longitude.toFixed(6)} mono />
                         <InfoRow icon={<Gauge className="w-4 h-4" />} label="Velocidade" value={liveTracking.velocidade != null ? `${liveTracking.velocidade} km/h` : "—"} mono />
-                        <InfoRow icon={<Navigation className="w-4 h-4" />} label="Precisão GPS" value={liveTracking.precisao != null ? `±${liveTracking.precisao}m` : "—"} mono />
+                        <InfoRow icon={<Navigation className="w-4 h-4" />} label="Precisão GPS" value={liveTracking.precisao != null ? `±${Math.round(liveTracking.precisao)} m` : "—"} mono />
                         <InfoRow icon={<Navigation className="w-4 h-4" />} label="Direção" value={liveTracking.direcao != null ? `${liveTracking.direcao}°` : "—"} mono />
                         <InfoRow icon={<Clock className="w-4 h-4" />} label="Capturado em" value={fmtData(liveTracking.captured_at || liveTracking.created_at)} />
                         {liveTracking.captured_at && (
@@ -784,66 +1062,115 @@ export function DetalhesOperacaoSheet({
                   )}
                 </TabsContent>
 
-                {/* TAB 5 — EVIDÊNCIAS */}
-                <TabsContent value="evidencias" className="mt-0 space-y-5">
-                  {pod ? (
-                    <>
-                      <div>
-                        <SectionDivider title="Dados do Recebedor" />
-                        <InfoRow icon={<User className="w-4 h-4" />} label="Nome" value={pod.nome_recebedor || "—"} />
-                        <InfoRow icon={<Hash className="w-4 h-4" />} label="Documento" value={pod.documento_recebedor || "—"} />
-                        <InfoRow icon={<Clock className="w-4 h-4" />} label="Data/Hora Entrega" value={fmtData(pod.data_hora_entrega)} />
-                        <InfoRow icon={<CheckCircle className="w-4 h-4" />} label="Status POD" value={pod.status || "—"} />
-                      </div>
+                {/* TAB 5 — EVIDÊNCIAS (Comprovação Operacional — Marcos do App) */}
+                <TabsContent value="evidencias" className="mt-0 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold">Comprovação Operacional</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Marcos enviados pelo App do Motorista (delivery_proofs · volume_movimentacoes).
+                      </p>
+                    </div>
+                    {evidenciasLoading && <Loader2 className="w-4 h-4 animate-spin text-indigo-500 shrink-0" />}
+                  </div>
 
-                      {pod.foto_entrega_url && (
-                        <div>
-                          <SectionDivider title="Foto da Entrega" />
-                          <a href={pod.foto_entrega_url} target="_blank" rel="noreferrer" className="block">
-                            <img
-                              src={pod.foto_entrega_url}
-                              alt="Foto da entrega"
-                              className="w-full max-h-64 object-cover rounded-lg border"
-                              loading="lazy"
-                            />
-                          </a>
-                        </div>
-                      )}
-                      {pod.foto_canhoto_url && (
-                        <div>
-                          <SectionDivider title="Canhoto" />
-                          <a href={pod.foto_canhoto_url} target="_blank" rel="noreferrer" className="block">
-                            <img
-                              src={pod.foto_canhoto_url}
-                              alt="Canhoto"
-                              className="w-full max-h-64 object-cover rounded-lg border"
-                              loading="lazy"
-                            />
-                          </a>
-                        </div>
-                      )}
-                      {pod.assinatura_url && (
-                        <div>
-                          <SectionDivider title="Assinatura" />
-                          <a href={pod.assinatura_url} target="_blank" rel="noreferrer" className="block">
-                            <img
-                              src={pod.assinatura_url}
-                              alt="Assinatura do recebedor"
-                              className="w-full max-h-32 object-contain rounded-lg border bg-white p-2"
-                              loading="lazy"
-                            />
-                          </a>
-                        </div>
-                      )}
-                      {pod.observacao && (
-                        <div>
-                          <SectionDivider title="Observação do Motorista" />
-                          <p className="text-sm text-muted-foreground bg-muted/20 rounded-lg p-3">{pod.observacao}</p>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <EmptyState message="Nenhuma evidência registrada para esta operação" />
+                  {/* 1. Chegada na Coleta */}
+                  <EtapaEvidencia
+                    numero={1}
+                    titulo="Chegada na Coleta"
+                    descricao="Foto de chegada, horário e coordenadas GPS."
+                    concluida={!!chegadaEvidencia}
+                    horario={chegadaEvidencia?.registrado_em}
+                    coords={
+                      chegadaEvidencia
+                        ? { lat: chegadaEvidencia.latitude, lng: chegadaEvidencia.longitude }
+                        : null
+                    }
+                    fotos={
+                      chegadaEvidencia
+                        ? [{ url: chegadaEvidencia.foto_resolvida || "", label: "Foto de chegada" }]
+                        : []
+                    }
+                  />
+
+                  {/* 2. Material Retirado / Conferência */}
+                  <EtapaEvidencia
+                    numero={2}
+                    titulo="Material Retirado / Conferência"
+                    descricao="Foto da carga retirada e resumo de volumes conferidos."
+                    concluida={!!retiradaEvidencia || volumesResumo.total > 0}
+                    horario={retiradaEvidencia?.registrado_em}
+                    detalhes={[
+                      { label: "Volumes conferidos", value: `${volumesResumo.conferidos} de ${volumesResumo.total}` },
+                    ]}
+                    fotos={
+                      retiradaEvidencia
+                        ? [{ url: retiradaEvidencia.foto_resolvida || "", label: "Foto da carga retirada" }]
+                        : []
+                    }
+                  />
+
+                  {/* 3. Entrega e Recebimento */}
+                  <EtapaEvidencia
+                    numero={3}
+                    titulo="Entrega e Recebimento"
+                    descricao="Foto da entrega/canhoto, assinatura digital, recebedor e PIN."
+                    concluida={!!entregaEvidencia}
+                    horario={entregaEvidencia?.quando}
+                    coords={entregaEvidencia?.coords}
+                    detalhes={
+                      entregaEvidencia
+                        ? [
+                            { label: "Recebedor", value: entregaEvidencia.recebedor || "—" },
+                            { label: "Documento", value: entregaEvidencia.documento || "—" },
+                            { label: "PIN", value: entregaEvidencia.pin || "—" },
+                            { label: "Status", value: entregaEvidencia.status || "—" },
+                          ]
+                        : []
+                    }
+                    fotos={
+                      entregaEvidencia
+                        ? [
+                            { url: entregaEvidencia.foto || "", label: "Foto da entrega" },
+                            { url: entregaEvidencia.canhoto || "", label: "Canhoto" },
+                            { url: entregaEvidencia.assinatura || "", label: "Assinatura" },
+                          ]
+                        : []
+                    }
+                  />
+
+                  {/* 4. Ocorrências / Devolução (se houver) */}
+                  {(ocorrenciasEvidencia.movs.length > 0 ||
+                    ocorrenciasEvidencia.proofs.length > 0 ||
+                    !!selectedOSOcorrencia) && (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
+                      <div className="flex items-center gap-2">
+                        <span className="h-6 w-6 rounded-full flex items-center justify-center text-[11px] font-bold bg-rose-500 text-white">4</span>
+                        <p className="text-sm font-semibold">Ocorrências / Devolução</p>
+                        <Badge className="ml-auto text-[9px] bg-rose-500 text-white">Registrado</Badge>
+                      </div>
+                      <div className="mt-2 space-y-1.5">
+                        {ocorrenciasEvidencia.movs.map((m) => (
+                          <p key={m.id} className="text-[11px] text-rose-800">
+                            <span className="font-semibold uppercase">{m.tipo_evento.replace(/_/g, " ")}</span>
+                            {m.registrado_em ? ` · ${dataHoraCurta(m.registrado_em)}` : ""}
+                            {m.observacao ? ` — ${m.observacao}` : ""}
+                          </p>
+                        ))}
+                        {ocorrenciasEvidencia.proofs.map((p) => (
+                          <p key={p.id} className="text-[11px] text-rose-800">
+                            <span className="font-semibold uppercase">{String(p.status || "ocorrência").replace(/_/g, " ")}</span>
+                            {p.observation ? ` — ${p.observation}` : ""}
+                          </p>
+                        ))}
+                        {selectedOSOcorrencia && (
+                          <p className="text-[11px] text-rose-800">
+                            <span className="font-semibold uppercase">{(selectedOSOcorrencia as any).tipo || "Ocorrência"}</span>
+                            {(selectedOSOcorrencia as any).descricao ? ` — ${(selectedOSOcorrencia as any).descricao}` : ""}
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </TabsContent>
 
@@ -919,7 +1246,10 @@ export function DetalhesOperacaoSheet({
                       {contextualTimelineEvents.map((event) => {
                         const IconComp = TIMELINE_ICONS[event.tipoEvento] || Clock;
                         const colors = TIMELINE_COLORS[event.tipoEvento] || TIMELINE_COLORS.os_criada;
-                        const SeveridadeBadge = SEVERIDADE_BADGE[event.severidade] || SEVERIDADE_BADGE.baixa;
+                        // Atenção: SEVERIDADE_BADGE é uma STRING de classes Tailwind.
+                        // Usar <SeveridadeBadge /> lançava InvalidCharacterError (createElement
+                        // com o nome da classe). Renderizamos como <span className=...>.
+                        const severidadeClasses = SEVERIDADE_BADGE[event.severidade] || SEVERIDADE_BADGE.baixa;
                         return (
                           <div
                             key={event.id}
@@ -940,7 +1270,9 @@ export function DetalhesOperacaoSheet({
                                 </span>
                               </div>
                               <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5 flex-wrap">
-                                <SeveridadeBadge />
+                                <span className={`text-[9px] font-bold uppercase px-1 py-0.5 rounded ${severidadeClasses}`}>
+                                  {event.severidade}
+                                </span>
                                 <span className="font-medium" style={{ color: colors.dot }}>
                                   {TIMELINE_LABELS[event.tipoEvento] || event.stage || "Evento"}
                                 </span>

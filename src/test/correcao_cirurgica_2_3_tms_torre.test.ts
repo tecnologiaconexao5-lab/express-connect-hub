@@ -104,11 +104,14 @@ describe("6) Torre com auto-refresh (sem F5)", () => {
 });
 
 describe("7) Contadores e ícones da Torre", () => {
-  it("7.1 KPI Em Rota usa alocações reais (não fica 0 sem GPS)", () => {
+  it("7.1 KPI Em Rota usa a MESMA regra do filtro do mapa (m.emRota)", () => {
     const torre = readSrc("src/pages/TorreControle.tsx");
     expect(torre).toContain("alocPorOS");
-    expect(torre).toContain("stats.emRota");
-    expect(torre).toContain("Math.max(");
+    // KPI e filtro do mapa compartilham o mesmo predicado `m.emRota`.
+    expect(torre).toContain("const emRota = markers.filter(m => m.emRota).length");
+    expect(torre).toContain("count: markers.filter(m => m.emRota).length");
+    expect(torre).toContain('if (mapFilter === "em_rota") return !!m.emRota');
+    expect(torre).toContain("function estaEmRota(");
   });
 
   it("7.2 ícone do marcador respeita veiculo_tipo (moto)", () => {

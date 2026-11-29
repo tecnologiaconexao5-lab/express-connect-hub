@@ -33,6 +33,23 @@ const PRIORIDADE_CONFIG: Record<ActionItem["prioridade"], { badge: string; label
   baixa: { badge: "bg-slate-400 text-white", label: "Baixa", border: "border-slate-300 dark:border-slate-600", bg: "bg-slate-50/60 dark:bg-slate-950/20" },
 };
 
+/** DD/MM HH:mm em America/Sao_Paulo. */
+const dataHoraCurta = (valor?: string | null): string => {
+  if (!valor) return "";
+  const d = new Date(valor);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .format(d)
+    .replace(",", "");
+};
+
 export function CentralAlertas({ itens, resumo, selectedOsId, onSelect }: CentralAlertasProps) {
   const exibidos = itens.slice(0, 6);
 
@@ -105,10 +122,22 @@ export function CentralAlertas({ itens, resumo, selectedOsId, onSelect }: Centra
                   <div className="flex-1 min-w-0">
                     <p className="text-[11px] font-semibold truncate">{item.motivo}</p>
                     <p className="text-[10px] text-muted-foreground truncate">
-                      {item.os !== "—" && <>OS {item.os} · </>}
+                      {item.os !== "—" && <>{item.os} · </>}
                       {item.cliente !== "—" && <>{item.cliente} · </>}
                       {item.prestador}
                     </p>
+                    <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
+                      {item.timestamp && (
+                        <span className="text-[9px] font-mono text-muted-foreground">
+                          {dataHoraCurta(item.timestamp)}
+                        </span>
+                      )}
+                      {item.statusOperacional && (
+                        <span className="text-[9px] font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded">
+                          {item.statusOperacional}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   {item.acaoSugerida && (
                     <span className="shrink-0 text-[9px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700">
