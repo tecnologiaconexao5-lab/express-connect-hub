@@ -75,6 +75,14 @@ import {
 import { enviarMensagem as WhatsAppEnviar } from "@/services/integracoes/whatsappService";
 import { gerarLinkRastreio } from "@/services/rastreamento/trackingService";
 import {
+  dispararRastreioWhatsApp,
+  buscarUltimoEnvioRastreio,
+  telefoneRastreioDaParada,
+  formatarIndicadorEnvio,
+  type ResultadoEnvioRastreio,
+  type UltimoEnvioRastreio,
+} from "@/services/rastreamento/rastreioWhatsAppService";
+import {
   publicarOportunidade,
   buscarPrestadoresCompativeis,
   cancelarOportunidade,
@@ -817,6 +825,10 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
   const [clienteRapidoNome, setClienteRapidoNome] = useState("");
   const [clienteRapidoTelefone, setClienteRapidoTelefone] = useState("");
   const [salvandoClienteRapido, setSalvandoClienteRapido] = useState(false);
+  // ETAPA-5 — Teste imediato e indicador do rastreio oficial por WhatsApp.
+  const [enviandoRastreioIdx, setEnviandoRastreioIdx] = useState<number | null>(null);
+  const [ultimoRastreioParada, setUltimoRastreioParada] = useState<Record<number, ResultadoEnvioRastreio>>({});
+  const [ultimoRastreioOS, setUltimoRastreioOS] = useState<UltimoEnvioRastreio | null>(null);
   useEffect(() => {
     const valor = (data.cliente || "").trim();
     if (!valor) {
@@ -841,6 +853,16 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       }, () => undefined);
     return () => { ativo = false; };
   }, [data.cliente, data.clienteId]);
+
+  // ETAPA-5 — último envio de rastreio registrado para a OS (indicador).
+  useEffect(() => {
+    if (!data.id) { setUltimoRastreioOS(null); return; }
+    let ativo = true;
+    buscarUltimoEnvioRastreio(data.id).then((r) => {
+      if (ativo) setUltimoRastreioOS(r);
+    });
+    return () => { ativo = false; };
+  }, [data.id]);
   const clienteIdEfetivo =
     data.clienteId && UUID_REGEX.test(data.clienteId)
       ? data.clienteId
@@ -1771,6 +1793,43 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       toast.error("Erro ao gerar link de rastreio");
     }
     setGerandoLink(false);
+  };
+
+  // ETAPA-5 — Botão "Testar Rastreio no WhatsApp" por parada.
+  const testarRastreioParada = async (idx: number) => {
+    if (!data.id) { toast.error("Salve a OS antes de testar o rastreio."); return; }
+    const parada = (data.enderecos || [])[idx];
+    if (!parada) return;
+    const telefone = telefoneRastreioDaParada(
+      parada as unknown as Record<string, unknown>,
+      data.whatsappDestinatario,
+    );
+    if (!telefone) {
+      toast.error("Informe o telefone/WhatsApp desta parada antes de testar.");
+      return;
+    }
+    setEnviandoRastreioIdx(idx);
+    try {
+      const resultado = await dispararRastreioWhatsApp({
+        osId: data.id,
+        marco: "teste",
+        telefone,
+        numeroOS: data.numero,
+        destino: [parada.bairro, parada.cidade].filter(Boolean).join(", ") || null,
+        janela: parada.janelaInicio && parada.janelaFim
+          ? `${parada.janelaInicio} às ${parada.janelaFim}`
+          : (parada.janelaFim || parada.janelaInicio || null),
+        forcar: true,
+      });
+      setUltimoRastreioParada((prev) => ({ ...prev, [idx]: resultado }));
+      if (resultado.ok) {
+        toast.success(`Rastreio de teste enviado${resultado.telefone ? ` para ${resultado.telefone}` : ""}.`);
+      } else {
+        toast.error(resultado.motivo || "Falha ao enviar o rastreio de teste.");
+      }
+    } finally {
+      setEnviandoRastreioIdx(null);
+    }
   };
 
   // ETAPA 5 — Registro Manual de Entrega (Prestador sem App).
@@ -3732,10 +3791,40 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                                     const t = [...(data.enderecos || [])];
                                     t[idx].notificarWhatsApp = v;
                                     update("enderecos", t);
-                                    if (v) toast.success("Rastreio por WhatsApp ativado para este ponto");
+                                    if (v) {
+                                      t[idx].telefoneRastreio = t[idx].telefoneRastreio || t[idx].telefone || t[idx].contatoTelefone || "";
+                                      toast.success("Rastreio por WhatsApp ativado para este ponto");
+                                    }
                                   }}
                                   disabled={readOnly}
                                 />
+                              </div>
+                              {end.notificarWhatsApp && !telefoneRastreioDaParada(end as unknown as Record<string, unknown>) && (
+                                <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10px] leading-tight text-amber-800">
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                                  <span>Informe o telefone/WhatsApp desta parada para receber o rastreio. Enquanto estiver vazio, usaremos o WhatsApp do cliente como fallback.</span>
+                                </div>
+                              )}
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 border-emerald-300 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                                  onClick={() => testarRastreioParada(idx)}
+                                  disabled={enviandoRastreioIdx === idx}
+                                >
+                                  {enviandoRastreioIdx === idx
+                                    ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                                    : <Send className="mr-1.5 h-3.5 w-3.5" />}
+                                  Testar Rastreio no WhatsApp
+                                </Button>
+                                {(ultimoRastreioParada[idx] || ultimoRastreioOS) && (
+                                  <span className={`flex items-center gap-1 text-[10px] font-medium ${(ultimoRastreioParada[idx] ? !ultimoRastreioParada[idx].ok : false) ? "text-rose-600" : "text-emerald-700"}`}>
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    {formatarIndicadorEnvio(ultimoRastreioParada[idx] || ultimoRastreioOS)}
+                                  </span>
+                                )}
                               </div>
                             </div>
 

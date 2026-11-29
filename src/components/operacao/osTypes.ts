@@ -95,6 +95,8 @@ export interface OSEndereco {
   enviarWhatsApp?: boolean;
   /** ETAPA-4 — dispara rastreio/mensagens no WhatsApp do contato deste ponto. */
   notificarWhatsApp?: boolean;
+  /** ETAPA-5 — telefone dedicado ao rastreio (fallback: telefone → WhatsApp do cliente). */
+  telefoneRastreio?: string;
   observacaoPonto?: string;
   endereco: string;
   cep?: string;

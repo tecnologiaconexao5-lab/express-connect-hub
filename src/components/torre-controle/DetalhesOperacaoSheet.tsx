@@ -4,16 +4,27 @@ import {
   DollarSign, FileText, Camera, PenTool, ClipboardList,
   Navigation, Calendar, Hash, User, Phone, Mail, Building,
   ArrowRight, Receipt, Gauge, History, XCircle, Loader2, Percent, AlertCircle,
-  MessageSquare,
+  MessageSquare, Send,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
 import { obterPosicaoAtual, obterPosicaoAtualPorAlocacao, TrackingPosition } from "@/services/rastreamento/trackingService";
+import {
+  buscarUltimoEnvioRastreio,
+  dispararRastreioWhatsApp,
+  formatarIndicadorEnvio,
+  paradaQuerRastreio,
+  telefoneRastreioDaParada,
+  type ResultadoEnvioRastreio,
+  type UltimoEnvioRastreio,
+} from "@/services/rastreamento/rastreioWhatsAppService";
 import { buscarPOD, PODData } from "@/services/podService";
 import { resolverMidiaPod } from "@/services/comprovantes/podMediaService";
 import { obterLabelStatus, obterClasseBadgeStatus } from "@/components/operacao/escalaStatus";
@@ -272,6 +283,11 @@ export function DetalhesOperacaoSheet({
   const [osFull, setOsFull] = useState<Record<string, any> | null>(null);
   const [evidencias, setEvidencias] = useState<EvidenciasOS>({ proofs: [], movimentos: [], volumes: [] });
   const [evidenciasLoading, setEvidenciasLoading] = useState(false);
+  // ETAPA-5 — Rastreio oficial por WhatsApp (teste + indicador de último envio).
+  const [clienteWhatsappRastreio, setClienteWhatsappRastreio] = useState<string | null>(null);
+  const [enviandoRastreio, setEnviandoRastreio] = useState(false);
+  const [resultadoRastreio, setResultadoRastreio] = useState<ResultadoEnvioRastreio | null>(null);
+  const [ultimoRastreio, setUltimoRastreio] = useState<UltimoEnvioRastreio | null>(null);
 
   const alocacaoAtiva = useMemo(
     () => alocacoes.find(a => a.status !== "cancelada" && a.status !== "recusada") || alocacoes[0] || null,
@@ -603,6 +619,96 @@ export function DetalhesOperacaoSheet({
     return [];
   }, [osForm, osFull]);
 
+  // ETAPA-5 — Parada de destino + telefone para o rastreio (fallback cliente).
+  const paradaRastreio = useMemo<Record<string, unknown> | null>(() => {
+    if (enderecosOS.length === 0) return null;
+    for (let i = enderecosOS.length - 1; i >= 0; i--) {
+      const t = String((enderecosOS[i] as Record<string, unknown>)?.tipo ?? "").toLowerCase();
+      if (t.includes("entrega") || t.includes("destino")) {
+        return enderecosOS[i] as Record<string, unknown>;
+      }
+    }
+    return enderecosOS[enderecosOS.length - 1] as Record<string, unknown>;
+  }, [enderecosOS]);
+
+  const telefoneRastreio = useMemo(
+    () => telefoneRastreioDaParada(paradaRastreio, clienteWhatsappRastreio),
+    [paradaRastreio, clienteWhatsappRastreio],
+  );
+  const querRastreio = useMemo(() => paradaQuerRastreio(paradaRastreio), [paradaRastreio]);
+
+  useEffect(() => {
+    if (!osId) {
+      setUltimoRastreio(null);
+      setClienteWhatsappRastreio(null);
+      setResultadoRastreio(null);
+      return;
+    }
+    let ativo = true;
+    setResultadoRastreio(null);
+    buscarUltimoEnvioRastreio(osId).then((r) => {
+      if (ativo) setUltimoRastreio(r);
+    });
+
+    const clienteId = String((osFull as Record<string, unknown> | null)?.["cliente"] ?? "").trim();
+    const uuidValido =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clienteId);
+    if (uuidValido) {
+      supabase
+        .from("clientes")
+        .select("whatsapp,telefone")
+        .eq("id", clienteId)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!ativo) return;
+          const row = data as { whatsapp?: string | null; telefone?: string | null } | null;
+          setClienteWhatsappRastreio(row?.whatsapp || row?.telefone || null);
+        });
+    } else {
+      setClienteWhatsappRastreio(null);
+    }
+    return () => { ativo = false; };
+  }, [osId, osFull]);
+
+  const testarRastreioWhatsApp = async () => {
+    if (!osId) return;
+    if (!telefoneRastreio) {
+      toast.error("Nenhum telefone de WhatsApp disponível para esta OS.");
+      return;
+    }
+    setEnviandoRastreio(true);
+    try {
+      const numeroOS =
+        (osForm as Record<string, unknown> | null)?.["numero"] ??
+        (osFull as Record<string, unknown> | null)?.["numero"] ??
+        null;
+      const destino = paradaRastreio
+        ? [paradaRastreio["bairro"], paradaRastreio["cidade"]].filter(Boolean).join(", ")
+        : null;
+      const res = await dispararRastreioWhatsApp({
+        osId,
+        marco: "teste",
+        telefone: telefoneRastreio,
+        numeroOS: numeroOS ? String(numeroOS) : null,
+        destino: destino || null,
+        forcar: true,
+      });
+      setResultadoRastreio(res);
+      if (res.ok) {
+        setUltimoRastreio({
+          marco: "teste",
+          sentAt: res.sentAt || new Date().toISOString(),
+          telefone: res.telefone || null,
+        });
+        toast.success(`Rastreio de teste enviado${res.telefone ? ` para ${res.telefone}` : ""}.`);
+      } else {
+        toast.error(res.motivo || "Falha ao enviar o rastreio de teste.");
+      }
+    } finally {
+      setEnviandoRastreio(false);
+    }
+  };
+
   // ===== Marcos de Comprovação Operacional (Evidências) =====
   const chegadaEvidencia = useMemo(
     () =>
@@ -872,6 +978,39 @@ export function DetalhesOperacaoSheet({
                     <SectionDivider title="Origem e Destino" />
                     <InfoRow icon={<MapPin className="w-4 h-4" />} label="Origem" value={alocacaoAtiva?.origem || osForm?.unidade || "—"} />
                     <InfoRow icon={<MapPin className="w-4 h-4" />} label="Destino" value={alocacaoAtiva?.destino || "—"} />
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                          <MessageSquare className="h-3.5 w-3.5" /> Rastreio por WhatsApp
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-muted-foreground">
+                          {querRastreio ? "Chave ligada na parada de destino" : "Chave desligada na parada"}
+                          {" · "}
+                          {telefoneRastreio ? `WhatsApp: ${telefoneRastreio}` : "sem telefone/WhatsApp"}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 border-emerald-300 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                        onClick={testarRastreioWhatsApp}
+                        disabled={enviandoRastreio || !telefoneRastreio}
+                      >
+                        {enviandoRastreio
+                          ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                          : <Send className="mr-1.5 h-3.5 w-3.5" />}
+                        Testar Rastreio no WhatsApp
+                      </Button>
+                    </div>
+                    {(resultadoRastreio || ultimoRastreio) && (
+                      <p className={`mt-2 flex items-center gap-1 text-[10px] font-medium ${(resultadoRastreio ? !resultadoRastreio.ok : false) ? "text-rose-600" : "text-emerald-700"}`}>
+                        <CheckCircle className="h-3 w-3" />
+                        {formatarIndicadorEnvio(resultadoRastreio || ultimoRastreio)}
+                      </p>
+                    )}
                   </div>
 
                   {enderecosOS.length > 0 && (

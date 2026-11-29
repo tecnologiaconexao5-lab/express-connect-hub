@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCotacoesPublicasRealtime } from "@/hooks/useCotacoesPublicasRealtime";
 import { useNovaOSAlerta } from "@/hooks/useNovaOSAlerta";
+import { useRastreioWhatsAppAuto } from "@/hooks/useRastreioWhatsAppAuto";
 import AppSidebar from "./AppSidebar";
 import AppTopbar from "./AppTopbar";
 
@@ -35,6 +36,9 @@ const AppLayout = () => {
     [navigate],
   );
   useNovaOSAlerta({ habilitado: Boolean(user), onAbrirOS: abrirOS });
+
+  // ETAPA 5 — Rastreio oficial automático por WhatsApp nos marcos do App.
+  useRastreioWhatsAppAuto({ habilitado: Boolean(user) });
 
   const handleMouseEnter = useCallback(() => {
     if (hoverTimeout.current) clearTimeout(hoverTimeout.current);

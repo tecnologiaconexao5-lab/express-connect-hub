@@ -427,3 +427,7 @@ verify_jwt = true
 # NFS-e Nacional — assinatura XMLDSig + transmissão mTLS à Sefin
 [functions.nfse-assinar-transmitir]
 verify_jwt = true
+
+# ETAPA 5 — Rastreio oficial por WhatsApp (Evolution API); usa JWT do usuário
+[functions.whatsapp-rastreio]
+verify_jwt = true
