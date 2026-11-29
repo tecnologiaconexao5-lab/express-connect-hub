@@ -100,7 +100,10 @@ describe("C) Lista de OS — rota, tags de SLA e aviso de ociosidade", () => {
   it("C.1 coluna Rota usa o resumo dinâmico detalhado (bairro+cidade, sem unidade fixa)", () => {
     expect(ordensLista).toContain("resumoRotaOSDetalhado(");
     expect(ordensLista).toContain("resumoRota.multiplos");
-    expect(ordensLista).toContain("max-w-[360px]");
+    // Rota legível: origem e destino em linhas separadas (sem corte confuso).
+    expect(ordensLista).toContain("rotuloPontoRotaDetalhado(");
+    expect(ordensLista).toContain("rotaOrigem");
+    expect(ordensLista).toContain("rotaDestino");
     expect(ordensLista).not.toContain('os.unidade || "Rota Padrão"');
   });
 
@@ -128,7 +131,7 @@ describe("C) Lista de OS — rota, tags de SLA e aviso de ociosidade", () => {
   });
 
   it("C.3 OS sem prestador: alerta vermelho com tempo ocioso", () => {
-    expect(ordensLista).toContain("Parada há {paradaHa}");
+    expect(ordensLista).toContain("Em aberto há {paradaHa}");
     expect(ordensLista).toContain("Sem prestador");
     expect(ordensLista).toContain("border-red-200/80 bg-red-50/70");
   });

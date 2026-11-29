@@ -248,6 +248,8 @@ export interface OSCarga {
   observacoesCarga?: string;
   cubagemCalculada?: number;
   cubagemManual?: boolean;
+  /** ETAPA-1: overrides fiscais escolhidos pelo operacional (persistidos no jsonb carga). */
+  documentosFiscais?: { nfse?: boolean; cte?: boolean; mdfe?: boolean };
   /** ETAPA-2: Portador Externo/Avulso (parceiro fora da base cadastrada) */
   portadorExterno?: PortadorExterno;
   /** ETAPA-4: praças de pedágio detalhadas (jsonb carga — sem migration). */

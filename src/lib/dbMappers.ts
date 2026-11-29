@@ -1262,6 +1262,8 @@ export const toOSInsert = (form: Partial<OSForm>): Record<string, any> => {
       temperaturaMinima: c.temperaturaMinima || 0,
       temperaturaMaxima: c.temperaturaMaxima || 0,
       observacoesCarga: c.observacoesCarga || "",
+      // ETAPA-1: documentos fiscais exigidos (override operacional) no jsonb de carga
+      documentosFiscais: c.documentosFiscais || null,
       // ETAPA-2: Portador Externo/Avulso persistido no mesmo JSONB de carga
       portadorExterno: c.portadorExterno || null,
     };

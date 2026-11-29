@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Search, Plus, Filter, Edit, Eye, AlertTriangle, Truck, Bike, Car, MapPin, Trash2, Calendar, Clock, ChevronDown, CheckCircle2, LocateFixed, Loader2, FileCheck, Network, BellRing, ShieldAlert, UserPlus, History, Sparkles, X, ClipboardList, Activity, XCircle, type LucideIcon } from "lucide-react";
+import { Search, Plus, Filter, Edit, Eye, AlertTriangle, Truck, Bike, Car, MapPin, Trash2, Calendar, Clock, ChevronDown, CheckCircle2, LocateFixed, Loader2, FileCheck, Network, BellRing, ShieldAlert, UserPlus, History, Sparkles, X, ClipboardList, Activity, XCircle, Radar, ArrowRight, type LucideIcon } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,7 +23,7 @@ import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes
 import RastreamentoOSDialog from "@/components/operacao/RastreamentoOSDialog";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
 import { HistoricoOS } from "./HistoricoOS";
-import { publicarOportunidade, MSG_REDE_JA_EXISTE } from "@/services/operacao/redePrestadoresService";
+import { publicarOportunidade, reenviarAlertaRede, MSG_REDE_JA_EXISTE } from "@/services/operacao/redePrestadoresService";
 import { notificarBaseAgregados, classificarSlaAlocacao, emRiscoSlaPendente, type NivelSlaAlocacao } from "@/services/operacao/osAlocacaoPendenteService";
 import {
   buscarSugestoesPrestadores,
@@ -34,7 +34,7 @@ import { PERFORMANCE_CORES } from "@/lib/performancePrestador";
 import { formatarDataBR, formatarDataHoraSolicitacaoBR, hojeISOSP } from "@/lib/formatDates";
 import { clienteVeioDeCotacao } from "@/lib/clienteCotacao";
 import { obterAgendamentoClienteOS } from "@/lib/cotacaoOS";
-import { resumoRotaOSDetalhado } from "@/lib/resumoRotaOS";
+import { resumoRotaOSDetalhado, rotuloPontoRotaDetalhado } from "@/lib/resumoRotaOS";
 import { buscarTabelaPrestador } from "@/services/precificacao/buscarTabelasService";
 
 const STATUS_ENCERRADOS = ["finalizada", "cancelada"];
@@ -173,6 +173,8 @@ const OrdensServicoLista = () => {
   // REFINAMENTO-FLUXO-ALOCACAO-TMS: foco rápido em OSs órfãs (sem prestador).
   const [somenteSemPrestador, setSomenteSemPrestador] = useState(false);
   const [acaoOrfa, setAcaoOrfa] = useState<{ osId: string; tipo: "rede" | "base" } | null>(null);
+  // Status na Rede de Oportunidades por OS (para o botão "Reenviar Alerta na Rede").
+  const [redePorOS, setRedePorOS] = useState<Record<string, string>>({});
   // Cooldown de 5s do botão "Notificar base/agregados" (evita duplo clique).
   const [baseCooldown, setBaseCooldown] = useState<Record<string, boolean>>({});
   const baseCooldownTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -224,6 +226,37 @@ const OrdensServicoLista = () => {
       ativo = false;
     };
   }, []);
+
+  // Status na Rede de Oportunidades da página atual (para habilitar o reenvio).
+  useEffect(() => {
+    const ids = ordens.map((o) => o.id).filter((id): id is string => Boolean(id));
+    if (ids.length === 0) {
+      setRedePorOS({});
+      return;
+    }
+    let ativo = true;
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from("rede_oportunidades")
+          .select("os_id, status")
+          .in("os_id", ids)
+          .in("status", ["publicada", "visualizada", "interessada"]);
+        if (!ativo) return;
+        const mapa: Record<string, string> = {};
+        for (const row of (data || []) as Array<{ os_id: string | null; status: string }>) {
+          if (row.os_id) mapa[row.os_id] = row.status;
+        }
+        setRedePorOS(mapa);
+      } catch {
+        if (ativo) setRedePorOS({});
+      }
+    })();
+    return () => {
+      ativo = false;
+    };
+  }, [ordens]);
+
 
   useEffect(() => {
     if (searchParams.get("action") === "novo") {
@@ -839,6 +872,24 @@ const OrdensServicoLista = () => {
     }
   };
 
+  const handleReenviarAlertaRede = async (os: OrdemServico) => {
+    if (!os.id) return;
+    setAcaoOrfa({ osId: os.id, tipo: "rede" });
+    try {
+      const res = await reenviarAlertaRede(os.id, os.custoPrestador);
+      if (res.sucesso) {
+        toast.success("Alerta reenviado agora", {
+          description: `OS ${os.numero} notificada novamente aos prestadores elegíveis na Rede.`,
+        });
+        setRedePorOS((prev) => ({ ...prev, [os.id as string]: "publicada" }));
+      } else {
+        toast.error(res.erro || "Não foi possível reenviar o alerta na Rede.");
+      }
+    } finally {
+      setAcaoOrfa(null);
+    }
+  };
+
   const iniciarCooldownBase = (osId: string) => {
     baseCooldownAtivoRef.current.add(osId);
     setBaseCooldown((prev) => ({ ...prev, [osId]: true }));
@@ -1267,6 +1318,7 @@ const OrdensServicoLista = () => {
                   const atrasada = isAtrasada(os);
                   const comOcorrencia = os.status === "ocorrencia";
                   const semPrestador = osSemPrestador(os);
+                  const naRede = Boolean(os.id && redePorOS[os.id]);
                   const farolSla = classificarSlaAlocacao((os as OSComDataCriacao).createdAt, semPrestador);
                   const riscoSlaPendente = emRiscoSlaPendente(
                     os.status,
@@ -1280,6 +1332,12 @@ const OrdensServicoLista = () => {
                   // (antes só a origem cabia / era truncada).
                   const resumoRota = resumoRotaOSDetalhado(os.enderecos);
                   const rotaTexto = resumoRota.texto || os.unidade || "Rota padrão";
+                  // Rota legível: origem e destino em linhas separadas (sem corte confuso).
+                  const listaRota = (os.enderecos || []).filter(
+                    (e) => e && (e.endereco || e.bairro || e.cidade || e.logradouro),
+                  );
+                  const rotaOrigem = listaRota.length > 0 ? rotuloPontoRotaDetalhado(listaRota[0]) : "";
+                  const rotaDestino = listaRota.length > 1 ? rotuloPontoRotaDetalhado(listaRota[listaRota.length - 1]) : "";
 
                   return (
                     <TableRow
@@ -1331,21 +1389,24 @@ const OrdensServicoLista = () => {
                          </div>
                          <div className="text-[10px] text-muted-foreground uppercase tracking-tight">{os.tipoOperacao || "Transporte"}</div>
                       </TableCell>
-<TableCell>
-                         <div
-                           className="flex items-start gap-1 text-xs font-semibold"
-                           title={rotaTexto}
-                         >
-                           <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                            <span className="line-clamp-2 max-w-[360px] break-words leading-snug">
-                              {rotaTexto}
-                            </span>
+                       <TableCell>
+                         <div className="flex max-w-[300px] flex-col gap-0.5" title={rotaTexto}>
+                           <div className="flex items-start gap-1.5 text-xs font-semibold text-foreground">
+                             <span className="mt-1 inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                             <span className="min-w-0 break-words leading-snug">{rotaOrigem || rotaTexto}</span>
+                           </div>
+                           {rotaDestino && (
+                             <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                               <ArrowRight className="mt-0.5 h-3 w-3 shrink-0 text-primary/70" />
+                               <span className="min-w-0 break-words leading-snug">{rotaDestino}</span>
+                             </div>
+                           )}
+                           {resumoRota.multiplos && (
+                             <span className="mt-0.5 w-fit rounded-full bg-violet-100 px-1.5 py-0 text-[9px] font-bold uppercase tracking-tight text-violet-700">
+                               {resumoRota.paradas} paradas
+                             </span>
+                           )}
                          </div>
-                         {resumoRota.multiplos && (
-                           <span className="mt-0.5 block text-[9px] font-bold uppercase tracking-tight text-violet-600">
-                             {resumoRota.paradas} paradas
-                           </span>
-                         )}
                        </TableCell>
                        <TableCell>
                           <div className="flex items-center gap-1 text-xs font-semibold">
@@ -1357,22 +1418,28 @@ const OrdensServicoLista = () => {
                          <div className="text-xs font-semibold">{os.carga?.tipo || "Seca"}</div>
                          <div className="text-[10px] text-muted-foreground truncate max-w-[100px]">{os.carga?.descricao || "—"}</div>
                        </TableCell>
-                       <TableCell>
-                        {semPrestador ? (
-                          <div className="flex flex-col gap-1 rounded-lg border border-red-200/80 bg-red-50/70 p-2">
-                            <Badge className="w-fit gap-1 border border-red-200 bg-red-100 px-2 py-0.5 text-[9px] font-bold uppercase text-red-700">
-                              <ShieldAlert className="w-3 h-3" /> Sem prestador
-                            </Badge>
-                            <span className="text-[10px] font-medium text-red-600">
-                              Nenhum motorista alocado
-                            </span>
-                            {paradaHa && farolSla && (
-                              <span className={`inline-flex w-fit items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[9px] font-bold text-white ${FAROL_SLA_CLASSES[farolSla.nivel]}`}>
-                                <Clock className="h-2.5 w-2.5" /> {farolSla.label} · Parada há {paradaHa}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
+                        <TableCell>
+                         {semPrestador ? (
+                           <div className="flex flex-col gap-1 rounded-lg border border-red-200/80 bg-red-50/70 p-2">
+                             <Badge className="w-fit gap-1 border border-red-200 bg-red-100 px-2 py-0.5 text-[9px] font-bold uppercase text-red-700">
+                               <ShieldAlert className="w-3 h-3" /> Sem prestador
+                             </Badge>
+                             {paradaHa ? (
+                               <span className={`inline-flex w-fit items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-bold text-white ${FAROL_SLA_CLASSES[farolSla?.nivel ?? "ok"]}`}>
+                                 <Clock className="h-3 w-3" /> Em aberto há {paradaHa}
+                               </span>
+                             ) : (
+                               <span className="text-[10px] font-medium text-red-600">
+                                 Nenhum motorista alocado
+                               </span>
+                             )}
+                             {paradaHa && farolSla && (
+                               <span className="text-[9px] font-bold uppercase tracking-wide text-red-600">
+                                 {farolSla.label}
+                               </span>
+                             )}
+                           </div>
+                         ) : (
                           <div className="flex items-center gap-2">
                             <Avatar className="w-7 h-7 border border-muted shadow-sm">
                               <AvatarFallback className="text-[9px] font-bold bg-primary/5 text-primary">
@@ -1441,16 +1508,30 @@ const OrdensServicoLista = () => {
                               >
                                 <UserPlus className="w-3.5 h-3.5" /> Alocar Prestador
                               </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 hover:bg-violet-50 hover:text-violet-600"
-                                title="Publicar na Rede de Prestadores"
-                                disabled={acaoOrfa?.osId === os.id}
-                                onClick={(e) => { e.stopPropagation(); handlePublicarNaRede(os); }}
-                              >
-                                {acaoOrfa?.osId === os.id && acaoOrfa?.tipo === "rede" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Network className="w-4 h-4" />}
-                              </Button>
+                              {naRede ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 gap-1 border-violet-200 bg-violet-50 px-2 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 hover:text-violet-800"
+                                  title="Reenviar alerta para os prestadores elegíveis na Rede"
+                                  disabled={acaoOrfa?.osId === os.id}
+                                  onClick={(e) => { e.stopPropagation(); void handleReenviarAlertaRede(os); }}
+                                >
+                                  {acaoOrfa?.osId === os.id && acaoOrfa?.tipo === "rede" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}
+                                  Reenviar Alerta na Rede
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-8 w-8 hover:bg-violet-50 hover:text-violet-600"
+                                  title="Publicar na Rede de Prestadores"
+                                  disabled={acaoOrfa?.osId === os.id}
+                                  onClick={(e) => { e.stopPropagation(); handlePublicarNaRede(os); }}
+                                >
+                                  {acaoOrfa?.osId === os.id && acaoOrfa?.tipo === "rede" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Network className="w-4 h-4" />}
+                                </Button>
+                              )}
                               <Button
                                 variant="ghost"
                                 size="icon"

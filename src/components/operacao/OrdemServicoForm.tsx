@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, Plus, Trash2, Calendar, Shield, CreditCard, FileText, Truck, MapPin, CheckCircle, Package, Lightbulb, Download, Check, Route, AlertTriangle, Clock, CheckCircle2, MessageCircle, Copy as CopyIcon, Send, Eye, DollarSign, Loader2, Link as LinkIcon, Building2, User, UserCheck, UserPlus, ChevronDown, Info, AlertCircle, TrendingUp, ListChecks, BarChart3, Gauge, Hash, Sparkles } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, Calendar, Shield, CreditCard, FileText, Truck, MapPin, CheckCircle, Package, Lightbulb, Download, Check, Route, AlertTriangle, Clock, CheckCircle2, MessageCircle, Copy as CopyIcon, Send, Eye, DollarSign, Loader2, Link as LinkIcon, Building2, User, UserCheck, UserPlus, ChevronDown, Info, AlertCircle, TrendingUp, ListChecks, BarChart3, Gauge, Hash, Sparkles, Smartphone, Lock, Undo2 } from "lucide-react";
 import { FormSectionCard, DocStepNavigation, type DocStep } from "@/components/ui/premium-document";
 import {
   Field,
@@ -66,6 +66,7 @@ import { calcularCubagem, sugerirVeiculosPorCarga, verificarAlertasCubagem, type
 import { estimarCustoOperacional, type ResultadoCustoOperacional } from "@/services/economia/custoOperacionalService";
 import { calcularPrecoRapido } from "@/services/precificacao/precificacaoEngineService";
 import { buscarTabelaValoresCliente, buscarTabelaPrestador } from "@/services/precificacao/buscarTabelasService";
+import { dispararComunicacaoOperacao } from "@/services/communicationHubService";
 import { gerarMensagemWhatsAppOS, generatePDFCliente, generatePDFPrestador } from "@/lib/pdfGenerator";
 import {
   gerarMensagemOrientacaoExecucao,
@@ -982,6 +983,7 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
   const [gerandoMDFe, setGerandoMDFe] = useState(false);
   const [docFiscalExistente, setDocFiscalExistente] = useState<{ nfse: boolean; nfseId?: string; cte: boolean; cteId?: string; mdfe: boolean; mdfeId?: string }>({ nfse: false, cte: false, mdfe: false });
   const [pendenciasFiscais, setPendenciasFiscais] = useState<string[]>([]);
+  const [enviandoCentral, setEnviandoCentral] = useState(false);
   const [abaAtiva, setAbaAtiva] = useState<string>(() => {
     const aba = rascunhoInicial?.abaAtiva || "identificacao";
     // Rascunhos antigos podem apontar para a etapa "veiculo" (agora fundida em "carga").
@@ -1263,10 +1265,13 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       });
       if (tabela && (tabela.fonte === "tabelas_valores" || tabela.fonte === "universal")) {
         const calc = calcularPrecoRapido(tabela, distanciaKm);
+        // ETAPA-4 — arredonda SEMPRE em 2 casas (evita 73.45840749999999).
+        const valorClienteCalc = Number((Number(calc.valorCliente) || 0).toFixed(2));
+        const valorPrestadorCalc = Number((Number(calc.valorPrestador) || 0).toFixed(2));
         setData(p => ({
           ...p,
-          valorCliente: forcar ? calc.valorCliente : p.valorClienteEditado ? p.valorCliente : calc.valorCliente,
-          custoPrestador: forcar ? calc.valorPrestador : p.custoPrestadorEditado ? p.custoPrestador : calc.valorPrestador,
+          valorCliente: forcar ? valorClienteCalc : p.valorClienteEditado ? Number((Number(p.valorCliente) || 0).toFixed(2)) : valorClienteCalc,
+          custoPrestador: forcar ? valorPrestadorCalc : p.custoPrestadorEditado ? Number((Number(p.custoPrestador) || 0).toFixed(2)) : valorPrestadorCalc,
           tabelaAplicada: tabela.nome || "Tabela Padrão",
           faixaAplicada: calc.descricao,
         }));
@@ -1396,6 +1401,87 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       toast.error("Erro ao calcular rota: " + (e instanceof Error ? e.message : "Erro desconhecido"));
     } finally {
       setCalculandoDistancia(false);
+    }
+  };
+
+  // ETAPA-4 — Enviar resumo/convite da OS via Central de Comunicação.
+  const enviarCentralComunicacao = async () => {
+    if (!data.id) {
+      toast.warning("Salve a OS antes de enviar pela Central de Comunicação.");
+      return;
+    }
+    setEnviandoCentral(true);
+    try {
+      const resultado = await dispararComunicacaoOperacao({
+        evento: "os_convite",
+        os_id: data.id,
+        cliente_id: data.clienteId || undefined,
+        prestador_id: (data as any).prestadorId || undefined,
+        contexto: {
+          numero_os: data.numero,
+          cliente: data.cliente,
+          prestador: data.prestador,
+          data: data.dataProgramada || data.data,
+          janela: data.previsaoInicio || "",
+          valor: data.valorCliente,
+        } as any,
+      });
+      const enviados = [resultado.cliente, resultado.destinatario, resultado.prestador].filter(Boolean).length;
+      if (enviados > 0) {
+        toast.success("Resumo enviado pela Central de Comunicação.", {
+          description: `${enviados} comunicação(ões) registrada(s) para cliente/prestador.`,
+        });
+      } else {
+        toast.warning("Central de Comunicação sem evento gerado.", {
+          description: "Verifique templates/roteamento de mensagens ou envie novamente mais tarde.",
+        });
+      }
+    } catch (e) {
+      console.error("[OrdemServicoForm] Erro na Central de Comunicação:", e);
+      toast.error("Não foi possível enviar pela Central de Comunicação.");
+    } finally {
+      setEnviandoCentral(false);
+    }
+  };
+
+  // ETAPA-3 — Retorno à Origem: copia a 1ª coleta como última parada, recalcula
+  // a distância total (inclui a perna de volta) e reaplica os valores da tabela.
+  const adicionarRetornoOrigem = async () => {
+    const enderecos = data.enderecos || [];
+    const coleta = enderecos.find((e) => tipoEhColeta(e.tipo));
+    if (!coleta) {
+      toast.warning("Adicione ao menos uma parada de Coleta antes de criar o retorno à origem.");
+      return;
+    }
+    if (enderecos.some((e) => e.tipo === "retorno")) {
+      toast.info("Esta OS já possui uma parada de Retorno à Origem.");
+      return;
+    }
+    const ultimaParada = [...enderecos].reverse().find((e) => tipoEhEntrega(e.tipo)) || enderecos[enderecos.length - 1];
+    const retorno: OSEndereco = {
+      ...coleta,
+      sequencia: enderecos.length + 1,
+      tipo: "retorno",
+      nomeLocal: coleta.nomeLocal ? `${coleta.nomeLocal} (Retorno)` : "Retorno à Origem",
+    };
+    update("enderecos", [...enderecos, retorno]);
+    toast.info("Retorno à origem adicionado. Recalculando distância total e valores...");
+    try {
+      let kmTotal = Number(data.distanciaKm) || 0;
+      if (ultimaParada) {
+        const volta = await calcularDistancia(ultimaParada, coleta);
+        if (volta?.distanciaKm) kmTotal = Number((kmTotal + volta.distanciaKm).toFixed(2));
+      }
+      if (kmTotal > 0) {
+        setData((p) => ({ ...p, distanciaKm: kmTotal }));
+        await recalcularValores(kmTotal, data.veiculoTipo, data.cliente, { forcar: true });
+        toast.success(`Rota com retorno: ${kmTotal.toFixed(1)} km. Valores recalculados pela tabela aplicada.`);
+      } else {
+        await recalcularValores(Number(data.distanciaKm) || 0, data.veiculoTipo, data.cliente, { forcar: true });
+      }
+    } catch (e) {
+      console.warn("[OrdemServicoForm] Erro ao recalcular rota com retorno:", e);
+      toast.warning("Parada de retorno adicionada, mas não foi possível recalcular a distância.");
     }
   };
 
@@ -2733,10 +2819,16 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                             if (row.cte_obrigatorio) update("cteObrigatorio", true);
                             if (row.xml_obrigatorio) update("xmlObrigatorio", true);
                             if (row.comprovante_obrigatorio) update("comprovanteObrigatorio", true);
-                            setData(p => ({ 
-                              ...p, 
-                              tabelaValoresPadraoId: row.tabela_valores_padrao_id || null
-                            }));
+                            setData(p => {
+                              // Pré-seleção fiscal conforme o cadastro do cliente.
+                              const overrides = { ...(p.carga?.documentosFiscais || {}) };
+                              if (row.cte_obrigatorio === true) overrides.cte = true;
+                              return {
+                                ...p,
+                                tabelaValoresPadraoId: row.tabela_valores_padrao_id || null,
+                                carga: { ...p.carga, documentosFiscais: overrides },
+                              };
+                            });
                           }
                         } catch (e) { console.warn("Erro ao buscar dados do cliente:", e); }
                       }
@@ -2792,13 +2884,42 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
               </FormSectionCard>
 
 
-              <FormSectionCard icon={ListChecks} title="Observação Geral da OS" description="Uma única observação geral da ordem de serviço (vai para o App e para o WhatsApp)." contentClassName="space-y-4">
-                  <div className="md:col-span-3 lg:col-span-4">
-                    <Field label="Observação Geral da OS">
-                      <Textarea value={data.instrucoesOperacionaisOS} readOnly={readOnly} onChange={(e) => update("instrucoesOperacionaisOS", e.target.value)} rows={3} placeholder="Descreva aqui orientações importantes para a coleta, entrega e restrições do cliente..." />
-                    </Field>
+              <FormSectionCard icon={ListChecks} title="Orientações da Operação" description="Separe o que o parceiro vê no App do que é uso interno da Torre." contentClassName="space-y-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/40 p-3">
+                      <div className="mb-2 flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-emerald-900">Instruções para o Prestador</span>
+                        <Badge className="gap-1 border border-emerald-300 bg-emerald-100 text-[9px] font-bold uppercase text-emerald-800">
+                          <Smartphone className="h-3 w-3" /> Visível no App & WhatsApp
+                        </Badge>
+                      </div>
+                      <Textarea
+                        value={data.instrucoesOperacionaisOS}
+                        readOnly={readOnly}
+                        onChange={(e) => update("instrucoesOperacionaisOS", e.target.value)}
+                        rows={3}
+                        className="bg-white"
+                        placeholder="Orientações que o motorista verá no celular (coleta, entrega, restrições, contatos)..."
+                      />
+                    </div>
+                    <div className="rounded-xl border-2 border-slate-300 bg-slate-50 p-3">
+                      <div className="mb-2 flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-800">Observação Interna da Operação</span>
+                        <Badge className="gap-1 border border-slate-300 bg-slate-200 text-[9px] font-bold uppercase text-slate-700">
+                          <Lock className="h-3 w-3" /> Uso exclusivo da Torre — Não vai para o App
+                        </Badge>
+                      </div>
+                      <Textarea
+                        value={data.observacaoTorre}
+                        readOnly={readOnly}
+                        onChange={(e) => update("observacaoTorre", e.target.value)}
+                        rows={3}
+                        className="bg-white"
+                        placeholder="Anotações internas da operação (não são exibidas ao prestador no App)..."
+                      />
+                    </div>
                   </div>
-                  
+
                   {(data.tipoOperacao === "Coleta Reversa" || data.tipoOperacao?.toLowerCase().includes("reversa")) && (
                     <div className="md:col-span-3 lg:col-span-4">
                       <ColetaReversaFields fields={reversaFields} onChange={setReversaFields} readOnly={readOnly} defaultOpen />
@@ -2828,16 +2949,23 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                       </div>
                       {data.dataProgramada && (
                         <div className="space-y-4 animate-in fade-in slide-in-from-top-1 duration-200">
-                          <Field label="Data Programada"><Input type="date" value={data.dataProgramada} readOnly={readOnly} onChange={(e) => update("dataProgramada", e.target.value)} /></Field>
-                          <div className="grid grid-cols-2 gap-2">
-                            <Field label="Horário Início *">
-                              <Input type="time" required={!!data.dataProgramada} value={data.previsaoInicio || ""} readOnly={readOnly} onChange={(e) => update("previsaoInicio", e.target.value)} />
-                            </Field>
-                            <Field label="Horário Fim (Janela)">
-                              <Input type="time" value={data.previsaoTermino || ""} readOnly={readOnly} onChange={(e) => update("previsaoTermino", e.target.value)} />
-                            </Field>
+                          <Field label={<span className="flex flex-wrap items-center gap-2">Data Programada <span className="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-100 px-1.5 py-0 text-[9px] font-bold uppercase text-blue-800"><Smartphone className="h-2.5 w-2.5" /> Exibido em destaque no App</span></span>}><Input type="date" value={data.dataProgramada} readOnly={readOnly} onChange={(e) => update("dataProgramada", e.target.value)} /></Field>
+                          <div>
+                            <div className="mb-1 flex flex-wrap items-center gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Janela de Horário</span>
+                              <span className="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-100 px-1.5 py-0 text-[9px] font-bold uppercase text-blue-800">
+                                <Smartphone className="h-2.5 w-2.5" /> Exibido em destaque no App
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <Field label="Horário Início *">
+                                <Input type="time" required={!!data.dataProgramada} value={data.previsaoInicio || ""} readOnly={readOnly} onChange={(e) => update("previsaoInicio", e.target.value)} />
+                              </Field>
+                              <Field label="Horário Fim (Janela)">
+                                <Input type="time" value={data.previsaoTermino || ""} readOnly={readOnly} onChange={(e) => update("previsaoTermino", e.target.value)} />
+                              </Field>
+                            </div>
                           </div>
-                          <Field label="Observações"><Textarea value={data.observacaoTorre} readOnly={readOnly} onChange={(e) => update("observacaoTorre", e.target.value)} rows={2} /></Field>
                         </div>
                       )}
                     </div>
@@ -2878,7 +3006,20 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                 </CardHeader>
                 <CardContent className="p-6">
                   {(() => {
-                    const fiscal = classificarFiscalmente(data.enderecos || []);
+                    const fiscalBase = classificarFiscalmente(data.enderecos || []);
+                    // ETAPA-1: overrides do operacional (persistidos em carga.documentosFiscais).
+                    const overrides = data.carga?.documentosFiscais || {};
+                    const fiscal: FiscalClassification = {
+                      ...fiscalBase,
+                      exigeNFSe: overrides.nfse ?? fiscalBase.exigeNFSe,
+                      exigeCTe: overrides.cte ?? fiscalBase.exigeCTe,
+                      exigeMDFe: overrides.mdfe ?? fiscalBase.exigeMDFe,
+                    };
+                    const setDocFiscal = (campo: "nfse" | "cte" | "mdfe", valor: boolean) =>
+                      updateCarga("documentosFiscais", {
+                        ...(data.carga?.documentosFiscais || {}),
+                        [campo]: valor,
+                      });
                     const origem = (data.enderecos || []).find(e => tipoEhColeta(e.tipo) && e.cidade?.trim() && e.estado?.trim());
                     const destino = [...(data.enderecos || [])].reverse().find(e => tipoEhEntrega(e.tipo) && e.cidade?.trim() && e.estado?.trim());
                     return (
@@ -2901,42 +3042,27 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                             <span>{destino.cidade}/{destino.estado}</span>
                           </div>
                         )}
-                        <div className="grid grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div className="flex items-center justify-between bg-slate-50 rounded-lg p-3 border border-slate-100">
-                            <span className="text-sm font-medium text-slate-600">NFS-e</span>
-                            {fiscal.exigeNFSe ? (
-                              docFiscalExistente.nfse ? (
-                                <Badge className="bg-emerald-200 text-emerald-800 border-emerald-300">Criada</Badge>
-                              ) : (
-                                <Badge className="bg-green-100 text-green-800 border-green-300">Sim</Badge>
-                              )
-                            ) : (
-                              <Badge className="bg-gray-100 text-gray-400 border-gray-200">Não</Badge>
-                            )}
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium text-slate-600">NFS-e</span>
+                              {docFiscalExistente.nfse && <span className="text-[10px] font-bold text-emerald-700">Criada</span>}
+                            </div>
+                            <Switch checked={fiscal.exigeNFSe} onCheckedChange={(v) => setDocFiscal("nfse", v)} disabled={readOnly} aria-label="Exigir NFS-e" />
                           </div>
                           <div className="flex items-center justify-between bg-slate-50 rounded-lg p-3 border border-slate-100">
-                            <span className="text-sm font-medium text-slate-600">CT-e</span>
-                            {fiscal.exigeCTe ? (
-                              docFiscalExistente.cte ? (
-                                <Badge className="bg-emerald-200 text-emerald-800 border-emerald-300">Criado</Badge>
-                              ) : (
-                                <Badge className="bg-blue-100 text-blue-800 border-blue-300">Sim</Badge>
-                              )
-                            ) : (
-                              <Badge className="bg-gray-100 text-gray-400 border-gray-200">Não</Badge>
-                            )}
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium text-slate-600">CT-e</span>
+                              {docFiscalExistente.cte && <span className="text-[10px] font-bold text-emerald-700">Criado</span>}
+                            </div>
+                            <Switch checked={fiscal.exigeCTe} onCheckedChange={(v) => setDocFiscal("cte", v)} disabled={readOnly} aria-label="Exigir CT-e" />
                           </div>
                           <div className="flex items-center justify-between bg-slate-50 rounded-lg p-3 border border-slate-100">
-                            <span className="text-sm font-medium text-slate-600">MDF-e</span>
-                            {fiscal.exigeMDFe ? (
-                              docFiscalExistente.mdfe ? (
-                                <Badge className="bg-emerald-200 text-emerald-800 border-emerald-300">Criado</Badge>
-                              ) : (
-                                <Badge className="bg-purple-100 text-purple-800 border-purple-300">Sim</Badge>
-                              )
-                            ) : (
-                              <Badge className="bg-gray-100 text-gray-400 border-gray-200">Não</Badge>
-                            )}
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium text-slate-600">MDF-e</span>
+                              {docFiscalExistente.mdfe && <span className="text-[10px] font-bold text-emerald-700">Criado</span>}
+                            </div>
+                            <Switch checked={fiscal.exigeMDFe} onCheckedChange={(v) => setDocFiscal("mdfe", v)} disabled={readOnly} aria-label="Exigir MDF-e" />
                           </div>
                         </div>
                         <div className="pt-2 border-t">
@@ -3444,13 +3570,32 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
             </TabsContent>
 
             <TabsContent value="enderecos" className="space-y-4">
-              <div className="flex items-center justify-between gap-3 sticky top-0 z-10 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 sticky top-0 z-10 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
                 <h3 className="text-sm font-bold flex items-center gap-2"><MapPin className="w-4 h-4 text-primary"/> Itinerário da OS</h3>
                 {!readOnly && (
-                  <Button onClick={() => update("enderecos", [...(data.enderecos || []), emptyEnd("entrega")])} variant="outline" className="border-primary text-primary hover:bg-primary/5 h-8 text-xs">
-                    <Plus className="w-4 h-4 mr-1"/> Adicionar Parada
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button onClick={() => update("enderecos", [...(data.enderecos || []), emptyEnd("entrega")])} variant="outline" className="border-primary text-primary hover:bg-primary/5 h-8 text-xs">
+                      <Plus className="w-4 h-4 mr-1"/> Adicionar Parada
+                    </Button>
+                    <Button
+                      onClick={() => void adicionarRetornoOrigem()}
+                      variant="outline"
+                      className="border-violet-400 text-violet-700 hover:bg-violet-50 h-8 text-xs"
+                      disabled={!(data.enderecos || []).some((e) => tipoEhColeta(e.tipo))}
+                      title="Adiciona a coleta como última parada (Retorno) e recalcula distância e valores"
+                    >
+                      <Undo2 className="w-4 h-4 mr-1"/> Adicionar Retorno à Origem
+                    </Button>
+                  </div>
                 )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-[10px] text-emerald-900">
+                <Smartphone className="h-3 w-3 shrink-0" />
+                <span className="font-semibold">Sincronizado com o App do Prestador:</span>
+                <Badge className="border border-emerald-300 bg-emerald-100 text-[9px] font-bold text-emerald-800">Ponto de Referência / Portaria</Badge>
+                <Badge className="border border-emerald-300 bg-emerald-100 text-[9px] font-bold text-emerald-800">Janela Operacional</Badge>
+                <Badge className="border border-emerald-300 bg-emerald-100 text-[9px] font-bold text-emerald-800">Observação da Parada</Badge>
               </div>
               
 {data.enderecos && data.enderecos.length > 0 ? (
@@ -3814,7 +3959,12 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                       </SelectContent>
                     </Select>
                   </Field>
-                  <Field label="Descrição" className="lg:col-span-4"><Input value={data.carga.descricao} readOnly={readOnly} onChange={(e) => updateCarga("descricao", e.target.value)} /></Field>
+                  <Field
+                    label={<span className="flex flex-wrap items-center gap-2">Descrição <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-100 px-1.5 py-0 text-[9px] font-bold uppercase text-emerald-800"><Smartphone className="h-2.5 w-2.5" /> Visível no App e Manifesto</span></span>}
+                    className="lg:col-span-4"
+                  >
+                    <Input value={data.carga.descricao} readOnly={readOnly} onChange={(e) => updateCarga("descricao", e.target.value)} />
+                  </Field>
                   <Field label="Volumes"><Input type="number" value={data.carga.volumes} readOnly={readOnly} onChange={(e) => updateCarga("volumes", Number(e.target.value))} /></Field>
                   <Field label="Peso Total (Kg)"><Input type="number" value={data.carga.peso} readOnly={readOnly} onChange={(e) => updateCarga("peso", Number(e.target.value))} /></Field>
                   <Field label="Cubagem (m³)">
@@ -4015,6 +4165,25 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
 
 
 <TabsContent value="valores" className="space-y-4">
+
+              {/* ETAPA-4 — CENTRAL DE COMUNICAÇÃO (complementar ao App) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-2.5">
+                <div className="flex items-center gap-2 text-xs text-indigo-900">
+                  <MessageCircle className="h-4 w-4 shrink-0" />
+                  <span className="font-semibold">Central de Comunicação</span>
+                  <span className="text-indigo-700/80">— envie o resumo/convite da OS ao cliente ou prestador (além do App).</span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-8 gap-2 border-indigo-300 text-indigo-700 hover:bg-indigo-100"
+                  disabled={readOnly || enviandoCentral}
+                  onClick={() => void enviarCentralComunicacao()}
+                >
+                  {enviandoCentral ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                  Enviar via Central de Comunicação
+                </Button>
+              </div>
 
               {/* UPGRADE-REGRAS-DE-NEGOCIO — ALOCAÇÃO DE PRESTADOR em destaque no corpo principal
                   (centralizada na etapa Aloca��o & Financeiro) */}
@@ -4469,13 +4638,13 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                         </h4>
                         <Field label="Valor p/ Cliente">
                           <div className="relative">
-                            <Input type="number" value={data.valorCliente} readOnly={readOnly} onChange={(e) => { update("valorCliente", Number(e.target.value)); setData(p => ({ ...p, valorClienteEditado: true })); }} className="text-lg font-bold text-blue-600 pr-8" />
+                            <Input type="number" value={data.valorCliente} readOnly={readOnly} onChange={(e) => { const n = Number((Number(e.target.value) || 0).toFixed(2)); update("valorCliente", n); setData(p => ({ ...p, valorClienteEditado: true })); }} className="text-lg font-bold text-blue-600 pr-8" />
                             <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-blue-400">R$</span>
                           </div>
                         </Field>
                         <Field label="Valor p/ Prestador">
                           <div className="relative">
-                            <Input type="number" value={data.custoPrestador} readOnly={readOnly} onChange={(e) => { update("custoPrestador", Number(e.target.value)); setData(p => ({ ...p, custoPrestadorEditado: true })); }} className="text-lg font-bold text-orange-600 pr-8" />
+                            <Input type="number" value={data.custoPrestador} readOnly={readOnly} onChange={(e) => { const n = Number((Number(e.target.value) || 0).toFixed(2)); update("custoPrestador", n); setData(p => ({ ...p, custoPrestadorEditado: true })); }} className="text-lg font-bold text-orange-600 pr-8" />
                             <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-orange-400">R$</span>
                           </div>
                         </Field>

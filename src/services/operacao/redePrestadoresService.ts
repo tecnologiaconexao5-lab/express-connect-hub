@@ -165,6 +165,61 @@ export async function publicarOportunidade(
 }
 
 // ============================================================
+// 1b. Reenviar Alerta na Rede (OS já publicada e ainda sem prestador)
+// ============================================================
+export async function reenviarAlertaRede(
+  osId: string,
+  valorPrestador?: number,
+): Promise<{ sucesso: boolean; erro?: string; reutilizada?: boolean }> {
+  try {
+    const { data: oportunidade } = await supabase
+      .from("rede_oportunidades")
+      .select("id, status")
+      .eq("os_id", osId)
+      .in("status", ["publicada", "visualizada", "interessada"])
+      .maybeSingle();
+
+    let reutilizada = false;
+    if (oportunidade) {
+      // Reabre/renova a oportunidade e estende o prazo por mais 24h.
+      const novoPrazo = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const { error } = await supabase
+        .from("rede_oportunidades")
+        .update({ status: "publicada", prazo_expiracao: novoPrazo, updated_at: new Date().toISOString() })
+        .eq("id", (oportunidade as { id: string }).id);
+      if (error) throw error;
+      reutilizada = true;
+    } else {
+      const valor = Number(valorPrestador) || 0;
+      if (!(valor > 0)) {
+        return { sucesso: false, erro: "Defina o valor de repasse antes de reenviar o alerta na Rede." };
+      }
+      const res = await publicarOportunidade({ os_id: osId, valor_prestador: valor });
+      if (!res.sucesso) return { sucesso: false, erro: res.erro };
+    }
+
+    // Notificação push/portal para os prestadores elegíveis (best-effort).
+    try {
+      const { notificarBaseAgregados } = await import("@/services/operacao/osAlocacaoPendenteService");
+      await notificarBaseAgregados(osId);
+    } catch (notifErr) {
+      console.warn("[RedePrestadores] Reenvio: notificação best-effort falhou:", notifErr);
+    }
+
+    await supabase.from("os_historico").insert([{
+      os_id: osId,
+      acao: "Alerta reenviado na Rede de Oportunidades",
+      usuario: "Torre",
+    }]);
+
+    return { sucesso: true, reutilizada };
+  } catch (err: any) {
+    console.error("[RedePrestadores] Erro ao reenviar alerta:", err);
+    return { sucesso: false, erro: err?.message || "Não foi possível reenviar o alerta na Rede." };
+  }
+}
+
+// ============================================================
 // 2. Buscar Prestadores Compatíveis (usa RPC do banco)
 // ============================================================
 export async function buscarPrestadoresCompativeis(
