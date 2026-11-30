@@ -93,6 +93,7 @@ import {
   type RedeOportunidade,
   type PrestadorCompativel,
 } from "@/services/operacao/redePrestadoresService";
+import { AlcanceRedeCard } from "./AlcanceRedeCard";
 import {
   buscarSugestoesPrestadores,
   type MatchOSContext,
@@ -5216,6 +5217,9 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                             Cancelar Oportunidade
                           </Button>
                         </div>
+
+                        {/* ETAPA-4A — Painel "Alcance na Rede de Oportunidades" */}
+                        <AlcanceRedeCard osId={data.id} />
                       </div>
                     )}
                    

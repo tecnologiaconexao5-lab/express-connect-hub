@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
 import { obterPosicaoAtual, obterPosicaoAtualPorAlocacao, TrackingPosition } from "@/services/rastreamento/trackingService";
+import { AlcanceRedeCard } from "@/components/operacao/AlcanceRedeCard";
 import {
   buscarUltimoEnvioRastreio,
   dispararRastreioWhatsApp,
@@ -1074,6 +1075,7 @@ export function DetalhesOperacaoSheet({
 
                 {/* TAB 3 — ALOCAÇÕES / ESCALA */}
                 <TabsContent value="alocacao" className="mt-0 space-y-5">
+                  {!alocSemOSId && <AlcanceRedeCard osId={osId} />}
                   {alocacoes.length === 0 ? (
                     <EmptyState message="Nenhuma alocação encontrada para esta OS" />
                   ) : (

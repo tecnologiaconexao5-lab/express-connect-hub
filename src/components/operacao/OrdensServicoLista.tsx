@@ -878,7 +878,8 @@ const OrdensServicoLista = () => {
     try {
       const res = await reenviarAlertaRede(os.id, os.custoPrestador);
       if (res.sucesso) {
-        toast.success("Alerta reenviado agora", {
+        const notificados = res.notificados ?? 0;
+        toast.success(`Alerta reenviado para ${notificados} prestador(es) ativo(s)`, {
           description: `OS ${os.numero} notificada novamente aos prestadores elegíveis na Rede.`,
         });
         setRedePorOS((prev) => ({ ...prev, [os.id as string]: "publicada" }));

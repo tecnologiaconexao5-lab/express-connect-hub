@@ -2,6 +2,7 @@ import { supabase } from "@/lib/supabase";
 import { sincronizarComEscala } from "@/services/ordemServicoService";
 import { gerarLinkRastreio } from "@/services/rastreamento/trackingService";
 import { veiculoCompativel, tiposVeiculoDoPrestador } from "@/services/operacao/redeVeiculoFiltro";
+import { bairroComSigla, type EnderecoResumoRota } from "@/lib/resumoRotaOS";
 
 // ============================================================
 // Tipos
@@ -39,6 +40,8 @@ export interface RedeOportunidade {
   expirada_em: string | null;
   created_at: string;
   updated_at: string;
+  /** ETAPA-4A — Último reenvio do alerta na Rede. */
+  reenviado_em?: string | null;
   /** ETAPA-3 — Condição/previsão de repasse espelhada da OS. */
   condicao_repasse_prestador?: "avista" | "faturado" | null;
   periodo_repasse?: string | null;
@@ -198,12 +201,314 @@ export async function sincronizarCondicaoRepasseRede(
 }
 
 // ============================================================
+// 1a.2 ETAPA-4A — Alcance na Rede (quem recebeu/visualizou/aceitou)
+// ============================================================
+export type AlcanceStatus = "notificado" | "visualizou" | "interessado" | "aceitou";
+
+export interface AlcancePrestadorRede {
+  prestador_id: string;
+  nome_completo: string;
+  veiculo: string | null;
+  placa: string | null;
+  online: boolean;
+  status: AlcanceStatus;
+  em: string | null;
+}
+
+export interface AlcanceRede {
+  oportunidade_id: string;
+  status_oportunidade: string;
+  publicada_em: string | null;
+  reenviado_em: string | null;
+  total_elegiveis: number;
+  visualizados: number;
+  interessados: number;
+  prestadores: AlcancePrestadorRede[];
+}
+
+interface PrestadorFallbackRow {
+  id: string;
+  nome_completo: string | null;
+  status: string | null;
+  veiculo_tipo: string | null;
+  liberado_app: boolean | null;
+  regiao_principal: string | null;
+  score_interno: number | null;
+  telefone: string | null;
+  whatsapp: string | null;
+  aceita_refrigerada: boolean | null;
+  veiculos: Array<{ tipo_veiculo?: string | null; placa?: string | null; status?: string | null }> | null;
+}
+
+/** Lista prestadores compatíveis com a oportunidade (RPC + fallback). */
+async function compativeisDaOportunidade(
+  oportunidadeId: string,
+  tipoNecessario: string,
+): Promise<PrestadorCompativel[]> {
+  try {
+    const res = await buscarPrestadoresCompativeis(oportunidadeId);
+    if (res.sucesso && res.prestadores && res.prestadores.length > 0) return res.prestadores;
+  } catch {
+    /* cai no fallback */
+  }
+  const { data } = await supabase
+    .from("prestadores")
+    .select(
+      "id, nome_completo, status, veiculo_tipo, liberado_app, regiao_principal, score_interno, telefone, whatsapp, aceita_refrigerada, veiculos(tipo_veiculo, placa, status)",
+    )
+    .eq("status", "ativo");
+  const rows = (data || []) as unknown as PrestadorFallbackRow[];
+  return rows
+    .filter(
+      (p) =>
+        p.liberado_app !== false &&
+        veiculoCompativel(tipoNecessario, tiposVeiculoDoPrestador(p)),
+    )
+    .map((p) => {
+      const veiculos = Array.isArray(p.veiculos) ? p.veiculos : [];
+      return {
+        prestador_id: String(p.id),
+        nome_completo: String(p.nome_completo || "Prestador"),
+        telefone: p.telefone || null,
+        whatsapp: p.whatsapp || null,
+        score_interno: Number(p.score_interno) || 0,
+        tipo_veiculo: p.veiculo_tipo || veiculos[0]?.tipo_veiculo || null,
+        placa: veiculos[0]?.placa || null,
+        capacidade_kg: null,
+        regiao_principal: p.regiao_principal || null,
+        aceita_refrigerada: Boolean(p.aceita_refrigerada),
+        status: p.status || "ativo",
+        score_match: 0,
+      } as PrestadorCompativel;
+    });
+}
+
+/** Monta o painel "Alcance na Rede de Oportunidades" para uma OS. */
+export async function buscarAlcanceRede(osId: string): Promise<AlcanceRede | null> {
+  if (!osId) return null;
+  const { data: opData } = await supabase
+    .from("rede_oportunidades")
+    .select("*")
+    .eq("os_id", osId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!opData) return null;
+
+  const op = opData as Record<string, unknown>;
+  const oportunidadeId = String(op.id);
+  const statusOportunidade = String(op.status || "publicada");
+  const tipoNecessario = String((op.veiculo_necessario as Record<string, unknown> | null)?.tipo || "");
+  const publicadaEm = (op.created_at as string) || null;
+  const reenviadoEm = (op.reenviado_em as string) || null;
+  const baseEm = reenviadoEm || publicadaEm;
+  const aceiteId = (op.prestador_aceite_id as string) || null;
+  const aceiteEm = (op.aceite_em as string) || null;
+
+  const elegiveis = await compativeisDaOportunidade(oportunidadeId, tipoNecessario);
+
+  const { data: viewsData } = await supabase
+    .from("rede_visualizacoes")
+    .select("*")
+    .eq("oportunidade_id", oportunidadeId);
+  const views = new Map<string, Record<string, unknown>>();
+  for (const v of (viewsData || []) as Array<Record<string, unknown>>) {
+    if (v.prestador_id) views.set(String(v.prestador_id), v);
+  }
+
+  const lista: AlcancePrestadorRede[] = elegiveis.map((p) => {
+    const view = views.get(p.prestador_id);
+    const online = String(p.status || "").toLowerCase() === "ativo";
+    let status: AlcanceStatus = "notificado";
+    let em: string | null = baseEm;
+    if (statusOportunidade === "aceita" && aceiteId === p.prestador_id) {
+      status = "aceitou";
+      em = aceiteEm || (view?.visualizado_em as string) || (view?.created_at as string) || baseEm;
+    } else if (view?.status === "interessada") {
+      status = "interessado";
+      em = (view.visualizado_em as string) || (view.created_at as string) || baseEm;
+    } else if (view) {
+      status = "visualizou";
+      em = (view.visualizado_em as string) || (view.created_at as string) || baseEm;
+    }
+    return {
+      prestador_id: p.prestador_id,
+      nome_completo: p.nome_completo || "Prestador",
+      veiculo: p.tipo_veiculo || null,
+      placa: p.placa || null,
+      online,
+      status,
+      em,
+    };
+  });
+
+  // Garante o prestador que aceitou, mesmo que não venha na lista de compatíveis.
+  if (aceiteId && !lista.some((l) => l.prestador_id === aceiteId)) {
+    const view = views.get(aceiteId);
+    const { data: pr } = await supabase
+      .from("prestadores")
+      .select("id, nome_completo, status")
+      .eq("id", aceiteId)
+      .maybeSingle();
+    const p = pr as { nome_completo?: string | null; status?: string | null } | null;
+    lista.push({
+      prestador_id: aceiteId,
+      nome_completo: p?.nome_completo || "Prestador",
+      veiculo: null,
+      placa: null,
+      online: String(p?.status || "").toLowerCase() === "ativo",
+      status: "aceitou",
+      em: aceiteEm || (view?.visualizado_em as string) || (view?.created_at as string) || baseEm,
+    });
+  }
+
+  const visualizados = lista.filter((l) =>
+    l.status === "visualizou" || l.status === "interessado" || l.status === "aceitou",
+  ).length;
+  const interessados = lista.filter((l) => l.status === "interessado" || l.status === "aceitou").length;
+
+  return {
+    oportunidade_id: oportunidadeId,
+    status_oportunidade: statusOportunidade,
+    publicada_em: publicadaEm,
+    reenviado_em: reenviadoEm,
+    total_elegiveis: lista.length,
+    visualizados,
+    interessados,
+    prestadores: lista,
+  };
+}
+
+// ============================================================
+// 1a.3 ETAPA-4A — Disparo real de push para os elegíveis (reenvio)
+// ============================================================
+export interface NotificarOportunidadeResultado {
+  total: number;
+  erro?: string;
+}
+
+/**
+ * Notifica (portal_notificacoes + Realtime + Edge enviar-push) todos os
+ * prestadores ativos com veículo compatível de uma oportunidade publicada.
+ * Retorna quantos prestadores foram notificados.
+ */
+export async function notificarOportunidadeRede(
+  osId: string,
+): Promise<NotificarOportunidadeResultado> {
+  try {
+    if (!osId) return { total: 0, erro: "OS inválida" };
+
+    const { data: opData } = await supabase
+      .from("rede_oportunidades")
+      .select("id, valor_prestador, veiculo_necessario")
+      .eq("os_id", osId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const { data: osData } = await supabase
+      .from("ordens_servico")
+      .select("id, numero, veiculo_tipo, custo_prestador, enderecos")
+      .eq("id", osId)
+      .maybeSingle();
+
+    const op = opData as Record<string, unknown> | null;
+    const osRow = osData as Record<string, unknown> | null;
+    const oportunidadeId = op ? String(op.id) : "";
+    const tipoNecessario =
+      String((op?.veiculo_necessario as Record<string, unknown> | null)?.tipo || "") ||
+      String(osRow?.veiculo_tipo || "");
+
+    let compativeis: PrestadorCompativel[] = [];
+    if (oportunidadeId) {
+      compativeis = await compativeisDaOportunidade(oportunidadeId, tipoNecessario);
+    }
+    if (compativeis.length === 0) return { total: 0 };
+
+    const numero = String(osRow?.numero || osId);
+    const valor = Number(op?.valor_prestador ?? osRow?.custo_prestador ?? 0);
+    const enderecos = Array.isArray(osRow?.enderecos)
+      ? (osRow?.enderecos as EnderecoResumoRota[])
+      : [];
+    const coleta = enderecos.find((e) => String(e?.tipo || "").includes("coleta")) || enderecos[0];
+    const entrega =
+      [...enderecos].reverse().find((e) => {
+        const t = String(e?.tipo || "");
+        return t.includes("entrega") || t.includes("destino");
+      }) || enderecos[enderecos.length - 1];
+    const rota = [bairroComSigla(coleta), bairroComSigla(entrega)].filter(Boolean).join(" ━➤ ");
+    const valorTexto = valor > 0
+      ? ` Repasse: R$ ${valor.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+      : "";
+
+    const titulo = "Nova OS disponível na Rede";
+    const mensagem = `OS ${numero}${rota ? ` • ${rota}` : ""}${valorTexto} Abra a Rede de Oportunidades para aceitar.`;
+
+    const alertaPayload = {
+      os_id: osId,
+      oportunidade_id: oportunidadeId || null,
+      numero,
+      rota,
+      valor_prestador: valor,
+      click_action: "FLUTTER_NOTIFICATION_CLICK",
+      routing: "/rede",
+    };
+
+    const registros = compativeis.map((p) => ({
+      prestador_id: p.prestador_id,
+      os_id: osId,
+      tipo: "oportunidade_rede",
+      titulo,
+      mensagem,
+      canal: "app",
+      lida: false,
+      prioridade: "alta",
+      referencia_id: osId,
+      origem_id: osId,
+      origem_tipo: "ordem_servico",
+      metadata: alertaPayload,
+    }));
+
+    const { error } = await supabase.from("portal_notificacoes").insert(registros);
+    if (error) throw error;
+
+    // Broadcast Realtime para prestadores online.
+    try {
+      const canal = supabase.channel(`rede-reenvio-${osId}`);
+      canal.subscribe();
+      await canal.send({ type: "broadcast", event: "oportunidade_reenviada", payload: alertaPayload });
+      await supabase.removeChannel(canal);
+    } catch (broadcastErr) {
+      console.warn("[RedePrestadores] Broadcast Realtime indisponível:", broadcastErr);
+    }
+
+    // Edge FCM — consome a fila gerada pelo trigger de portal_notificacoes.
+    try {
+      const { error: pushErr } = await supabase.functions.invoke("enviar-push", {
+        body: { motivo: "oportunidade_reenviada", os_id: osId },
+      });
+      if (pushErr) {
+        console.warn("[RedePrestadores] Edge enviar-push indisponível:", pushErr.message);
+      }
+    } catch (pushErr) {
+      console.warn("[RedePrestadores] Falha ao acionar enviar-push:", pushErr);
+    }
+
+    return { total: registros.length };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Falha ao notificar oportunidade";
+    console.error("[RedePrestadores] Erro ao notificar oportunidade:", err);
+    return { total: 0, erro: msg };
+  }
+}
+
+// ============================================================
 // 1b. Reenviar Alerta na Rede (OS já publicada e ainda sem prestador)
 // ============================================================
 export async function reenviarAlertaRede(
   osId: string,
   valorPrestador?: number,
-): Promise<{ sucesso: boolean; erro?: string; reutilizada?: boolean }> {
+): Promise<{ sucesso: boolean; erro?: string; reutilizada?: boolean; notificados?: number }> {
   try {
     const { data: oportunidade } = await supabase
       .from("rede_oportunidades")
@@ -212,13 +517,19 @@ export async function reenviarAlertaRede(
       .in("status", ["publicada", "visualizada", "interessada"])
       .maybeSingle();
 
+    const agora = new Date().toISOString();
     let reutilizada = false;
     if (oportunidade) {
       // Reabre/renova a oportunidade e estende o prazo por mais 24h.
       const novoPrazo = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       const { error } = await supabase
         .from("rede_oportunidades")
-        .update({ status: "publicada", prazo_expiracao: novoPrazo, updated_at: new Date().toISOString() })
+        .update({
+          status: "publicada",
+          prazo_expiracao: novoPrazo,
+          reenviado_em: agora,
+          updated_at: agora,
+        })
         .eq("id", (oportunidade as { id: string }).id);
       if (error) throw error;
       reutilizada = true;
@@ -231,21 +542,19 @@ export async function reenviarAlertaRede(
       if (!res.sucesso) return { sucesso: false, erro: res.erro };
     }
 
-    // Notificação push/portal para os prestadores elegíveis (best-effort).
-    try {
-      const { notificarBaseAgregados } = await import("@/services/operacao/osAlocacaoPendenteService");
-      await notificarBaseAgregados(osId);
-    } catch (notifErr) {
-      console.warn("[RedePrestadores] Reenvio: notificação best-effort falhou:", notifErr);
+    // ETAPA-4A — disparo REAL de push para os elegíveis (veículo compatível + ativo).
+    const notif = await notificarOportunidadeRede(osId);
+    if (notif.erro) {
+      console.warn("[RedePrestadores] Reenvio: notificação best-effort falhou:", notif.erro);
     }
 
     await supabase.from("os_historico").insert([{
       os_id: osId,
-      acao: "Alerta reenviado na Rede de Oportunidades",
+      acao: `Alerta reenviado na Rede de Oportunidades (${notif.total} prestador(es))`,
       usuario: "Torre",
     }]);
 
-    return { sucesso: true, reutilizada };
+    return { sucesso: true, reutilizada, notificados: notif.total };
   } catch (err: any) {
     console.error("[RedePrestadores] Erro ao reenviar alerta:", err);
     return { sucesso: false, erro: err?.message || "Não foi possível reenviar o alerta na Rede." };
@@ -301,6 +610,7 @@ export async function registrarVisualizacao(
         oportunidade_id: oportunidadeId,
         prestador_id: prestadorId,
         status: "visualizada",
+        visualizado_em: new Date().toISOString(),
       }],
       { onConflict: "oportunidade_id, prestador_id", ignoreDuplicates: false }
     );
@@ -334,6 +644,7 @@ export async function demonstrarInteresse(
         oportunidade_id: oportunidadeId,
         prestador_id: prestadorId,
         status: "interessada",
+        visualizado_em: new Date().toISOString(),
       }],
       { onConflict: "oportunidade_id, prestador_id", ignoreDuplicates: false }
     );
