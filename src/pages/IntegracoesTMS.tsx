@@ -24,6 +24,7 @@ import { testarWebhook } from "@/services/n8nClient";
 import { supabase } from "@/lib/supabase";
 import { aiProviderManager, AIProviderConfig } from "@/services/ia/aiProviderManager";
 import PainelOperacionalMapa from "@/components/operacional/PainelOperacionalMapa";
+import { EvolutionRastreioConfigCard } from "@/components/configuracoes/EvolutionRastreioConfigCard";
 
 // ── Tipos ──────────────────────────────────────────────────────────────────
 interface LogEntry { ts: string; msg: string; ok: boolean }
@@ -81,6 +82,9 @@ function AbaWhatsApp({ allLogs, setAllLogs }: { allLogs: LogEntry[]; setAllLogs:
 
   return (
     <div className="space-y-6">
+      {/* ETAPA-5 — Conexão rápida da Evolution API para o Rastreio WhatsApp */}
+      <EvolutionRastreioConfigCard />
+
       {/* Config */}
       <Card>
         <CardHeader>
