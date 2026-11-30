@@ -84,6 +84,7 @@ import {
 } from "@/services/rastreamento/rastreioWhatsAppService";
 import {
   publicarOportunidade,
+  sincronizarCondicaoRepasseRede,
   buscarPrestadoresCompativeis,
   cancelarOportunidade,
   obterOportunidadePorOS,
@@ -315,12 +316,64 @@ const emptyOS = (): OrdemServico => {
     veiculoTipo: "", veiculoSubcategoria: "", veiculoCarroceria: "", veiculoTermica: "seco", isReserva: false, retornoObrigatorio: false,
     dataProgramada: "", janelaOperacional: "", previsaoInicio: "", previsaoTermino: "", tipoEscala: "", instrucoesOperacionaisOS: "", observacaoTorre: "",
     tabelaAplicada: "", valorCliente: 0, custoPrestador: 0, pedagio: 0, ajudante: 0, adicionais: 0, descontos: 0, reembolsoPrevisto: 0, contaContabil: "", centroCustoFin: "", statusFaturamento: "a faturar", statusPagamento: "a pagar",
+    condicaoRepassePrestador: "avista", periodoRepasse: "avista", dataPrevisaoRepasse: dataHoje,
     emailDestinatario: "", whatsappDestinatario: "", notificarDestinatario: true, eventosTracker: "principais",
     enderecos: [emptyEnd()], historico: [{ data: new Date().toISOString(), acao: "OS Criada", status_novo: "em_analise", usuario: "Usuário" }]
   };
 };
 
 const obterPrioridadeLabel = (p?: string) => (p === "urgente" ? "Urgente / Crítica" : p === "baixa" ? "Baixa" : "Normal");
+
+// ============================================================
+// ETAPA-3 — CONDIÇÃO DE REPASSE AO PRESTADOR
+// Helpers puros para datas/atalhos e derivação a partir do cadastro.
+// ============================================================
+type CondicaoRepasse = "avista" | "faturado";
+
+const ATALHOS_REPASSE: Array<{ periodo: string; label: string; dias: number }> = [
+  { periodo: "d7", label: "D+7", dias: 7 },
+  { periodo: "quinzenal", label: "Quinzenal (D+15)", dias: 15 },
+  { periodo: "d30", label: "D+30", dias: 30 },
+];
+
+const somarDiasISO = (dias: number, baseISO?: string): string => {
+  const base =
+    baseISO && /^\d{4}-\d{2}-\d{2}$/.test(baseISO)
+      ? new Date(`${baseISO}T12:00:00`)
+      : new Date();
+  base.setDate(base.getDate() + dias);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, "0");
+  const d = String(base.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+const formatarDataBRCurta = (iso?: string): string => {
+  const valor = String(iso || "");
+  if (!/^\d{4}-\d{2}-\d{2}/.test(valor)) return "";
+  return `${valor.slice(8, 10)}/${valor.slice(5, 7)}/${valor.slice(0, 4)}`;
+};
+
+const derivarCondicaoRepasseDoCadastro = (prestador: {
+  forma_preferencial_pagamento?: string | null;
+  prazo_pagamento?: string | null;
+  periodicidade_pagamento?: string | null;
+}): { condicao: CondicaoRepasse; periodo: string; dias: number } => {
+  const prazo = String(
+    prestador.prazo_pagamento || prestador.periodicidade_pagamento || "",
+  ).toLowerCase();
+  const forma = String(prestador.forma_preferencial_pagamento || "").toLowerCase();
+  const texto = `${forma} ${prazo}`;
+  if (/avista|à vista|a vista|imediato|pronto|d\+?1\b|24\s*h/.test(texto)) {
+    return { condicao: "avista", periodo: "avista", dias: 0 };
+  }
+  const diasMatch = prazo.match(/(\d{1,3})/);
+  const dias = diasMatch ? Number(diasMatch[1]) : 30;
+  if (/quinzenal|15/.test(prazo)) return { condicao: "faturado", periodo: "quinzenal", dias: 15 };
+  if (/semanal|\b7\b/.test(prazo)) return { condicao: "faturado", periodo: "d7", dias: 7 };
+  if (/mensal|\b30\b/.test(prazo)) return { condicao: "faturado", periodo: "d30", dias: 30 };
+  return { condicao: "faturado", periodo: `d${dias}`, dias };
+};
 
 // ============================================================
 // ETAPA-1: Cálculo bidirecional de peso
@@ -829,6 +882,8 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
   const [enviandoRastreioIdx, setEnviandoRastreioIdx] = useState<number | null>(null);
   const [ultimoRastreioParada, setUltimoRastreioParada] = useState<Record<number, ResultadoEnvioRastreio>>({});
   const [ultimoRastreioOS, setUltimoRastreioOS] = useState<UltimoEnvioRastreio | null>(null);
+  // ETAPA-3 — estado do botão "Puxar do Prestador" (condição de repasse).
+  const [puxandoCondicaoRepasse, setPuxandoCondicaoRepasse] = useState(false);
   useEffect(() => {
     const valor = (data.cliente || "").trim();
     if (!valor) {
@@ -1075,6 +1130,26 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
           (veiculoPrest as { tipo_veiculo?: string | null } | null)?.tipo_veiculo ||
             data.veiculoTipo,
         );
+        // ETAPA-3 — puxa a condição padrão de repasse do cadastro do prestador.
+        try {
+          const { data: cfgPrest } = await supabase
+            .from("prestadores")
+            .select("forma_preferencial_pagamento, prazo_pagamento, periodicidade_pagamento")
+            .eq("id", record.id)
+            .maybeSingle();
+          if (cfgPrest) {
+            const derivada = derivarCondicaoRepasseDoCadastro(
+              cfgPrest as {
+                forma_preferencial_pagamento?: string | null;
+                prazo_pagamento?: string | null;
+                periodicidade_pagamento?: string | null;
+              },
+            );
+            aplicarCondicaoRepasse(derivada.condicao, derivada.periodo, derivada.dias);
+          }
+        } catch {
+          /* best-effort — condição é editável manualmente */
+        }
         const { data: ultimaOS } = await supabase.from("ordens_servico").select("data, valor_cliente").eq("prestador", v).order("data", { ascending: false }).limit(1).maybeSingle();
         if (ultimaOS) {
           setUltimaOperacaoPrestador({ data: ultimaOS.data, valor: ultimaOS.valor_cliente });
@@ -1260,6 +1335,64 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
     } catch (e) {
       console.warn("[OrdemServicoForm] Tabela do prestador indisponível:", e);
       return 0;
+    }
+  };
+
+  // ETAPA-3 — aplica a condição de repasse + calcula data prevista (YYYY-MM-DD).
+  const aplicarCondicaoRepasse = (
+    condicao: CondicaoRepasse,
+    periodo: string,
+    dias: number,
+  ) => {
+    const dataPrev =
+      condicao === "avista"
+        ? hojeISOSP()
+        : somarDiasISO(Number.isFinite(dias) ? dias : 30, hojeISOSP());
+    setData((p) => ({
+      ...p,
+      condicaoRepassePrestador: condicao,
+      periodoRepasse: periodo,
+      dataPrevisaoRepasse: dataPrev,
+    }));
+  };
+
+  // ETAPA-3 — "Puxar da Tabela / Prestador": lê a condição padrão do cadastro.
+  const puxarCondicaoRepassePrestador = async () => {
+    const prestadorId = data.prestadorId;
+    if (!prestadorId) {
+      toast.info("Selecione um prestador para puxar a condição padrão.");
+      return;
+    }
+    if (puxandoCondicaoRepasse) return;
+    setPuxandoCondicaoRepasse(true);
+    try {
+      const { data: cfg } = await supabase
+        .from("prestadores")
+        .select("forma_preferencial_pagamento, prazo_pagamento, periodicidade_pagamento")
+        .eq("id", prestadorId)
+        .maybeSingle();
+      if (!cfg) {
+        toast.error("Prestador não encontrado para puxar a condição.");
+        return;
+      }
+      const derivada = derivarCondicaoRepasseDoCadastro(
+        cfg as {
+          forma_preferencial_pagamento?: string | null;
+          prazo_pagamento?: string | null;
+          periodicidade_pagamento?: string | null;
+        },
+      );
+      aplicarCondicaoRepasse(derivada.condicao, derivada.periodo, derivada.dias);
+      toast.success(
+        derivada.condicao === "avista"
+          ? "Condição puxada do prestador: À vista."
+          : `Condição puxada do prestador: Faturado (D+${derivada.dias}).`,
+      );
+    } catch (e) {
+      console.warn("[OrdemServicoForm] Falha ao puxar condição de repasse:", e);
+      toast.error("Não foi possível puxar a condição do prestador.");
+    } finally {
+      setPuxandoCondicaoRepasse(false);
     }
   };
 
@@ -2450,6 +2583,22 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       }
 
       toast.success("Ordem de Serviço salva com sucesso!");
+
+      // ETAPA-3 — espelha a condição de repasse no registro da Rede (se publicado).
+      try {
+        const osIdSalva = savedOS?.id || data.id;
+        if (osIdSalva) {
+          await sincronizarCondicaoRepasseRede(
+            osIdSalva,
+            data.condicaoRepassePrestador ?? null,
+            data.periodoRepasse ?? null,
+            data.dataPrevisaoRepasse ?? null,
+          );
+        }
+      } catch {
+        /* best-effort — não bloqueia o salvamento */
+      }
+
       setFormDirty(false);
       initialDataRef.current = JSON.stringify(data);
       // Baseline do guard = estado salvo (evita prompt indevido ao navegar depois).
@@ -4800,10 +4949,107 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                            </SelectContent>
                          </Select>
                        </Field>
-                       <Field label="Forma de Cobrança">
-                         <Input value={data.tabelaAplicada || "Padrão"} readOnly className="bg-slate-50" />
-                       </Field>
-                    </div>
+                        <Field label="Forma de Cobrança">
+                          <Input value={data.tabelaAplicada || "Padrão"} readOnly className="bg-slate-50" />
+                        </Field>
+                     </div>
+
+                     {/* ETAPA-3 — CONDIÇÃO DE REPASSE AO PRESTADOR (independe do faturamento do cliente) */}
+                     <div className="rounded-xl border border-orange-200 bg-orange-50/40 p-4 space-y-3">
+                       <div className="flex flex-wrap items-center justify-between gap-2">
+                         <h4 className="text-xs font-bold uppercase text-orange-700 flex items-center gap-2">
+                           <DollarSign className="w-4 h-4" /> Condição de Repasse ao Prestador
+                         </h4>
+                         <Button
+                           type="button"
+                           size="sm"
+                           variant="outline"
+                           className="h-8 border-orange-300 text-[11px] font-semibold text-orange-700 hover:bg-orange-100"
+                           onClick={puxarCondicaoRepassePrestador}
+                           disabled={readOnly || puxandoCondicaoRepasse || !data.prestadorId}
+                         >
+                           {puxandoCondicaoRepasse
+                             ? <Loader2 className="mr-1.5 w-3.5 h-3.5 animate-spin" />
+                             : <Sparkles className="mr-1.5 w-3.5 h-3.5" />}
+                           Puxar do Prestador
+                         </Button>
+                       </div>
+                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                         <Field label="Condição de Repasse">
+                           <Select
+                             value={data.condicaoRepassePrestador || "avista"}
+                             onValueChange={(v) => {
+                               if (v === "avista") {
+                                 aplicarCondicaoRepasse("avista", "avista", 0);
+                               } else {
+                                 const periodoAtual =
+                                   data.periodoRepasse && data.periodoRepasse !== "avista"
+                                     ? data.periodoRepasse
+                                     : "d30";
+                                 const atalho = ATALHOS_REPASSE.find((a) => a.periodo === periodoAtual);
+                                 aplicarCondicaoRepasse("faturado", periodoAtual, atalho?.dias ?? 30);
+                               }
+                             }}
+                             disabled={readOnly}
+                           >
+                             <SelectTrigger><SelectValue /></SelectTrigger>
+                             <SelectContent>
+                               <SelectItem value="avista">À vista (D+1 após conclusão)</SelectItem>
+                               <SelectItem value="faturado">Faturado / Por período</SelectItem>
+                             </SelectContent>
+                           </Select>
+                         </Field>
+                         <Field label="Data Prevista do Repasse">
+                           <Input
+                             id="os-data-previsao-repasse"
+                             type="date"
+                             value={data.dataPrevisaoRepasse || ""}
+                             readOnly={readOnly}
+                             onChange={(e) => update("dataPrevisaoRepasse", e.target.value)}
+                           />
+                         </Field>
+                       </div>
+                       {data.condicaoRepassePrestador === "faturado" && (
+                         <div className="flex flex-wrap items-center gap-2">
+                           <span className="text-[10px] font-bold uppercase text-orange-700">Atalhos:</span>
+                           {ATALHOS_REPASSE.map((atalho) => (
+                             <Button
+                               key={atalho.periodo}
+                               type="button"
+                               size="sm"
+                               variant={data.periodoRepasse === atalho.periodo ? "default" : "outline"}
+                               className="h-7 text-[11px]"
+                               onClick={() => aplicarCondicaoRepasse("faturado", atalho.periodo, atalho.dias)}
+                               disabled={readOnly}
+                             >
+                               {atalho.label}
+                             </Button>
+                           ))}
+                           <button
+                             type="button"
+                             className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-700 hover:underline disabled:opacity-50"
+                             onClick={() => {
+                               const el = document.getElementById("os-data-previsao-repasse") as
+                                 | (HTMLInputElement & { showPicker?: () => void })
+                                 | null;
+                               if (el?.showPicker) el.showPicker();
+                               else el?.focus();
+                             }}
+                             disabled={readOnly}
+                           >
+                             <Calendar className="w-3.5 h-3.5" /> Escolher no calendário
+                           </button>
+                         </div>
+                       )}
+                       <p className="text-[11px] leading-tight text-orange-800">
+                         {data.condicaoRepassePrestador === "avista"
+                           ? "Repasse imediato (D+1) após a conclusão — vencimento na data de conclusão da OS."
+                           : `Repasse faturado — vencimento em ${formatarDataBRCurta(data.dataPrevisaoRepasse) || "definir data"}.`}
+                         {data.custoPrestador > 0
+                           ? ` Valor líquido previsto: R$ ${Number(data.custoPrestador).toFixed(2)}.`
+                           : ""}
+                       </p>
+                     </div>
                   </CardContent>
                 </Card>
 

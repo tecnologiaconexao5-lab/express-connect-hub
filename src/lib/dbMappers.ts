@@ -1103,6 +1103,10 @@ export interface OSForm {
   centroCustoFin?: string;
   statusFaturamento?: string;
   statusPagamento?: string;
+  /** ETAPA-3 — Condição de repasse ao prestador. */
+  condicaoRepassePrestador?: "avista" | "faturado";
+  periodoRepasse?: string;
+  dataPrevisaoRepasse?: string;
   emailDestinatario?: string;
   whatsappDestinatario?: string;
   notificarDestinatario?: boolean;
@@ -1181,6 +1185,9 @@ export interface OSRow {
   centro_custo_fin?: string;
   status_faturamento?: string;
   status_pagamento?: string;
+  condicao_repasse_prestador?: string;
+  periodo_repasse?: string;
+  data_previsao_repasse?: string;
   email_destinatario?: string;
   whatsapp_destinatario?: string;
   notificar_destinatario?: boolean;
@@ -1302,6 +1309,10 @@ export const toOSInsert = (form: Partial<OSForm>): Record<string, any> => {
     if (has(form.centroCustoFin)) d.centro_custo_fin = s(form.centroCustoFin);
     if (has(form.statusFaturamento)) d.status_faturamento = s(form.statusFaturamento);
     if (has(form.statusPagamento)) d.status_pagamento = s(form.statusPagamento);
+    // ETAPA-3 — Condição de repasse ao prestador (vencimento do financeiro_pagar).
+    if (has(form.condicaoRepassePrestador)) d.condicao_repasse_prestador = s(form.condicaoRepassePrestador);
+    if (has(form.periodoRepasse)) d.periodo_repasse = s(form.periodoRepasse);
+    if (has(form.dataPrevisaoRepasse)) d.data_previsao_repasse = s(form.dataPrevisaoRepasse) || null;
 
     if (has(form.emailDestinatario)) d.email_destinatario = s(form.emailDestinatario);
     if (has(form.whatsappDestinatario)) d.whatsapp_destinatario = s(form.whatsappDestinatario);
@@ -1505,6 +1516,13 @@ export const fromOSRow = (item: OSRow): OSForm => ({
   centroCustoFin: item.centro_custo_fin || item.centroCustoFin,
   statusFaturamento: item.status_faturamento || item.statusFaturamento,
   statusPagamento: item.status_pagamento || item.statusPagamento,
+  // ETAPA-3 — Condição de repasse ao prestador.
+  condicaoRepassePrestador: (item.condicao_repasse_prestador || item.condicaoRepassePrestador) as
+    | "avista"
+    | "faturado"
+    | undefined,
+  periodoRepasse: item.periodo_repasse || item.periodoRepasse,
+  dataPrevisaoRepasse: item.data_previsao_repasse || item.dataPrevisaoRepasse,
   emailDestinatario: item.email_destinatario || item.emailDestinatario,
   whatsappDestinatario: item.whatsapp_destinatario || item.whatsappDestinatario,
   notificarDestinatario: item.notificar_destinatario ?? item.notificarDestinatario ?? false,

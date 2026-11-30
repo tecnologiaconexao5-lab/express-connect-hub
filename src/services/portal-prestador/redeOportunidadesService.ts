@@ -21,6 +21,10 @@ export interface OportunidadeRedeMobile {
   tipoCarga: string;
   peso: number;
   prazoExpiracao: string | null;
+  /** ETAPA-3 — Condição/previsão de repasse para exibir no card da Rede. */
+  condicaoRepasse: "avista" | "faturado" | null;
+  dataPrevisaoRepasse: string | null;
+  previsaoRepasseLabel: string | null;
 }
 
 interface EnderecoOS {
@@ -51,6 +55,8 @@ interface OportunidadeRow {
   veiculo_necessario?: unknown;
   regiao?: string | null;
   prazo_expiracao?: string | null;
+  condicao_repasse_prestador?: string | null;
+  data_previsao_repasse?: string | null;
   ordens_servico?: OsRelacionada | OsRelacionada[] | null;
 }
 
@@ -80,7 +86,7 @@ export async function buscarOportunidadesRede(): Promise<OportunidadeRedeMobile[
   const { data, error } = await supabase
     .from("rede_oportunidades")
     .select(
-      "id, os_id, status, valor_prestador, veiculo_necessario, regiao, prazo_expiracao, ordens_servico:os_id(numero, origem, destino, distancia_km, tipo_carga, peso, enderecos)",
+      "id, os_id, status, valor_prestador, veiculo_necessario, regiao, prazo_expiracao, condicao_repasse_prestador, data_previsao_repasse, ordens_servico:os_id(numero, origem, destino, distancia_km, tipo_carga, peso, enderecos)",
     )
     .in("status", ["publicada", "visualizada", "interessada"])
     .order("created_at", { ascending: false })
@@ -117,6 +123,12 @@ export async function buscarOportunidadesRede(): Promise<OportunidadeRedeMobile[
       tipoCarga: texto(os.tipo_carga) || "seca",
       peso: numero(os.peso),
       prazoExpiracao: row.prazo_expiracao || null,
+      condicaoRepasse: normalizarCondicaoRepasse(row.condicao_repasse_prestador),
+      dataPrevisaoRepasse: row.data_previsao_repasse || null,
+      previsaoRepasseLabel: formatarPrevisaoRepasse(
+        row.condicao_repasse_prestador,
+        row.data_previsao_repasse,
+      ),
     };
   });
 }
@@ -195,6 +207,30 @@ export async function finalizarOSComPOD(input: FinalizacaoPODInput): Promise<voi
     .update({ status: "finalizada", updated_at: agora })
     .eq("id", input.osId);
   if (erroOS) throw new Error(erroOS.message);
+}
+
+export function normalizarCondicaoRepasse(valor: unknown): "avista" | "faturado" | null {
+  const t = texto(valor).toLowerCase();
+  if (t === "avista" || t === "à vista" || t === "a vista" || t === "imediato") return "avista";
+  if (t === "faturado" || t === "periodo" || t === "período" || t === "por_periodo") return "faturado";
+  return null;
+}
+
+/** Rótulo oficial exibido ao prestador: "Previsão de repasse: DD/MM/AAAA • À vista". */
+export function formatarPrevisaoRepasse(
+  condicao: unknown,
+  data: unknown,
+): string | null {
+  const cond = normalizarCondicaoRepasse(condicao);
+  const iso = texto(data);
+  const dataFmt = /^\d{4}-\d{2}-\d{2}/.test(iso)
+    ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`
+    : "";
+  if (!cond && !dataFmt) return null;
+  const rotuloCond = cond === "avista" ? "À vista" : cond === "faturado" ? "Faturado" : "";
+  if (dataFmt && rotuloCond) return `Previsão de repasse: ${dataFmt} • ${rotuloCond}`;
+  if (dataFmt) return `Previsão de repasse: ${dataFmt}`;
+  return `Previsão de repasse: ${rotuloCond}`;
 }
 
 export function formatarMoedaOportunidade(valor: number): string {  return Number(valor).toLocaleString("pt-BR", {

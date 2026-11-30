@@ -39,6 +39,10 @@ export interface RedeOportunidade {
   expirada_em: string | null;
   created_at: string;
   updated_at: string;
+  /** ETAPA-3 — Condição/previsão de repasse espelhada da OS. */
+  condicao_repasse_prestador?: "avista" | "faturado" | null;
+  periodo_repasse?: string | null;
+  data_previsao_repasse?: string | null;
 }
 
 export interface RedeVisualizacao {
@@ -95,7 +99,7 @@ export async function publicarOportunidade(
     // Buscar dados da OS para preencher automaticamente
     const { data: os } = await supabase
       .from("ordens_servico")
-      .select("veiculo_tipo, veiculo_carroceria, veiculo_termica, carga_refrigerada, distancia_km, peso")
+      .select("veiculo_tipo, veiculo_carroceria, veiculo_termica, carga_refrigerada, distancia_km, peso, condicao_repasse_prestador, periodo_repasse, data_previsao_repasse")
       .eq("id", input.os_id)
       .single();
 
@@ -133,6 +137,10 @@ export async function publicarOportunidade(
         regiao: regiao || null,
         requisitos: input.requisitos || [],
         prazo_expiracao: prazo,
+        // ETAPA-3 — espelha a condição/previsão de repasse para o App.
+        condicao_repasse_prestador: (os as any)?.condicao_repasse_prestador ?? null,
+        periodo_repasse: (os as any)?.periodo_repasse ?? null,
+        data_previsao_repasse: (os as any)?.data_previsao_repasse ?? null,
       }])
       .select()
       .single();
@@ -161,6 +169,31 @@ export async function publicarOportunidade(
       return { sucesso: false, erro: MSG_REDE_JA_EXISTE };
     }
     return { sucesso: false, erro: err.message };
+  }
+}
+
+// ============================================================
+// 1a. Sincronizar Condição de Repasse na Rede (após salvar a OS)
+// ============================================================
+export async function sincronizarCondicaoRepasseRede(
+  osId: string,
+  condicao: string | null,
+  periodo: string | null,
+  dataPrevisao: string | null,
+): Promise<void> {
+  if (!osId) return;
+  try {
+    await supabase
+      .from("rede_oportunidades")
+      .update({
+        condicao_repasse_prestador: condicao || null,
+        periodo_repasse: periodo || null,
+        data_previsao_repasse: dataPrevisao || null,
+      })
+      .eq("os_id", osId)
+      .in("status", ["publicada", "visualizada", "interessada", "aceita"]);
+  } catch (err) {
+    console.warn("[RedePrestadores] Falha ao sincronizar condição de repasse:", err);
   }
 }
 

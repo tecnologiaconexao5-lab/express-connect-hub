@@ -2,6 +2,7 @@ import { supabase } from "@/lib/supabase";
 import { agoraSaoPauloISO } from "@/lib/formatDates";
 import { calculateScore, type ScoreResult } from "@/services/scoreEngine";
 import { resolverUrlDocumento } from "@/services/documentos/documentoStorageService";
+import { formatarPrevisaoRepasse } from "@/services/portal-prestador/redeOportunidadesService";
 
 export interface Notificacao {
   id: string;
@@ -58,6 +59,10 @@ export interface Transacao {
   data: string;
   operacaoId?: string;
   comprovanteUrl?: string;
+  /** ETAPA-3 — Previsão de repasse (Rede/Financeiro da OS). */
+  condicaoRepasse?: "avista" | "faturado" | null;
+  dataPrevisaoRepasse?: string | null;
+  previsaoRepasseLabel?: string | null;
 }
 
 export interface DadosBancarios {
@@ -242,7 +247,7 @@ export async function buscarDocumentos(prestadorId: string): Promise<DocumentoPr
 export async function buscarTransacoes(prestadorId: string): Promise<Transacao[]> {
   const { data, error } = await supabase
     .from("pagamentos_prestadores")
-    .select("id, valor_liquido, valor_servicos, status, created_at, os_numero, data_pagamento")
+    .select("id, valor_liquido, valor_servicos, status, created_at, os_numero, os_id, data_pagamento, data_prevista_pagamento")
     .eq("prestador_id", prestadorId)
     .in("status_pagamento", ["pago", "aprovado", "pendente"])
     .order("created_at", { ascending: false })
@@ -250,14 +255,49 @@ export async function buscarTransacoes(prestadorId: string): Promise<Transacao[]
 
   if (error || !data) return [];
 
-  return data.map((p) => ({
-    id: p.id,
-    tipo: (p.status === "pago" ? "recebido" : "recebido") as "recebido",
-    descricao: p.os_numero ? `OS ${p.os_numero}` : "Pagamento de serviços",
-    valor: extrairValorFixo(p.valor_liquido || p.valor_servicos || 0),
-    data: p.data_pagamento || p.created_at,
-    operacaoId: undefined,
-  }));
+  // ETAPA-3 — casa cada repasse com a condição/data prevista da OS.
+  const osIds = Array.from(
+    new Set(
+      data
+        .map((p) => String((p as { os_id?: string | null }).os_id || "").trim())
+        .filter((id) => /^[0-9a-f-]{36}$/i.test(id)),
+    ),
+  );
+  const mapaOS = new Map<
+    string,
+    { condicao: string | null; data: string | null }
+  >();
+  if (osIds.length > 0) {
+    const { data: oss } = await supabase
+      .from("ordens_servico")
+      .select("id, condicao_repasse_prestador, data_previsao_repasse")
+      .in("id", osIds);
+    for (const os of (oss || []) as Array<Record<string, unknown>>) {
+      mapaOS.set(String(os.id), {
+        condicao: (os.condicao_repasse_prestador as string) || null,
+        data: (os.data_previsao_repasse as string) || null,
+      });
+    }
+  }
+
+  return data.map((p) => {
+    const osRef = mapaOS.get(String((p as { os_id?: string | null }).os_id || ""));
+    const condicao = osRef?.condicao || null;
+    const dataPrevisao =
+      osRef?.data ||
+      ((p as { data_prevista_pagamento?: string | null }).data_prevista_pagamento ?? null);
+    return {
+      id: p.id,
+      tipo: (p.status === "pago" ? "recebido" : "recebido") as "recebido",
+      descricao: p.os_numero ? `OS ${p.os_numero}` : "Pagamento de serviços",
+      valor: extrairValorFixo(p.valor_liquido || p.valor_servicos || 0),
+      data: p.data_pagamento || p.created_at,
+      operacaoId: undefined,
+      condicaoRepasse: condicao === "avista" || condicao === "faturado" ? condicao : null,
+      dataPrevisaoRepasse: dataPrevisao,
+      previsaoRepasseLabel: formatarPrevisaoRepasse(condicao, dataPrevisao),
+    };
+  });
 }
 
 export async function buscarNotificacoes(prestadorId: string): Promise<Notificacao[]> {

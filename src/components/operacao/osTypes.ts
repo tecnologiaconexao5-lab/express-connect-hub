@@ -373,6 +373,12 @@ export interface OrdemServico {
   centroCustoFin: string;
   statusFaturamento: "a vista" | "a faturar" | "contrato" | "cortesia" | "cancelado" | "faturada" | "paga";
   statusPagamento: "a pagar" | "pago";
+  /** ETAPA-3 — Condição de repasse ao prestador (independe do faturamento do cliente). */
+  condicaoRepassePrestador?: "avista" | "faturado";
+  /** ETAPA-3 — Período do repasse (ex.: "d7", "quinzenal", "d30", "manual"). */
+  periodoRepasse?: string;
+  /** ETAPA-3 — Data prevista do repasse (YYYY-MM-DD). */
+  dataPrevisaoRepasse?: string;
   lucroEstimado?: number;
   margemLucro?: number;
 
