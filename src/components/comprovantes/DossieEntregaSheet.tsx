@@ -8,10 +8,10 @@ import {
   FileCheck, Hash, Building2, User, Truck, MapPin, Calendar, Clock,
   FileText, Signature, Camera, AlertTriangle, Package, Navigation,
   CheckCircle2, Download, Copy, Share2, Loader2, ExternalLink,
-  Info, X,
+  Info,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { gerarPDFProfissional } from "@/utils/pdfGenerator";
+import { gerarFichaComprovanteOS } from "@/lib/pdf/comprovanteOSFicha";
 import { buscarDossieComprovante, type DossieComprovante } from "@/services/comprovantes/comprovantesService";
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import {
@@ -47,6 +47,7 @@ export default function DossieEntregaSheet({ open, onOpenChange, podId, numeroOs
   const { toast } = useToast();
   const [dossie, setDossie] = useState<DossieComprovante | null>(null);
   const [loading, setLoading] = useState(false);
+  const [gerandoPdf, setGerandoPdf] = useState(false);
   const [galeriaAmpliada, setGaleriaAmpliada] = useState<string | null>(null);
 
   useEffect(() => {
@@ -94,32 +95,46 @@ export default function DossieEntregaSheet({ open, onOpenChange, podId, numeroOs
     toast({ title: "Download iniciado", description: filename });
   }, [toast]);
 
-  const handleGerarPDF = useCallback(() => {
+  const handleGerarPDF = useCallback(async () => {
     if (!dossie) return;
-    const linhas = [
-      ["OS", dossie.ordemServico?.numero || numeroOs || "N/I"],
-      ["Cliente", dossie.ordemServico?.cliente || dossie.pod?.titulo || "N/I"],
-      ["Recebedor", dossie.pod?.nome_recebedor || "N/I"],
-      ["Documento", dossie.pod?.documento_recebedor || "N/I"],
-      ["Data/Hora", fmtDataHora(dossie.pod?.data_entrega)],
-      ["Prestador", dossie.prestador?.nome_completo || dossie.alocacao?.prestador_nome || "N/I"],
-      ["Veículo", dossie.prestador?.veiculo_placa || dossie.alocacao?.destino ? `${dossie.prestador?.veiculo_placa || ""}` : "N/I"],
-      ["Situação", dossie.pod?.tipo || dossie.alocacao?.status || "N/I"],
-      ["Observação", dossie.pod?.observacao || "—"],
-    ];
-    gerarPDFProfissional({
-      titulo: `Comprovante - OS ${dossie.ordemServico?.numero || numeroOs || "Entrega"}`,
-      subtitulo: `Recebedor: ${dossie.pod?.nome_recebedor || "N/I"}`,
-      colunas: ["Campo", "Valor"],
-      linhas,
-    });
-    toast({ title: "PDF gerado", description: "Dossiê do comprovante" });
-  }, [dossie, numeroOs, toast]);
+    setGerandoPdf(true);
+    try {
+      const numero = dossie.ordemServico?.numero || numeroOs || "OS";
+      await gerarFichaComprovanteOS({
+        numero,
+        cliente: dossie.ordemServico?.cliente || dossie.pod?.titulo || "—",
+        prestador: dossie.prestador?.nome_completo || dossie.alocacao?.prestador_nome || null,
+        placa: dossie.prestador?.veiculo_placa || null,
+        veiculoTipo: null,
+        status: dossie.pod?.tipo || dossie.alocacao?.status || null,
+        pontos: [
+          {
+            rotulo: "Entrega",
+            enderecoCompleto: dossie.alocacao?.destino || "—",
+            statusLabel: dossie.pod?.tipo || "Pendente",
+            statusConcluido: !!dossie.pod,
+            recebedor: dossie.pod?.nome_recebedor || null,
+            documentoRecebedor: dossie.pod?.documento_recebedor || null,
+            parentesco: null,
+            dataHora: dossie.pod?.data_entrega || null,
+            observacao: dossie.pod?.observacao || null,
+            evidencia: medias.map((m) => ({ url: m.url, label: m.label || "Evidência" })),
+          },
+        ],
+      });
+      toast({ title: "PDF gerado", description: `Comprovante_${numero}.pdf` });
+    } catch (err) {
+      console.error("Erro ao gerar PDF do dossiê:", err);
+      toast({ title: "Falha ao gerar PDF", description: "Tente novamente.", variant: "destructive" });
+    } finally {
+      setGerandoPdf(false);
+    }
+  }, [dossie, numeroOs, toast, medias]);
 
   return (
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent className="w-full md:w-[46%] sm:max-w-none overflow-y-auto p-0" side="right">
+        <SheetContent className="w-full md:w-[46%] sm:max-w-none overflow-y-auto p-0 [&>button]:hidden" side="right">
           {loading ? (
             <div className="p-12 flex flex-col items-center justify-center gap-4">
               <Loader2 className="w-8 h-8 animate-spin text-[#F97316]" />
@@ -409,8 +424,9 @@ export default function DossieEntregaSheet({ open, onOpenChange, podId, numeroOs
               {/* BOTTOM BAR */}
               <div className="flex-shrink-0 bg-white border-t border-[#E5E7EB] p-3 space-y-2">
                 <div className="flex gap-2">
-                  <Button size="sm" variant="outline" className="flex-1 rounded-full border-[#E5E7EB] text-[10px] font-bold h-8" onClick={handleGerarPDF}>
-                    <FileText className="w-3 h-3 mr-1" /> PDF
+                  <Button size="sm" variant="outline" className="flex-1 rounded-full border-[#E5E7EB] text-[10px] font-bold h-8" onClick={handleGerarPDF} disabled={gerandoPdf}>
+                    {gerandoPdf ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <FileText className="w-3 h-3 mr-1" />}
+                    {gerandoPdf ? "Gerando PDF..." : "PDF"}
                   </Button>
                   <Button
                     size="sm"

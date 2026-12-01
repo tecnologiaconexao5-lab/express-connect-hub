@@ -858,3 +858,254 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
     return [];
   }
 }
+
+/* ============================================================
+ * MISSÃO COMPROVANTES-OS — Visão única: TODOS os pontos da rota
+ * (Coleta + Entrega 1..N) com evidências por ponto + timeline.
+ * Fonte: ordens_servico.enderecos (itinerário) enriquecido por
+ * alocações/POD (entregas_protocolo) via buscarEntregasDaOS.
+ * ============================================================ */
+
+export interface PontoComprovanteOS {
+  sequencia: number;
+  /** "coleta" | "entrega" | "parada" */
+  tipo: string;
+  rotulo: string;
+  nomeLocal: string | null;
+  logradouro: string;
+  numero: string;
+  bairro: string;
+  cidade: string;
+  uf: string;
+  cep: string;
+  enderecoCompleto: string;
+  statusConcluido: boolean;
+  statusLabel: string;
+  recebedor: string | null;
+  documentoRecebedor: string | null;
+  parentesco: string | null;
+  dataHora: string | null;
+  observacao: string | null;
+  evidencia: { url: string; label: string }[];
+}
+
+export interface ComprovanteOSResumo {
+  osId: string;
+  numero: string;
+  cliente: string;
+  prestadorNome: string | null;
+  placa: string | null;
+  veiculoTipo: string | null;
+  status: string;
+  pontos: PontoComprovanteOS[];
+  totalConcluidas: number;
+  totalPendentes: number;
+  timeline: EventoNormalizado[];
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ehColetaTipo = (t: string) => /coleta|retirada|origem/i.test(t);
+const ehEntregaTipo = (t: string) => /entrega|destino|devolu|retorno/i.test(t);
+
+function texto(v: unknown): string {
+  return typeof v === "string" ? v.trim() : v != null ? String(v).trim() : "";
+}
+
+/** Monta o endereço completo exibido no card/PDF de um ponto da rota. */
+function montarEnderecoCompleto(e: Record<string, unknown>): string {
+  const logradouro = texto(e.logradouro);
+  const numero = texto(e.numero);
+  const bairro = texto(e.bairro);
+  const cidade = texto(e.cidade);
+  const uf = texto(e.uf) || texto(e.estado);
+  const cep = texto(e.cep);
+  const linha1 = [logradouro, numero].filter(Boolean).join(", ");
+  const linha2 = [bairro, [cidade, uf].filter(Boolean).join("/")].filter(Boolean).join(" - ");
+  const linha3 = cep ? `CEP ${cep}` : "";
+  const montado = [linha1, linha2, linha3].filter(Boolean).join(" • ");
+  return montado || texto(e.endereco) || "Endereço não informado";
+}
+
+/**
+ * Lê TODOS os pontos da OS finalizada / dos comprovantes (Coleta + Entrega 1..N),
+ * atribuindo a cada ponto sua própria evidência (fotos/assinatura) quando existir.
+ * Nunca oculta os pontos seguintes: pontos sem POD aparecem como "Pendente".
+ */
+export async function buscarComprovanteOS(
+  osId: string,
+  numeroOsFallback?: string | null,
+): Promise<ComprovanteOSResumo | null> {
+  if (!osId) return null;
+  try {
+    const [{ data: os }, entregas] = await Promise.all([
+      supabase
+        .from("ordens_servico")
+        .select("id, numero, cliente, cliente_id, enderecos, status, veiculo_alocado, tipo_veiculo, placa_alocada")
+        .eq("id", osId)
+        .maybeSingle(),
+      buscarEntregasDaOS(osId),
+    ]);
+
+    // Nome do cliente (coluna pode ser uuid ou texto).
+    let clienteNome = texto(os?.cliente);
+    const clienteIdRaw = texto(os?.cliente_id) || (UUID_RE.test(clienteNome) ? clienteNome : "");
+    if (clienteIdRaw && UUID_RE.test(clienteIdRaw)) {
+      const { data: cli } = await supabase
+        .from("clientes")
+        .select("nome_fantasia, razao_social")
+        .eq("id", clienteIdRaw)
+        .maybeSingle();
+      if (cli) clienteNome = cli.nome_fantasia || cli.razao_social || clienteNome;
+    }
+
+    const primeiraEntrega = entregas[0];
+    const prestadorNome = entregas.find((e) => e.prestador_nome)?.prestador_nome || null;
+    const placa = texto(os?.placa_alocada) || primeiraEntrega?.veiculo_placa || null;
+    const veiculoTipo = texto(os?.tipo_veiculo) || texto(os?.veiculo_alocado) || primeiraEntrega?.veiculo_tipo || null;
+    const status = texto(os?.status) || primeiraEntrega?.status_operacao || "—";
+
+    // ---- Itinerário (enderecos JSONB) ----
+    const rawEnderecos = os?.enderecos;
+    let enderecos: Record<string, unknown>[] = [];
+    if (Array.isArray(rawEnderecos)) enderecos = rawEnderecos.filter(Boolean) as Record<string, unknown>[];
+    else if (typeof rawEnderecos === "string") {
+      try {
+        const parsed = JSON.parse(rawEnderecos);
+        if (Array.isArray(parsed)) enderecos = parsed.filter(Boolean) as Record<string, unknown>[];
+      } catch {
+        enderecos = [];
+      }
+    }
+
+    // Fallback legado: sem itinerário → deriva pontos das entregas/alocações.
+    if (enderecos.length === 0 && entregas.length > 0) {
+      enderecos = entregas.map((e) => ({
+        tipo: "entrega",
+        nomeLocal: e.destinatario || "",
+        endereco: e.endereco || "",
+        cidade: "",
+        uf: "",
+      }));
+    }
+
+    let entregaCount = 0;
+    const pontos: PontoComprovanteOS[] = enderecos.map((e, idx) => {
+      const tipoRaw = texto(e.tipo).toLowerCase();
+      let tipo = "parada";
+      let rotulo = texto(e.nomeLocal) || `Parada ${idx + 1}`;
+      if (ehColetaTipo(tipoRaw)) {
+        tipo = "coleta";
+        rotulo = "Coleta";
+      } else if (ehEntregaTipo(tipoRaw)) {
+        entregaCount += 1;
+        tipo = "entrega";
+        rotulo = `Entrega ${entregaCount}`;
+      }
+      return {
+        sequencia: idx + 1,
+        tipo,
+        rotulo,
+        nomeLocal: texto(e.nomeLocal) || texto(e.nome_local) || null,
+        logradouro: texto(e.logradouro),
+        numero: texto(e.numero),
+        bairro: texto(e.bairro),
+        cidade: texto(e.cidade),
+        uf: texto(e.uf) || texto(e.estado),
+        cep: texto(e.cep),
+        enderecoCompleto: montarEnderecoCompleto(e),
+        statusConcluido: false,
+        statusLabel: "Pendente",
+        recebedor: null,
+        documentoRecebedor: null,
+        parentesco: null,
+        dataHora: null,
+        observacao: texto(e.observacaoPonto) || texto(e.observacao) || null,
+        evidencia: [],
+      };
+    });
+
+    const pontosColeta = pontos.filter((p) => p.tipo === "coleta");
+    const pontosEntrega = pontos.filter((p) => p.tipo === "entrega");
+
+    // ---- Evidência da COLETA (foto_coleta / foto_chegada da alocação) ----
+    const entregaComColeta = entregas.find((e) => e.foto_coleta_url || e.foto_chegada_url);
+    const coletaPonto = pontosColeta[0];
+    if (coletaPonto && entregaComColeta) {
+      if (entregaComColeta.foto_coleta_url) {
+        coletaPonto.evidencia.push({ url: entregaComColeta.foto_coleta_url, label: "Foto da coleta" });
+      }
+      if (entregaComColeta.foto_chegada_url) {
+        coletaPonto.evidencia.push({ url: entregaComColeta.foto_chegada_url, label: "Foto de chegada" });
+      }
+    }
+    const operacaoProgrediu = entregas.some(
+      (e) => e.tem_pod || ["em_rota", "concluida", "ocorrencia"].includes(String(e.status_operacao || "")),
+    );
+    if (coletaPonto && (coletaPonto.evidencia.length > 0 || operacaoProgrediu)) {
+      coletaPonto.statusConcluido = true;
+      coletaPonto.statusLabel = "Concluída";
+      coletaPonto.dataHora = coletaPonto.dataHora || entregaComColeta?.data_hora_entrega || null;
+    }
+
+    // ---- Evidência das ENTREGAS (POD por ponto) ----
+    if (pontosEntrega.length > 0 && entregas.length > 0) {
+      // 1 POD + várias paradas → a evidência pertence à ÚLTIMA entrega (destino final).
+      // Várias alocações/PODs → casa cada POD com a entrega correspondente (por ordem).
+      const unica = entregas.length === 1;
+      entregas.forEach((e, i) => {
+        const alvo = pontosEntrega[unica ? pontosEntrega.length - 1 : Math.min(i, pontosEntrega.length - 1)];
+        if (!alvo) return;
+        const temEvidencia =
+          e.tem_pod || e.foto_entrega_url || e.foto_canhoto_url || e.assinatura_url || e.recebedor;
+        if (!temEvidencia) return;
+        alvo.statusConcluido = e.tem_pod || alvo.statusConcluido;
+        alvo.statusLabel = e.situacao_label || (e.tem_pod ? "Concluída" : "Pendente");
+        alvo.recebedor = e.recebedor || alvo.recebedor;
+        alvo.documentoRecebedor = e.documento_recebedor || alvo.documentoRecebedor;
+        alvo.dataHora = e.data_hora_entrega || alvo.dataHora;
+        alvo.observacao = e.observacao || alvo.observacao;
+        const novasEvidencias: { url: string; label: string }[] = [];
+        if (e.foto_entrega_url) novasEvidencias.push({ url: e.foto_entrega_url, label: "Foto da entrega" });
+        if (e.foto_canhoto_url) novasEvidencias.push({ url: e.foto_canhoto_url, label: "Canhoto" });
+        if (e.assinatura_url) novasEvidencias.push({ url: e.assinatura_url, label: "Assinatura" });
+        for (const ev of novasEvidencias) {
+          if (!alvo.evidencia.some((x) => x.url === ev.url)) alvo.evidencia.push(ev);
+        }
+      });
+    }
+
+    // ---- Timeline (Event Bus) ----
+    const idsTimeline = [...new Set([
+      ...entregas.map((e) => e.alocacao_id).filter(Boolean),
+      osId,
+    ])] as string[];
+    let timeline: EventoNormalizado[] = [];
+    if (idsTimeline.length > 0) {
+      const { data: eventos } = await supabase
+        .from("eventos_oficiais")
+        .select("id, event_type, entity_type, entity_id, entity_number, status, source, created_by, visibility, payload, metadata, created_at, processed_at, version, retry_count")
+        .in("entity_id", idsTimeline)
+        .order("created_at", { ascending: true })
+        .limit(100);
+      timeline = (eventos || []).map((ev: any) => normalizarEvento(ev));
+    }
+
+    const totalConcluidas = pontos.filter((p) => p.statusConcluido).length;
+    return {
+      osId,
+      numero: texto(os?.numero) || texto(numeroOsFallback) || "—",
+      cliente: clienteNome || "—",
+      prestadorNome,
+      placa,
+      veiculoTipo,
+      status,
+      pontos,
+      totalConcluidas,
+      totalPendentes: pontos.length - totalConcluidas,
+      timeline,
+    };
+  } catch (e) {
+    console.error("[ComprovantesService] Erro ao montar visão de comprovantes da OS:", e);
+    return null;
+  }
+}
