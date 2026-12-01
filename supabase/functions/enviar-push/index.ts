@@ -171,10 +171,13 @@ async function enviarFcm(
       android: {
         priority: "high",
         notification: {
+          // Canal sonoro configurado no App Flutter (aciona mesmo com app fechado/minimizado).
+          channel_id: "oportunidades_alta_prioridade",
           // Ícone oficial já existente no app (android/app/src/main/res/drawable/ic_notification.png).
           icon: "ic_notification",
           color: "#2E1065",
-          sound: "default",
+          sound: "alerta_oportunidade",
+          default_vibrate_timings: true,
           click_action: "FLUTTER_NOTIFICATION_CLICK",
         },
       },

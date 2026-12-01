@@ -80,6 +80,15 @@ const isUuid = (valor: string | null | undefined): boolean =>
   !!valor && UUID_REGEX.test(valor);
 
 /**
+ * REGRA TMS-2 — a Torre monitora APENAS OS em aberto. Status encerrados
+ * (finalizada, concluida, cancelada, faturada, encerrada) NÃO entram no mapa,
+ * nos indicadores superiores, na lista de sem coordenadas nem na Central de Alertas.
+ */
+const STATUS_ENCERRADOS_TORRE = ["finalizada", "concluida", "cancelada", "faturada", "encerrada"];
+const isStatusEncerradoTorre = (status?: string | null): boolean =>
+  STATUS_ENCERRADOS_TORRE.includes(String(status || "").trim().toLowerCase());
+
+/**
  * Regra ÚNICA de "Em Rota" — usada tanto pelo KPI superior quanto pelo filtro
  * do mapa. Considera o estado operacional classificado + os status/etapas brutas
  * do App (em_rota, em_deslocamento, viagem_aceita, em_coleta, em_entrega e etapas
@@ -391,13 +400,15 @@ const TorreControle = () => {
 
   const fetchData = async () => {
     try {
-      // REGRA OPERACIONAL: a Torre só monitora operações reais (OS com prestador).
-      // A exclusão das órfãs é feita AQUI, no próprio Supabase, ANTES do limit(50) —
-      // caso contrário as OS órfãs consumiriam a janela de 50 e truncariam operações reais.
+      // REGRA OPERACIONAL: a Torre só monitora operações reais e EM ABERTO
+      // (OS com prestador e status não encerrado). Os dois filtros são feitos
+      // no Supabase, ANTES do limit(50), para não truncar operações ativas.
+      const filtroPrestador = "prestador.not.is.null,prestador_id.not.is.null";
+      const filtroStatus = `status.is.null,status.not.in.(${STATUS_ENCERRADOS_TORRE.join(",")})`;
       const { data: osData, error } = await supabase
         .from("ordens_servico")
         .select("*")
-        .or("prestador.not.is.null,prestador_id.not.is.null")
+        .or(`and(or(${filtroPrestador}),or(${filtroStatus}))`)
         .order("numero", { ascending: false })
         .limit(50);
       
@@ -410,9 +421,11 @@ const TorreControle = () => {
       }
       
       // Guarda final no cliente (cobre edge cases como prestador_id = "" que o PostgREST
-      // não distingue de NULL). O corte de órfãs já ocorreu no servidor, portanto não há truncamento.
+      // não distingue de NULL e status encerrado por variação de caixa). O corte já
+      // ocorreu no servidor, portanto não há truncamento de operações ativas.
       const listaBase = osData ? (osData as OSRow[])
         .filter(temPrestadorVinculado)
+        .filter((item) => !isStatusEncerradoTorre(item.status))
         .map((item) => ({
           ...fromOSRow(item),
           created_at: item.created_at,
@@ -874,10 +887,12 @@ const TorreControle = () => {
     [comprovantesPendentes, nomeClienteMap, nomePrestadorMap]
   );
 
+  // TMS-2 — Central de Alertas considera EXCLUSIVAMENTE OS em aberto. Alertas de
+  // POD de operações já concluídas não entram (a pendência de POD continua no KPI).
   const acoesPrioritarias: ActionItem[] = useMemo(
-    () => gerarAcoesPrioritarias(osAtivasResolvidas, stats.semComprovante, comprovantesPendentesResolvidos),
+    () => gerarAcoesPrioritarias(osAtivasResolvidas, 0, []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [osAtivasResolvidas, stats.semComprovante, comprovantesPendentesResolvidos]
+    [osAtivasResolvidas]
   );
 
   const selectedActionItem = useMemo(
@@ -889,7 +904,7 @@ const TorreControle = () => {
     atrasadas: stats.atrasadas,
     emRisco: stats.emRisco,
     ocorrencias: stats.comOcorrencia,
-    pendencias: stats.semComprovante,
+    pendencias: 0,
     criticas: ocorrencias.filter(o => isOcorrenciaCritica(o.severidade)).length,
   }), [stats, ocorrencias]);
 
@@ -1152,7 +1167,7 @@ const TorreControle = () => {
                 />
               </div>
             </CardHeader>
-            <CardContent className="flex-1 overflow-y-auto p-0 bg-muted/20 min-h-0">
+            <CardContent className="flex-1 overflow-y-auto p-0 bg-muted/20 min-h-[340px] max-h-[520px]">
               {timelineLoading && timelineEvents.length === 0 ? (
                 <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
                   <Clock className="w-4 h-4 mr-2 animate-spin" /> Carregando...

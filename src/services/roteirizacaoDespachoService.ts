@@ -27,6 +27,7 @@
 // ===================================================================
 import { supabase } from "@/lib/supabase";
 import type { PedidoRoteirizacao, VeiculoRoteirizacao } from "@/types/roteirizacao";
+import { publicarOportunidade } from "@/services/operacao/redePrestadoresService";
 
 export interface EnderecoEstruturado {
   tipo?: "coleta" | "entrega";
@@ -60,6 +61,14 @@ export interface DespachoRotaInput {
   dataRota?: string;
   rotaNome?: string;
   origem?: EnderecoEstruturado | null;
+  /** Valor do repasse ao prestador (R$). */
+  valorPrestador?: number | null;
+  /** Condição de repasse: à vista ou faturado. */
+  condicaoRepasse?: "avista" | "faturado" | null;
+  /** Data prevista do repasse (quando faturado). */
+  dataPrevisaoRepasse?: string | null;
+  /** Tipo de operação da OS (padrão `roteiro_ecommerce`). */
+  tipoOperacao?: string;
 }
 
 export interface DespachoRotaResultado {
@@ -68,6 +77,14 @@ export interface DespachoRotaResultado {
   osId: string;
   numeroOs: string;
   totalParadas: number;
+}
+
+export interface DespachoRedeResultado {
+  osId: string;
+  numeroOs: string;
+  oportunidadeId: string | null;
+  totalParadas: number;
+  aviso?: string;
 }
 
 const UUID_RE =
@@ -90,6 +107,47 @@ function hojeSP(): string {
   const campo = (tipo: string) =>
     partes.find((p) => p.type === tipo)?.value || "";
   return `${campo("year")}-${campo("month")}-${campo("day")}`;
+}
+
+/**
+ * Endereços JSONB do roteiro: Ponto 0 = Base de Carregamento (coleta) e
+ * Paradas 1..N ordenadas como entregas.
+ */
+function montarEnderecosComBase(input: DespachoRotaInput): EnderecoEstruturado[] {
+  const lista: EnderecoEstruturado[] = [];
+  if (
+    input.origem &&
+    (input.origem.logradouro || input.origem.cidade || input.origem.cep)
+  ) {
+    lista.push({
+      ...input.origem,
+      tipo: "coleta",
+      sequencia: 0,
+      contato: input.origem.contato || "Base de Carregamento",
+      instrucoes: input.origem.instrucoes || "Carregamento na base",
+    });
+  }
+  input.pedidos.forEach((p, idx) => {
+    lista.push({
+      tipo: "entrega",
+      sequencia: idx + 1,
+      logradouro: p.endereco || p.enderecoCompleto || null,
+      numero: p.numero || null,
+      complemento: p.complemento || null,
+      bairro: p.bairro || null,
+      cidade: p.cidade || null,
+      uf: p.estado || null,
+      cep: p.cep || null,
+      latitude: coordOuNull(p.latitude),
+      longitude: coordOuNull(p.longitude),
+      contato: p.destinatario || p.cliente || null,
+      telefone: p.telefone || null,
+      janela_inicio: p.janelaInicio || null,
+      janela_fim: p.janelaFim || null,
+      instrucoes: p.observacoes || null,
+    });
+  });
+  return lista;
 }
 
 /**
@@ -126,24 +184,7 @@ export async function despacharRotaParaApp(
     .map((p) => (p.clienteId || "").trim())
     .find((id) => UUID_RE.test(id)) || null;
 
-  const enderecosJson: EnderecoEstruturado[] = input.pedidos.map((p, idx) => ({
-    tipo: "entrega",
-    sequencia: idx + 1,
-    logradouro: p.endereco || p.enderecoCompleto || null,
-    numero: p.numero || null,
-    complemento: p.complemento || null,
-    bairro: p.bairro || null,
-    cidade: p.cidade || null,
-    uf: p.estado || null,
-    cep: p.cep || null,
-    latitude: coordOuNull(p.latitude),
-    longitude: coordOuNull(p.longitude),
-    contato: p.destinatario || p.cliente || null,
-    telefone: p.telefone || null,
-    janela_inicio: p.janelaInicio || null,
-    janela_fim: p.janelaFim || null,
-    instrucoes: p.observacoes || null,
-  }));
+  const enderecosJson: EnderecoEstruturado[] = montarEnderecosComBase(input);
 
   const numeroOs = `ROT-${Date.now().toString().slice(-9)}`;
   const rotaNome = input.rotaNome || `Rota ${tipoVeiculo} - ${placa || "S/PLACA"}`;
@@ -158,12 +199,16 @@ export async function despacharRotaParaApp(
       prestador: input.prestadorId,
       prestador_id: input.prestadorId,
       status: "em_analise",
-      tipo_operacao: "entrega",
+      tipo_operacao: input.tipoOperacao || "roteiro_ecommerce",
       tipo_veiculo: tipoVeiculo,
       prioridade: "normal",
       peso: totalPeso,
       volumes: totalVolumes,
       cubagem: totalCubagem,
+      distancia_km: input.distanciaKm || 0,
+      custo_prestador: input.valorPrestador ?? 0,
+      condicao_repasse_prestador: input.condicaoRepasse || null,
+      data_previsao_repasse: input.dataPrevisaoRepasse || null,
       enderecos: enderecosJson,
       romaneio: rotaNome,
     }])
@@ -195,13 +240,16 @@ export async function despacharRotaParaApp(
       endereco_destino: enderecosJson[enderecosJson.length - 1] || null,
       quantidade_paradas: input.pedidos.length,
       km_previstos: input.distanciaKm || 0,
-      valor_repasse: 0,
+      valor_repasse: input.valorPrestador ?? 0,
       metadata: {
         origem: "roteirizador_web",
         multi_paradas: true,
         veiculo_id: input.veiculo?.id || null,
         motorista: input.motorista || null,
         rota_nome: rotaNome,
+        valor_prestador: input.valorPrestador ?? 0,
+        condicao_repasse: input.condicaoRepasse || null,
+        data_previsao_repasse: input.dataPrevisaoRepasse || null,
       },
     }])
     .select("id")
@@ -305,6 +353,93 @@ export async function despacharRotaParaApp(
     alocacaoId,
     osId,
     numeroOs,
+    totalParadas: input.pedidos.length,
+  };
+}
+
+/**
+ * Publica o roteiro na Rede de Oportunidades: cria a OS multi-paradas
+ * (`roteiro_ecommerce`, base como coleta + entregas) e publica a oportunidade.
+ * O prestador aceita pelo App/Rede e a alocação é criada pela RPC da Rede.
+ */
+export async function despacharRotaParaRede(
+  input: DespachoRotaInput,
+): Promise<DespachoRedeResultado> {
+  if (input.pedidos.length === 0) {
+    throw new Error("A rota nao possui paradas para despachar.");
+  }
+
+  const tipoVeiculo = input.tipoVeiculo || input.veiculo?.tipoVeiculo || "Van_VUC";
+  const totalPeso = input.pedidos.reduce((acc, p) => acc + (p.pesoKg || 0), 0);
+  const totalVolumes = input.pedidos.reduce(
+    (acc, p) => acc + (p.quantidadeVolumes || 0),
+    0,
+  );
+  const totalCubagem = input.pedidos.reduce(
+    (acc, p) => acc + (p.cubagemM3 || 0),
+    0,
+  );
+  const clienteId = input.pedidos
+    .map((p) => (p.clienteId || "").trim())
+    .find((id) => UUID_RE.test(id)) || null;
+
+  const enderecosJson = montarEnderecosComBase(input);
+  const numeroOs = `ROT-${Date.now().toString().slice(-9)}`;
+  const rotaNome = input.rotaNome || `Roteiro ${tipoVeiculo}`;
+
+  const { data: os, error: osError } = await supabase
+    .from("ordens_servico")
+    .insert([{
+      numero: numeroOs,
+      cliente: clienteId,
+      cliente_id: clienteId,
+      prestador: null,
+      prestador_id: null,
+      status: "em_analise",
+      tipo_operacao: input.tipoOperacao || "roteiro_ecommerce",
+      tipo_veiculo: tipoVeiculo,
+      prioridade: "normal",
+      peso: totalPeso,
+      volumes: totalVolumes,
+      cubagem: totalCubagem,
+      distancia_km: input.distanciaKm || 0,
+      custo_prestador: input.valorPrestador ?? 0,
+      condicao_repasse_prestador: input.condicaoRepasse || null,
+      data_previsao_repasse: input.dataPrevisaoRepasse || null,
+      enderecos: enderecosJson,
+      romaneio: rotaNome,
+    }])
+    .select("id")
+    .single();
+
+  if (osError || !os) {
+    throw new Error(
+      "Falha ao criar a OS do roteiro: " + (osError?.message || "sem retorno"),
+    );
+  }
+  const osId = String(os.id);
+
+  const pub = await publicarOportunidade({
+    os_id: osId,
+    valor_prestador: input.valorPrestador ?? 0,
+    regiao: input.regiao || undefined,
+    veiculo_necessario: { tipo: tipoVeiculo, capacidade_kg: totalPeso },
+  });
+
+  if (!pub.sucesso) {
+    return {
+      osId,
+      numeroOs,
+      oportunidadeId: null,
+      totalParadas: input.pedidos.length,
+      aviso: pub.erro,
+    };
+  }
+
+  return {
+    osId,
+    numeroOs,
+    oportunidadeId: pub.oportunidade?.id ?? null,
     totalParadas: input.pedidos.length,
   };
 }

@@ -1426,7 +1426,7 @@ export const optimizarSequenciaParadas = (
   return resultado;
 };
 
-const TORTUOSIDADE_URBANA = 1.35;
+const TORTUOSIDADE_URBANA = 1.28;
 const VELOCIDADE_MEDIA_URBANA_KMH = 28;
 export const TEMPO_MEDIO_PARADA_MIN = 10;
 
@@ -1445,7 +1445,7 @@ function minParaHHMM(minutos: number): string {
 
 /**
  * Estimativa DETERMINISTICA (sem Math.random): Haversine entre paradas com
- * fator de tortuosidade urbana 1.35x e velocidade media 28 km/h + 10 min/parada.
+ * fator de tortuosidade urbana 1.28x e velocidade media 28 km/h + 10 min/parada.
  */
 export const estimarDistanciaTempoLocal = (
   pedidos: PedidoRoteirizacao[],
@@ -1502,7 +1502,7 @@ export const estimarDistanciaTempoLocal = (
     );
   }
   alertas.push(
-    'Estimativa determinística (Haversine 1.35x · 28 km/h · 10 min/parada).',
+    'Estimativa determinística (Haversine 1.28x · 28 km/h · 10 min/parada).',
   );
 
   return {
@@ -1521,7 +1521,7 @@ export interface AvaliacaoJanelasHorario {
 }
 
 /**
- * Avalia janelas de horario considerando deslocamento (Haversine 1.35x/28 km/h)
+ * Avalia janelas de horario considerando deslocamento (Haversine 1.28x/28 km/h)
  * + tempo medio por parada. Sinaliza paradas que ultrapassam o horario limite.
  */
 export const avaliarJanelasHorario = (

@@ -84,9 +84,9 @@ import {
   optimizarSequenciaParadas,
   estimarDistanciaTempoLocal
 } from "@/services/roteirizacaoService";
-import { calcularDistanciaTempoRota, geocodificarEndereco, temCoordenadaValida } from "@/services/roteirizacaoMapbox";
-import { despacharRotaParaApp } from "@/services/roteirizacaoDespachoService";
-import type { DespachoRotaResultado } from "@/services/roteirizacaoDespachoService";
+import { calcularDistanciaTempoRota, geocodificarEndereco, temCoordenadaValida, calcularDistanciaHaversine } from "@/services/roteirizacaoMapbox";
+import { despacharRotaParaApp, despacharRotaParaRede } from "@/services/roteirizacaoDespachoService";
+import type { DespachoRotaResultado, DespachoRedeResultado } from "@/services/roteirizacaoDespachoService";
 
 type ComposicaoItem = {
   tipo: TipoVeiculo;
@@ -188,10 +188,18 @@ const RoteirizadorWeb = () => {
   const [fileError, setFileError] = useState("");
   const [carregandoOs, setCarregandoOs] = useState(false);
   const [composicaoAplicada, setComposicaoAplicada] = useState<Record<string, SugestaoFrotaCenario>>({});
-  const [despachoAlvo, setDespachoAlvo] = useState<Record<number, string>>({});
   const [despachandoIdx, setDespachandoIdx] = useState<number | null>(null);
   const [despachos, setDespachos] = useState<Record<number, DespachoRotaResultado | undefined>>({});
+  const [despachosRede, setDespachosRede] = useState<Record<number, DespachoRedeResultado | undefined>>({});
   const [copiadoIdx, setCopiadoIdx] = useState<number | null>(null);
+  // Modal "Alocar / Enviar para App" (direto ou Rede) por roteiro.
+  const [alocarCtx, setAlocarCtx] = useState<{ resultado: { veiculo: VeiculoRoteirizacao; pedidos: PedidoRoteirizacao[] }; idx: number } | null>(null);
+  const [alocarModo, setAlocarModo] = useState<"direto" | "rede">("direto");
+  const [alocarVeiculoId, setAlocarVeiculoId] = useState("");
+  const [alocarValor, setAlocarValor] = useState("");
+  const [alocarCondicao, setAlocarCondicao] = useState<"avista" | "faturado">("avista");
+  const [alocarDataPrevisao, setAlocarDataPrevisao] = useState("");
+  const [alocando, setAlocando] = useState(false);
 
   // Filtros da aba Veiculos.
   const [filtroVeiculoBusca, setFiltroVeiculoBusca] = useState("");
@@ -425,6 +433,46 @@ const RoteirizadorWeb = () => {
   const origemCoords = temCoordenadaValida(origem.latitude, origem.longitude)
     ? { lat: origem.latitude, lng: origem.longitude }
     : undefined;
+
+  /** Base de cálculo: coordenadas reais ou centroide determinístico da origem. */
+  const origemParaCalculo = (() => {
+    if (origemCoords) return origemCoords;
+    const centroide = obterCentroideAproximado(origem.cidade, origem.uf, origem.cep);
+    return { lat: centroide.latitude, lng: centroide.longitude };
+  })();
+
+  /**
+   * Estimativa síncrona de km/tempo (Haversine × 1.28) — base → paradas → base
+   * (retorno só quando o modo é "com_retorno"). Garante que NUNCA apareça "0 km",
+   * servindo de fallback enquanto o cálculo real (Mapbox/OSRM) não chega.
+   */
+  const estimarRotaSincrona = (pedidos: PedidoRoteirizacao[]): { distanciaKm: number; tempoMin: number } => {
+    const pontos: { lat: number; lng: number }[] = [];
+    pontos.push({ lat: origemParaCalculo.lat, lng: origemParaCalculo.lng });
+    for (const p of pedidos) {
+      if (temCoordenadaValida(p.latitude, p.longitude)) {
+        pontos.push({ lat: Number(p.latitude), lng: Number(p.longitude) });
+      }
+    }
+    if (modoPercurso === "com_retorno" && pontos.length >= 2) {
+      pontos.push({ lat: origemParaCalculo.lat, lng: origemParaCalculo.lng });
+    }
+    let dist = 0;
+    for (let i = 1; i < pontos.length; i++) {
+      dist += calcularDistanciaHaversine(pontos[i - 1].lat, pontos[i - 1].lng, pontos[i].lat, pontos[i].lng);
+    }
+    const km = dist > 0.05 ? dist * 1.28 : Math.max(0.5, pedidos.length * 0.5);
+    const tempo = (km / 28) * 60 + pedidos.length * 10;
+    return { distanciaKm: Math.round(km * 10) / 10, tempoMin: Math.round(tempo) };
+  };
+
+  /** km/tempo de um roteiro: cálculo real (Mapbox/OSRM) ou fallback Haversine×1.28. */
+  const distanciaDaRota = (pedidos: PedidoRoteirizacao[], idx: number): { distanciaKm: number; tempoMin: number; origem: string } => {
+    const calc = rotasCalculadas.get(idx);
+    if (calc) return { distanciaKm: calc.distanciaKm, tempoMin: calc.tempoMin, origem: calc.origem };
+    const est = estimarRotaSincrona(optimizarSequenciaParadas(pedidos));
+    return { distanciaKm: est.distanciaKm, tempoMin: est.tempoMin, origem: "estimativa_local" };
+  };
   
   // Inferir termico/refrigerado a partir de colunas REAIS do veiculo.
   const inferirVeiculoRefrigerado = (v: Record<string, any>): boolean => {
@@ -682,8 +730,9 @@ const RoteirizadorWeb = () => {
     const geocodificados = await geocodificarPedidosSemCoordenadas(validos);
     setPedidos(geocodificados);
     setImportedPedidos([]);
+    // Sincroniza IMEDIATAMENTE a aba Roteiros (1 card por veículo/região).
+    sincronizarRoteirosAutomaticamente(geocodificados, { abrirAba: true });
     toast.success(`${geocodificados.length} pedidos importados com sucesso!`);
-    setActiveTab("visao_geral");
   };
 
   const limparImportacao = () => {
@@ -751,7 +800,9 @@ const RoteirizadorWeb = () => {
       prioridade: "normal",
     } as unknown as PedidoRoteirizacao;
 
-    setPedidos(function(prev) { return [pedidoCompleto, ...prev]; });
+    const listaAtualizada = [pedidoCompleto, ...pedidos];
+    setPedidos(listaAtualizada);
+    sincronizarRoteirosAutomaticamente(listaAtualizada, { abrirAba: false });
     toast.success("Parada manual adicionada!");
     // Geocoding automatico (best-effort) para o endereco informado.
     void geocodificarEndereco(montarConsultaGeocode(pedidoCompleto)).then(function(coord) {
@@ -887,9 +938,11 @@ const RoteirizadorWeb = () => {
       });
 
       setPedidos(pedidosReais);
-      setDistribuicaoGerada([]);
-      setRotasCalculadas(new Map());
       setComposicaoAplicada({});
+      sincronizarRoteirosAutomaticamente(pedidosReais, {
+        composicao: {},
+        abrirAba: true,
+      });
       toast.success(
         `${pedidosReais.length} paradas de entrega carregadas das OS do sistema.`,
       );
@@ -938,8 +991,11 @@ const RoteirizadorWeb = () => {
   };
 
   const aplicarComposicao = (regiao: string, cenario: SugestaoFrotaCenario) => {
-    setComposicaoAplicada(function(prev) {
-      return { ...prev, [regiao]: cenario };
+    const proxima = { ...composicaoAplicada, [regiao]: cenario };
+    setComposicaoAplicada(proxima);
+    sincronizarRoteirosAutomaticamente(pedidos, {
+      composicao: proxima,
+      abrirAba: true,
     });
     toast.success(
       `${regiao}: ${cenario.quantidade}x ${cenario.tipoNome} (${
@@ -949,18 +1005,27 @@ const RoteirizadorWeb = () => {
   };
 
   const limparComposicaoRegiao = (regiao: string) => {
-    setComposicaoAplicada(function(prev) {
-      const copia = { ...prev };
-      delete copia[regiao];
-      return copia;
+    const proxima = { ...composicaoAplicada };
+    delete proxima[regiao];
+    setComposicaoAplicada(proxima);
+    sincronizarRoteirosAutomaticamente(pedidos, {
+      composicao: proxima,
+      abrirAba: true,
     });
   };
 
-  const limparComposicao = () => setComposicaoAplicada({});
+  const limparComposicao = () => {
+    setComposicaoAplicada({});
+    sincronizarRoteirosAutomaticamente(pedidos, {
+      composicao: {},
+      abrirAba: true,
+    });
+  };
 
   /** Agrega as escolhas por região (e o recomendado das não escolhidas) numa composição única. */
   const montarComposicaoPorRegiao = (
     pedidosGeocodificados: PedidoRoteirizacao[],
+    composicao: Record<string, SugestaoFrotaCenario> = composicaoAplicada,
   ): ComposicaoItem[] => {
     const pedidosSeco = pedidosGeocodificados.filter(
       (p) => p.secoOuRefrigerado !== "refrigerado",
@@ -981,7 +1046,7 @@ const RoteirizadorWeb = () => {
     gerarSugestoesComparativasPorRegiao(pedidosSeco)
       .filter((s) => s.regiao !== "Consolidado geral")
       .forEach((s) => {
-        const escolha = composicaoAplicada[s.regiao] || s.recomendado;
+        const escolha = composicao[s.regiao] || s.recomendado;
         if (escolha) adicionar(escolha.tipo, escolha.quantidade, false);
       });
 
@@ -991,6 +1056,143 @@ const RoteirizadorWeb = () => {
     });
 
     return Array.from(acumulado.values());
+  };
+
+  const syncRoteirosSeqRef = useRef(0);
+
+  /** Recalcula em segundo plano as distâncias reais (Mapbox/OSRM) de cada rota. */
+  const recalcularDistanciasReais = async (
+    rotas: ReturnType<typeof distribuirPedidosEntreVeiculos>,
+    seq: number,
+  ) => {
+    const mapa = new Map<number, {
+      distanciaKm: number;
+      tempoMin: number;
+      origem: string;
+      alertas: string[];
+      routeCoordinates?: [number, number][];
+    }>();
+    for (let i = 0; i < rotas.length; i++) {
+      if (seq !== syncRoteirosSeqRef.current) return;
+      const pedidosOrdenados = optimizarSequenciaParadas(rotas[i].pedidos);
+      const fallback = estimarRotaSincrona(pedidosOrdenados);
+      try {
+        const calc = await calcularDistanciaTempoRota(
+          pedidosOrdenados.map((p) => ({ latitude: p.latitude, longitude: p.longitude })),
+          origemParaCalculo,
+          { comRetorno: modoPercurso === "com_retorno" },
+        );
+        mapa.set(i, {
+          distanciaKm: calc.distanciaTotalKm,
+          tempoMin: calc.tempoTotalMinutos,
+          origem: calc.origemCalculo,
+          alertas: calc.alertas,
+          routeCoordinates: calc.routeCoordinates,
+        });
+      } catch {
+        mapa.set(i, {
+          distanciaKm: fallback.distanciaKm,
+          tempoMin: fallback.tempoMin,
+          origem: "estimativa_local",
+          alertas: ["Cálculo real indisponível — usando Haversine 1.28x."],
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    if (seq !== syncRoteirosSeqRef.current) return;
+    setRotasCalculadas(mapa);
+  };
+
+  /**
+   * Sincroniza imediatamente o lote com a aba Roteiros: 1 card por veículo/região,
+   * km/tempo de fallback Haversine×1.28 e cálculo real em segundo plano.
+   */
+  const sincronizarRoteirosAutomaticamente = (
+    listaPedidos: PedidoRoteirizacao[],
+    opcoes?: {
+      composicao?: Record<string, SugestaoFrotaCenario>;
+      abrirAba?: boolean;
+    },
+  ): ReturnType<typeof distribuirPedidosEntreVeiculos> => {
+    const base = listaPedidos.filter((p) =>
+      Boolean(p.cep || p.endereco || p.enderecoCompleto || p.cidade),
+    );
+    if (base.length === 0) {
+      setDistribuicaoGerada([]);
+      setRotasCalculadas(new Map());
+      return [];
+    }
+
+    const composicao = opcoes?.composicao ?? composicaoAplicada;
+    const temSelecaoRegional = Object.keys(composicao).length > 0;
+    let composicaoBase: ComposicaoItem[] = [];
+    if (temSelecaoRegional) {
+      composicaoBase = montarComposicaoPorRegiao(base, composicao);
+    } else if (modoRoteirizacao === "sugestao") {
+      composicaoBase = sugerirVeiculosNecessarios(base, ["seco", "refrigerado"])
+        .map((s) => ({
+          tipo: s.tipo,
+          quantidade: s.quantidade,
+          refrigerado: s.refrigerado,
+        }));
+    }
+
+    const restricaoRodizio = Object.values(composicao).some(
+      (c) => c.restricaoRodizio,
+    );
+    const pedidosCentro = base.filter(
+      (p) => identificarMacroRegiao(p.cep, p.cidade, p.bairro) === "Centro SP",
+    );
+    const cepRefRodizio = pedidosCentro[0]?.cep || undefined;
+    const janelaIniRodizio = pedidosCentro[0]?.janelaInicio || undefined;
+    const janelaFimRodizio = pedidosCentro[0]?.janelaFim || undefined;
+    const dataRotaRef = new Date();
+    const veiculosDisponiveis = restricaoRodizio
+      ? veiculos.filter(
+          (v) =>
+            !verificarRodizioMunicipalSP(
+              v.placa,
+              cepRefRodizio,
+              dataRotaRef,
+              janelaIniRodizio,
+              janelaFimRodizio,
+            ).rodizioHoje,
+        )
+      : veiculos;
+    const veiculosParaUso =
+      composicaoBase.length > 0
+        ? construirVeiculosDaComposicao(composicaoBase)
+        : veiculosDisponiveis;
+    const res = distribuirPedidosEntreVeiculos(
+      base,
+      veiculosParaUso,
+      "disponiveis",
+    );
+
+    const seq = ++syncRoteirosSeqRef.current;
+    const fallbackMapa = new Map<number, {
+      distanciaKm: number;
+      tempoMin: number;
+      origem: string;
+      alertas: string[];
+      routeCoordinates?: [number, number][];
+    }>();
+    res.forEach((rota, idx) => {
+      const pedidosOrdenados = optimizarSequenciaParadas(rota.pedidos);
+      const est = estimarRotaSincrona(pedidosOrdenados);
+      fallbackMapa.set(idx, {
+        distanciaKm: est.distanciaKm,
+        tempoMin: est.tempoMin,
+        origem: "estimativa_local",
+        alertas: [],
+      });
+    });
+
+    setDistribuicaoGerada(res);
+    setRotasCalculadas(fallbackMapa);
+    if (opcoes?.abrirAba !== false) setActiveTab("roteiros");
+    void recalcularDistanciasReais(res, seq);
+    return res;
   };
 
   const handleGerarRoteiros = async () => {
@@ -1167,49 +1369,39 @@ const RoteirizadorWeb = () => {
     calculo: { distanciaKm: number; tempoMin: number } | undefined,
     pedidosOrdenados: PedidoRoteirizacao[],
   ): string => {
-    const janela = avaliarJanelasHorario(pedidosOrdenados, { inicio: "08:00" });
-    const codigo = `ROTA-${String(idx + 1).padStart(2, "0")}`;
-    const volumesTotal = pedidosOrdenados.reduce(
-      (acc, p) => acc + (p.quantidadeVolumes || 0),
-      0,
-    );
+    const pesoTotal = pedidosOrdenados.reduce((acc, p) => acc + (p.pesoKg || 0), 0);
+    const km = calculo?.distanciaKm ?? 0;
+    const base =
+      origem.endereco || origem.rotulo || origem.cidade || "Base de Carregamento";
     const linhas: string[] = [];
-    linhas.push(`CONEXAO EXPRESS - ROTA ${codigo} (WEB)`);
-    linhas.push(`Regiao: ${regiaoDaRota(resultado)}`);
-    linhas.push(
-      `Percurso: ${modoPercurso === "com_retorno" ? "Ida e volta a base" : "Somente ida"}`,
-    );
-    linhas.push(
-      `Veiculo: ${getNomeTipoVeiculo(resultado.veiculo.tipoVeiculo)} ${
-        resultado.veiculo.placa || ""
-      } | Motorista: ${resultado.veiculo.motorista || "a definir"}`,
-    );
-    linhas.push(
-      `Distancia: ${calculo?.distanciaKm ?? 0} km | Tempo: ${
-        calculo?.tempoMin ?? 0
-      } min | Volumes: ${volumesTotal} | Janela: ${janela.janelaAtendida}`,
-    );
+    void resultado;
+    void idx;
+    linhas.push("*ROTEIRO DE ENTREGAS — CONEXÃO EXPRESS*");
+    linhas.push(`*Base de Carregamento:* ${base}`);
+    linhas.push(`*Total de Paradas:* ${pedidosOrdenados.length}`);
+    linhas.push(`*Peso Total:* ${pesoTotal.toFixed(1)} kg`);
+    linhas.push(`*Distância Estimada:* ${formatarDistanciaKm(km)} km`);
     linhas.push("");
-    linhas.push("PARADAS:");
     pedidosOrdenados.forEach((p, i) => {
-      const endereco = [
-        p.endereco || p.enderecoCompleto,
-        p.numero,
-        p.complemento,
+      const nome = p.destinatario || p.cliente || "Destinatário";
+      const rua = [p.endereco || p.enderecoCompleto, p.numero].filter(Boolean).join(", ");
+      const restante = [
         p.bairro,
         [p.cidade, p.estado].filter(Boolean).join("/"),
         p.cep,
-      ].filter(Boolean).join(", ");
-      const horario = (p.janelaInicio || p.janelaFim)
-        ? `${p.janelaInicio || "--:--"}-${p.janelaFim || "--:--"}`
-        : "sem janela";
-      linhas.push(
-        `[Parada #${i + 1}] ${p.destinatario || p.cliente} | ${endereco} | Horario: ${horario} | Carga: ${
-          p.quantidadeVolumes || 0
-        } vol / ${p.pesoKg || 0} kg | Contato: ${p.telefone || "-"} | Obs: ${
-          p.observacoes || "-"
-        }`,
-      );
+      ].filter(Boolean).join(" - ");
+      const endereco = [rua, restante].filter(Boolean).join(" - ");
+      const obs = p.observacoes?.trim()
+        ? p.observacoes.trim()
+        : `${p.pesoKg || 0} kg${p.quantidadeVolumes ? ` · ${p.quantidadeVolumes} vol` : ""}`;
+      const maps = temCoordenadaValida(p.latitude, p.longitude)
+        ? `https://www.google.com/maps/search/?api=1&query=${p.latitude},${p.longitude}`
+        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(endereco || nome)}`;
+      linhas.push(`*PARADA ${String(i + 1).padStart(2, "0")}* — ${nome}`);
+      linhas.push(`Endereço: ${endereco || "—"}`);
+      linhas.push(`Obs/Volume: ${obs || "—"}`);
+      linhas.push(`Maps: ${maps}`);
+      linhas.push("");
     });
     return linhas.join("\n");
   };
@@ -1219,11 +1411,11 @@ const RoteirizadorWeb = () => {
     idx: number,
   ) => {
     const pedidosOrdenados = optimizarSequenciaParadas(resultado.pedidos);
-    const calculo = rotasCalculadas.get(idx);
+    const calculo = distanciaDaRota(resultado.pedidos, idx);
     const texto = montarTextoRota(resultado, idx, calculo, pedidosOrdenados);
     try {
       await navigator.clipboard.writeText(texto);
-      toast.success("Rota copiada para o WhatsApp.");
+      toast.success("Roteiro copiado para o WhatsApp!");
     } catch {
       const area = document.createElement("textarea");
       area.value = texto;
@@ -1231,9 +1423,9 @@ const RoteirizadorWeb = () => {
       area.select();
       try {
         document.execCommand("copy");
-        toast.success("Rota copiada.");
+        toast.success("Roteiro copiado para o WhatsApp!");
       } catch {
-        toast.error("Nao foi possivel copiar a rota.");
+        toast.error("Nao foi possivel copiar o roteiro.");
       }
       area.remove();
     }
@@ -1248,7 +1440,7 @@ const RoteirizadorWeb = () => {
     idx: number,
   ) => {
     const pedidosOrdenados = optimizarSequenciaParadas(resultado.pedidos);
-    const calculo = rotasCalculadas.get(idx);
+    const calculo = distanciaDaRota(resultado.pedidos, idx);
     const janela = avaliarJanelasHorario(pedidosOrdenados, { inicio: "08:00" });
     const peso = resultado.pedidos.reduce((a, p) => a + (p.pesoKg || 0), 0);
     const volumes = resultado.pedidos.reduce((a, p) => a + (p.quantidadeVolumes || 0), 0);
@@ -1311,42 +1503,122 @@ const RoteirizadorWeb = () => {
     setTimeout(function() { win.print(); }, 350);
   };
 
-  const despacharRotaAtual = async (
+  const abrirAlocar = (
     resultado: { veiculo: VeiculoRoteirizacao; pedidos: PedidoRoteirizacao[] },
     idx: number,
   ) => {
-    const veiculoId = despachoAlvo[idx];
-    const veiculo = veiculos.find((v) => v.id === veiculoId);
-    if (!veiculo || !veiculo.prestadorId) {
-      toast.error("Selecione um motorista/veiculo disponivel para despachar.");
+    setAlocarCtx({ resultado, idx });
+    setAlocarModo("direto");
+    setAlocarVeiculoId(veiculos.find((v) => v.prestadorId)?.id || "");
+    setAlocarValor("");
+    setAlocarCondicao("avista");
+    setAlocarDataPrevisao("");
+  };
+
+  const confirmarAlocarEnviar = async () => {
+    if (!alocarCtx) return;
+    const { resultado, idx } = alocarCtx;
+    const valor = Number(String(alocarValor).replace(",", ".")) || 0;
+    const pedidosOrdenados = optimizarSequenciaParadas(resultado.pedidos);
+    const calculo = distanciaDaRota(resultado.pedidos, idx);
+    const origemEndereco = {
+      logradouro: origem.endereco || origem.rotulo,
+      numero: null,
+      complemento: null,
+      bairro: null,
+      cidade: origem.cidade || null,
+      uf: origem.uf || null,
+      cep: origem.cep || null,
+      latitude: origem.latitude || null,
+      longitude: origem.longitude || null,
+      contato: origem.rotulo || "Base de Carregamento",
+      telefone: null,
+      janela_inicio: null,
+      janela_fim: null,
+      instrucoes: "Carregamento na base",
+    };
+    const condicao = alocarCondicao;
+    const dataPrevisao = condicao === "faturado" ? (alocarDataPrevisao || null) : null;
+    const valorPrestador = valor > 0 ? valor : null;
+
+    if (!valorPrestador) {
+      toast.error("Informe o valor do repasse ao prestador (R$).");
       return;
     }
-    setDespachandoIdx(idx);
+    if (condicao === "faturado" && !dataPrevisao) {
+      toast.error("Informe a data prevista do repasse faturado.");
+      return;
+    }
+
+    if (alocarModo === "direto") {
+      const veiculo = veiculos.find((v) => v.id === alocarVeiculoId);
+      if (!veiculo || !veiculo.prestadorId) {
+        toast.error("Selecione um motorista/prestador cadastrado.");
+        return;
+      }
+      setAlocando(true);
+      setDespachandoIdx(idx);
+      try {
+        const res = await despacharRotaParaApp({
+          pedidos: pedidosOrdenados,
+          veiculo,
+          prestadorId: veiculo.prestadorId,
+          placa: veiculo.placa,
+          tipoVeiculo: veiculo.tipoVeiculo,
+          motorista: veiculo.motorista,
+          regiao: regiaoDaRota(resultado),
+          distanciaKm: calculo.distanciaKm,
+          duracaoMin: calculo.tempoMin,
+          rotaNome: `Roteiro ${getNomeTipoVeiculo(veiculo.tipoVeiculo)} ${veiculo.placa || ""}`.trim(),
+          origem: origemEndereco,
+          valorPrestador,
+          condicaoRepasse: condicao,
+          dataPrevisaoRepasse: dataPrevisao,
+          tipoOperacao: "roteiro_ecommerce",
+        });
+        setDespachos((prev) => ({ ...prev, [idx]: res }));
+        toast.success(`Roteiro enviado ao App de ${veiculo.motorista || "motorista"} (OS ${res.numeroOs}).`);
+        setAlocarCtx(null);
+      } catch (erro: unknown) {
+        toast.error(erro instanceof Error ? erro.message : "Falha ao alocar/enviar para o App.");
+      } finally {
+        setAlocando(false);
+        setDespachandoIdx(null);
+      }
+      return;
+    }
+
+    // Publicar na Rede de Oportunidades
+    setAlocando(true);
     try {
-      const pedidosOrdenados = optimizarSequenciaParadas(resultado.pedidos);
-      const calculo = rotasCalculadas.get(idx);
-      const res = await despacharRotaParaApp({
+      const res = await despacharRotaParaRede({
         pedidos: pedidosOrdenados,
-        veiculo,
-        prestadorId: veiculo.prestadorId || null,
-        placa: veiculo.placa,
-        tipoVeiculo: veiculo.tipoVeiculo,
-        motorista: veiculo.motorista,
+        veiculo: resultado.veiculo,
+        prestadorId: null,
+        tipoVeiculo: resultado.veiculo.tipoVeiculo,
         regiao: regiaoDaRota(resultado),
-        distanciaKm: calculo?.distanciaKm,
-        duracaoMin: calculo?.tempoMin,
-        rotaNome: `Rota ${getNomeTipoVeiculo(veiculo.tipoVeiculo)} ${
-          veiculo.placa || ""
-        }`.trim(),
+        distanciaKm: calculo.distanciaKm,
+        duracaoMin: calculo.tempoMin,
+        rotaNome: `Roteiro ${getNomeTipoVeiculo(resultado.veiculo.tipoVeiculo)}`,
+        origem: origemEndereco,
+        valorPrestador,
+        condicaoRepasse: condicao,
+        dataPrevisaoRepasse: dataPrevisao,
+        tipoOperacao: "roteiro_ecommerce",
       });
-      setDespachos((prev) => ({ ...prev, [idx]: res }));
-      toast.success(
-        `Despachado para ${veiculo.motorista || "motorista"}. OS ${res.numeroOs} criada.`,
-      );
-    } catch (erro: any) {
-      toast.error(erro?.message || "Falha ao despachar para o App.");
+      if (!res.aviso) {
+        setDespachosRede((prev) => ({ ...prev, [idx]: res }));
+      }
+      if (res.aviso) {
+        toast.warning(`OS ${res.numeroOs} criada, mas a publicação na Rede falhou: ${res.aviso}`);
+      } else {
+        toast.success(`Roteiro publicado na Rede de Oportunidades (OS ${res.numeroOs}).`);
+      }
+      setAlocarCtx(null);
+    } catch (erro: unknown) {
+      toast.error(erro instanceof Error ? erro.message : "Falha ao publicar na Rede de Oportunidades.");
     } finally {
-      setDespachandoIdx(null);
+      setAlocando(false);
     }
   };
 
@@ -1357,7 +1629,7 @@ const RoteirizadorWeb = () => {
       
       const resultado = await calcularDistanciaTempoRota(
         pedidosOrdenados.map(p => ({ latitude: p.latitude, longitude: p.longitude })),
-        origemCoords,
+        origemParaCalculo,
         { comRetorno: modoPercurso === "com_retorno" },
       );
 
@@ -1398,7 +1670,7 @@ const RoteirizadorWeb = () => {
         
         const calcResultado = await calcularDistanciaTempoRota(
           pedidosOrdenados.map(p => ({ latitude: p.latitude, longitude: p.longitude })),
-          origemCoords,
+          origemParaCalculo,
           { comRetorno: modoPercurso === "com_retorno" },
         );
 
@@ -1851,7 +2123,17 @@ const RoteirizadorWeb = () => {
         <TabsList className="bg-card border w-full justify-start overflow-x-auto flex-wrap">
           <TabsTrigger value="visao_geral" className="gap-1">
             <LayoutDashboard className="w-4 h-4" />
-            Visão Geral
+            1. Origem & Pedidos
+          </TabsTrigger>
+          <TabsTrigger value="roteiros" className="gap-1">
+            <Route className="w-4 h-4" />
+            {distribuicao.length > 0
+              ? `2. Roteiros (${distribuicao.length})`
+              : "2. Roteiros"}
+          </TabsTrigger>
+          <TabsTrigger value="mapa" className="gap-1">
+            <MapIcon className="w-4 h-4" />
+            3. Mapa
           </TabsTrigger>
           <TabsTrigger value="importar" className="gap-1">
             <Upload className="w-4 h-4" />
@@ -1864,14 +2146,6 @@ const RoteirizadorWeb = () => {
           <TabsTrigger value="veiculos" className="gap-1">
             <Truck className="w-4 h-4" />
             Veículos
-          </TabsTrigger>
-          <TabsTrigger value="roteiros" className="gap-1">
-            <Route className="w-4 h-4" />
-            Roteiros
-          </TabsTrigger>
-          <TabsTrigger value="mapa" className="gap-1">
-            <MapIcon className="w-4 h-4" />
-            Mapa
           </TabsTrigger>
           <TabsTrigger value="auditoria" className="gap-1">
             <FileCheck className="w-4 h-4" />
@@ -2598,11 +2872,11 @@ const RoteirizadorWeb = () => {
             </CardHeader>
             <CardContent>
               <div className="space-y-6">
-                {distribuicaoGerada.length === 0 ? (
+                {distribuicao.length === 0 ? (
                   <div className="text-center py-12 bg-slate-50 rounded-lg border-2 border-dashed">
                     <Truck className="w-12 h-12 text-slate-300 mx-auto mb-3" />
                     <p className="text-muted-foreground">Nenhum roteiro gerado.</p>
-                    <p className="text-sm text-slate-500">Clique em "Gerar Roteiros Inteligentes" para distribuir a carga.</p>
+                    <p className="text-sm text-slate-500">Carregue pedidos e clique em "Gerar Roteiros Inteligentes" para distribuir a carga.</p>
                   </div>
                 ) : (
                   <>
@@ -2654,6 +2928,7 @@ const RoteirizadorWeb = () => {
                       const pedidosOrdenadosCard = optimizarSequenciaParadas(resultado.pedidos);
                       const janelaCard = avaliarJanelasHorario(pedidosOrdenadosCard, { inicio: "08:00" });
                       const regiaoCard = regiaoDaRota(resultado);
+                      const calcCard = distanciaDaRota(resultado.pedidos, idx);
                       
                       return (
                         <div key={idx} className="border border-slate-200 rounded-xl overflow-hidden shadow-sm">
@@ -2732,24 +3007,20 @@ const RoteirizadorWeb = () => {
                               </div>
                               <div className="bg-white p-2 rounded border">
                                 <p className="text-slate-500 text-xs uppercase font-semibold">Distância / Tempo</p>
-                                {rotasCalculadas.get(idx) ? (
-                                  <div>
-                                    <p className="font-bold text-slate-700">{formatarDistanciaKm(rotasCalculadas.get(idx)?.distanciaKm)} km</p>
-                                    <p className="text-xs text-slate-500">{rotasCalculadas.get(idx)?.tempoMin} min</p>
-                                    <Badge variant={rotasCalculadas.get(idx)?.origem === 'estimativa_local' ? 'outline' : 'default'} className="text-[10px] mt-1">
-                                      {rotasCalculadas.get(idx)?.origem === 'mapbox'
-                                        ? 'Mapbox Directions'
-                                        : rotasCalculadas.get(idx)?.origem === 'osrm'
-                                        ? 'OSRM (malha real)'
-                                        : 'Estimativa Haversine 1.35x'}
-                                    </Badge>
-                                    {modoPercurso === "com_retorno" && (
-                                      <p className="text-[10px] font-semibold text-indigo-600 mt-0.5">Ida e volta à base</p>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <p className="text-xs text-slate-400">Não calculado</p>
-                                )}
+                                <div>
+                                  <p className="font-bold text-slate-700">{formatarDistanciaKm(calcCard.distanciaKm)} km</p>
+                                  <p className="text-xs text-slate-500">{calcCard.tempoMin} min</p>
+                                  <Badge variant={calcCard.origem === 'estimativa_local' ? 'outline' : 'default'} className="text-[10px] mt-1">
+                                    {calcCard.origem === 'mapbox'
+                                      ? 'Mapbox Directions'
+                                      : calcCard.origem === 'osrm'
+                                      ? 'OSRM (malha real)'
+                                      : 'Estimativa Haversine 1.28x'}
+                                  </Badge>
+                                  {modoPercurso === "com_retorno" && (
+                                    <p className="text-[10px] font-semibold text-indigo-600 mt-0.5">Ida e volta à base</p>
+                                  )}
+                                </div>
                               </div>
                             </div>
 
@@ -2781,46 +3052,21 @@ const RoteirizadorWeb = () => {
                                 )}
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <Select
-                                  value={despachoAlvo[idx] || ""}
-                                  onValueChange={function(v) {
-                                    setDespachoAlvo(function(prev) {
-                                      return { ...prev, [idx]: v };
-                                    });
-                                  }}
-                                >
-                                  <SelectTrigger className="h-9 w-[220px]">
-                                    <SelectValue placeholder="Motorista/veículo p/ despachar" /></SelectTrigger>
-                                  <SelectContent>
-                                    {veiculos.filter(function(v) {
-                                      return Boolean(v.prestadorId);
-                                    }).map(function(v) {
-                                      return (
-                                        <SelectItem key={v.id} value={v.id}>
-                                          {v.motorista} — {v.placa || v.tipoVeiculo}
-                                        </SelectItem>
-                                      );
-                                    })}
-                                  </SelectContent>
-                                </Select>
                                 <Button
                                   size="sm"
                                   className="bg-indigo-600 hover:bg-indigo-700 text-white"
-                                  onClick={function() { void despacharRotaAtual(resultado, idx); }}
-                                  disabled={despachandoIdx === idx || Boolean(despachos[idx])}
+                                  onClick={function() { abrirAlocar(resultado, idx); }}
+                                  disabled={despachandoIdx === idx}
                                 >
-                                  {despachandoIdx === idx
-                                    ? "Despachando..."
-                                    : despachos[idx]
-                                    ? "Despachado"
-                                    : "Despachar para App"}
+                                  <Route className="w-3.5 h-3.5 mr-1" />
+                                  {despachos[idx] ? "Reenviar / Alocar" : "Alocar / Enviar para App"}
                                 </Button>
                                 <Button
                                   size="sm"
                                   variant="outline"
                                   onClick={function() { void copiarRotaWhatsApp(resultado, idx); }}
                                 >
-                                  {copiadoIdx === idx ? "Copiado!" : "Copiar Rota (WhatsApp)"}
+                                  {copiadoIdx === idx ? "Copiado!" : "Copiar Roteiro (WhatsApp)"}
                                 </Button>
                                 <Button
                                   size="sm"
@@ -2845,6 +3091,13 @@ const RoteirizadorWeb = () => {
                                 Despachado: OS {despachos[idx]?.numeroOs} · Alocação{" "}
                                 {despachos[idx]?.alocacaoId?.slice(0, 8)} ·{" "}
                                 {despachos[idx]?.totalParadas} paradas.
+                              </p>
+                            )}
+                            {despachosRede[idx] && (
+                              <p className="mt-2 text-xs text-indigo-700">
+                                Publicado na Rede: OS {despachosRede[idx]?.numeroOs} ·{" "}
+                                {despachosRede[idx]?.totalParadas} paradas · Oportunidade{" "}
+                                {despachosRede[idx]?.oportunidadeId?.slice(0, 8) || "em processamento"}.
                               </p>
                             )}
                           </div>
@@ -3075,7 +3328,7 @@ const RoteirizadorWeb = () => {
                     {distribuicao.map((res, rIdx) => {
                       const cor = CORES_ROTAS[rIdx % CORES_ROTAS.length];
                       const peso = res.pedidos.reduce((a, p) => a + (p.pesoKg || 0), 0);
-                      const calc = rotasCalculadas.get(rIdx);
+                      const calc = distanciaDaRota(res.pedidos, rIdx);
                       const emFoco = mapaFocoId === `rota-${rIdx}`;
                       return (
                         <div
@@ -3092,7 +3345,7 @@ const RoteirizadorWeb = () => {
                             </p>
                           </div>
                           <p className="text-[11px] text-muted-foreground">
-                            {regiaoDaRota(res)} · {res.pedidos.length} paradas · {peso.toFixed(1)} kg · {calc?.distanciaKm ?? 0} km
+                            {regiaoDaRota(res)} · {res.pedidos.length} paradas · {peso.toFixed(1)} kg · {formatarDistanciaKm(calc.distanciaKm)} km · {calc.tempoMin} min
                           </p>
                           <Button
                             size="sm"
@@ -3389,6 +3642,126 @@ const RoteirizadorWeb = () => {
               </div>
             );
           })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL — Alocar / Enviar para App do Prestador */}
+      <Dialog open={Boolean(alocarCtx)} onOpenChange={(aberto) => { if (!aberto && !alocando) setAlocarCtx(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Route className="w-5 h-5 text-indigo-600" /> Alocar / Enviar para App
+            </DialogTitle>
+            <DialogDescription>
+              Envie o roteiro direto a um prestador cadastrado ou publique na Rede de Oportunidades.
+            </DialogDescription>
+          </DialogHeader>
+          {alocarCtx && (() => {
+            const { resultado, idx } = alocarCtx;
+            const calc = distanciaDaRota(resultado.pedidos, idx);
+            const peso = resultado.pedidos.reduce((a, p) => a + (p.pesoKg || 0), 0);
+            const prestadoresDisponiveis = veiculos.filter((v) => Boolean(v.prestadorId));
+            return (
+              <div className="space-y-4 py-1">
+                <div className="rounded-lg border bg-slate-50 p-3 text-xs text-slate-600">
+                  <p className="font-bold text-slate-800">
+                    {getNomeTipoVeiculo(resultado.veiculo.tipoVeiculo)} {resultado.veiculo.placa || ""} · {resultado.pedidos.length} paradas
+                  </p>
+                  <p>{regiaoDaRota(resultado)} · {peso.toFixed(1)} kg · {formatarDistanciaKm(calc.distanciaKm)} km · {calc.tempoMin} min</p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={alocarModo === "direto" ? "default" : "outline"}
+                    className="h-auto py-2 text-xs"
+                    onClick={() => setAlocarModo("direto")}
+                  >
+                    <Truck className="w-3.5 h-3.5 mr-1" /> Alocar Direto
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={alocarModo === "rede" ? "default" : "outline"}
+                    className="h-auto py-2 text-xs"
+                    onClick={() => setAlocarModo("rede")}
+                  >
+                    <MapPin className="w-3.5 h-3.5 mr-1" /> Publicar na Rede
+                  </Button>
+                </div>
+
+                {alocarModo === "direto" && (
+                  <div className="space-y-1.5">
+                    <Label>Motorista / Prestador *</Label>
+                    <Select value={alocarVeiculoId} onValueChange={setAlocarVeiculoId}>
+                      <SelectTrigger><SelectValue placeholder="Selecione um motorista cadastrado" /></SelectTrigger>
+                      <SelectContent>
+                        {prestadoresDisponiveis.map((v) => (
+                          <SelectItem key={v.id} value={v.id}>
+                            {v.motorista} — {v.placa || v.tipoVeiculo}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {prestadoresDisponiveis.length === 0 && (
+                      <p className="text-[11px] text-amber-700">
+                        Nenhum motorista cadastrado disponível — use "Publicar na Rede".
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label>Valor do Repasse (R$)</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={alocarValor}
+                      onChange={(e) => setAlocarValor(e.target.value)}
+                      placeholder="0,00"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Condição de Repasse</Label>
+                    <Select value={alocarCondicao} onValueChange={(v) => setAlocarCondicao(v as "avista" | "faturado")}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="avista">À vista</SelectItem>
+                        <SelectItem value="faturado">Faturado</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                {alocarCondicao === "faturado" && (
+                  <div className="space-y-1.5">
+                    <Label>Data prevista do repasse</Label>
+                    <Input
+                      type="date"
+                      value={alocarDataPrevisao}
+                      onChange={(e) => setAlocarDataPrevisao(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setAlocarCtx(null)} disabled={alocando}>Cancelar</Button>
+            <Button
+              onClick={() => void confirmarAlocarEnviar()}
+              disabled={alocando}
+              className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white"
+            >
+              {alocando ? <RotateCcw className="w-4 h-4 animate-spin" /> : <Route className="w-4 h-4" />}
+              {alocando
+                ? "Enviando..."
+                : alocarModo === "direto"
+                ? "Alocar e Enviar"
+                : "Publicar na Rede"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

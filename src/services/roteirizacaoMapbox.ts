@@ -12,7 +12,7 @@ const OSRM_ROUTE_URL = "https://router.project-osrm.org/route/v1/driving";
 const MAX_WAYPOINTS = 25;
 
 /** Fator de tortuosidade urbana para a malha viária estimada (calibrado SP/Grande SP). */
-export const TORTUOSIDADE_URBANA = 1.35;
+export const TORTUOSIDADE_URBANA = 1.28;
 /** Velocidade média urbana usada na estimativa Haversine calibrada. */
 export const VELOCIDADE_MEDIA_URBANA_KMH = 28;
 /** Tempo médio de serviço por parada (min). */
@@ -282,7 +282,7 @@ export const calcularDistanciaTempoRota = async (
   }
   alertas.push("OSRM indisponível — usando Haversine calibrado.");
 
-  // Camada 3 — Haversine calibrado (1.35x) entre paradas/origem.
+  // Camada 3 — Haversine calibrado (1.28x) entre paradas/origem.
   return estimarHaversineCalibrado(pontos, paradas, alertas);
 };
 

@@ -6,10 +6,11 @@
  * Cada alerta é clicável e abre o painel operacional da OS.
  */
 
+import { useMemo } from "react";
 import { AlertTriangle, ShieldAlert } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { ActionItem } from "@/lib/acoesPrioritarias";
+import { ActionItem, PESO_PRIORIDADE } from "@/lib/acoesPrioritarias";
 
 export interface ResumoAlertas {
   atrasadas: number;
@@ -33,25 +34,35 @@ const PRIORIDADE_CONFIG: Record<ActionItem["prioridade"], { badge: string; label
   baixa: { badge: "bg-slate-400 text-white", label: "Baixa", border: "border-slate-300 dark:border-slate-600", bg: "bg-slate-50/60 dark:bg-slate-950/20" },
 };
 
-/** DD/MM HH:mm em America/Sao_Paulo. */
+/** DD/MM • HH:mm em America/Sao_Paulo (formato padronizado à direita do card). */
 const dataHoraCurta = (valor?: string | null): string => {
   if (!valor) return "";
   const d = new Date(valor);
   if (Number.isNaN(d.getTime())) return "";
-  return new Intl.DateTimeFormat("pt-BR", {
+  const partes = new Intl.DateTimeFormat("pt-BR", {
     timeZone: "America/Sao_Paulo",
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  })
-    .format(d)
-    .replace(",", "");
+  }).formatToParts(d);
+  const get = (t: string) => partes.find((p) => p.type === t)?.value || "";
+  return `${get("day")}/${get("month")} • ${get("hour")}:${get("minute")}`;
 };
 
 export function CentralAlertas({ itens, resumo, selectedOsId, onSelect }: CentralAlertasProps) {
-  const exibidos = itens.slice(0, 6);
+  // Ordenação previsível: criticidade (crítica → baixa) e, dentro do grupo,
+  // cronologia reversa (mais recente primeiro).
+  const ordenados = useMemo(() => {
+    return [...itens].sort((a, b) => {
+      const pa = PESO_PRIORIDADE[a.prioridade] ?? 99;
+      const pb = PESO_PRIORIDADE[b.prioridade] ?? 99;
+      if (pa !== pb) return pa - pb;
+      return new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime();
+    });
+  }, [itens]);
+  const exibidos = ordenados.slice(0, 6);
 
   return (
     <Card className="border-red-200 dark:border-red-800/60 shadow-sm">
@@ -110,40 +121,41 @@ export function CentralAlertas({ itens, resumo, selectedOsId, onSelect }: Centra
                   key={item.id}
                   disabled={!clicavel}
                   onClick={() => item.osId && onSelect(item.osId)}
-                  className={`w-full flex items-center gap-2.5 rounded-lg border text-left transition-all p-2 ${
+                  className={`w-full flex items-start gap-2.5 rounded-lg border text-left transition-all p-2 ${
                     clicavel ? "hover:ring-2 hover:ring-indigo-400 cursor-pointer" : "opacity-70 cursor-default"
                   } ${config.border} ${config.bg} ${
                     selectedOsId === item.osId ? "ring-2 ring-indigo-500 shadow-md" : ""
                   }`}
                 >
-                  <span className={`shrink-0 text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${config.badge}`}>
+                  <span className={`shrink-0 mt-0.5 text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${config.badge}`}>
                     {config.label}
                   </span>
                   <div className="flex-1 min-w-0">
                     <p className="text-[11px] font-semibold truncate">{item.motivo}</p>
                     <p className="text-[10px] text-muted-foreground truncate">
-                      {item.os !== "—" && <>{item.os} · </>}
-                      {item.cliente !== "—" && <>{item.cliente} · </>}
-                      {item.prestador}
+                      {item.os !== "—" && <span className="font-bold text-foreground/80">{item.os}</span>}
+                      {item.os !== "—" && item.cliente !== "—" ? " · " : ""}
+                      {item.cliente !== "—" ? item.cliente : ""}
+                      {item.prestador && item.prestador !== "—" ? ` · ${item.prestador}` : ""}
                     </p>
-                    <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
-                      {item.timestamp && (
-                        <span className="text-[9px] font-mono text-muted-foreground">
-                          {dataHoraCurta(item.timestamp)}
-                        </span>
-                      )}
-                      {item.statusOperacional && (
-                        <span className="text-[9px] font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded">
-                          {item.statusOperacional}
-                        </span>
-                      )}
-                    </div>
+                    {item.statusOperacional && (
+                      <span className="mt-0.5 inline-flex text-[9px] font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded">
+                        {item.statusOperacional}
+                      </span>
+                    )}
                   </div>
-                  {item.acaoSugerida && (
-                    <span className="shrink-0 text-[9px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700">
-                      {item.acaoSugerida}
-                    </span>
-                  )}
+                  <div className="shrink-0 flex flex-col items-end gap-1 text-right">
+                    {item.timestamp && (
+                      <span className="text-[10px] font-mono tabular-nums text-muted-foreground whitespace-nowrap">
+                        {dataHoraCurta(item.timestamp)}
+                      </span>
+                    )}
+                    {item.acaoSugerida && (
+                      <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700 whitespace-nowrap">
+                        {item.acaoSugerida}
+                      </span>
+                    )}
+                  </div>
                 </button>
               );
             })}
