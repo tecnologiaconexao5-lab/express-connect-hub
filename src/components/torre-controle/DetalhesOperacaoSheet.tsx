@@ -612,10 +612,14 @@ export function DetalhesOperacaoSheet({
 
   const enderecosOS = useMemo(() => {
     const raw = (osForm as any)?.enderecos || (osFull as any)?.enderecos;
+    const normalizar = (lista: unknown): Record<string, unknown>[] =>
+      Array.isArray(lista)
+        ? (lista.filter(Boolean) as Record<string, unknown>[])
+        : [];
     if (!raw) return [];
-    if (Array.isArray(raw)) return raw;
+    if (Array.isArray(raw)) return normalizar(raw);
     if (typeof raw === "string") {
-      try { return JSON.parse(raw); } catch { return []; }
+      try { return normalizar(JSON.parse(raw)); } catch { return []; }
     }
     return [];
   }, [osForm, osFull]);
@@ -1023,7 +1027,7 @@ export function DetalhesOperacaoSheet({
                             <CardContent className="p-3">
                               <div className="flex items-center gap-2 mb-1">
                                 <Badge variant="outline" className="text-[10px]">
-                                  {end.tipo || `Parada ${i + 1}`}
+                                  {end?.tipo || `Parada ${i + 1}`}
                                 </Badge>
                                 <span className="text-xs font-semibold">{end.nomeLocal || end.nome_destinatario || "—"}</span>
                               </div>

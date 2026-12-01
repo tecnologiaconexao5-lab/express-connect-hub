@@ -657,7 +657,7 @@ const TorreControle = () => {
             cliente: osRef?.cliente || "—",
             prestador: osRef?.prestador || "—",
             os: osRef?.numero || "—",
-            descricao: oc.tipo ? `Ocorrência: ${oc.tipo}` : "Ocorrência aberta na operação",
+            descricao: oc?.tipo ? `Ocorrência: ${oc.tipo}` : "Ocorrência aberta na operação",
           });
         }
       }
@@ -1280,7 +1280,7 @@ const TorreControle = () => {
                      <TableCell className="py-3 text-sm font-semibold text-rose-600">
                         <div className="flex items-center gap-2">
                           <div className={`w-2 h-2 rounded-full ${critica ? "bg-rose-500 animate-pulse" : "bg-amber-500"} shrink-0`}></div>
-                          <span>{oc.tipo || "—"}</span>
+                          <span>{oc?.tipo || "—"}</span>
                         </div>
                         {oc.severidade && (
                           <div className="text-[10px] text-muted-foreground mt-0.5 font-normal capitalize">{oc.severidade}</div>

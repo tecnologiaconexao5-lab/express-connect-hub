@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
-import { Search, Plus, Star, ChevronLeft, ChevronRight, Filter, Copy, Check, Eye, Trash2, AlertTriangle, CheckCircle2, X } from "lucide-react";
+import { Search, Plus, Star, ChevronLeft, ChevronRight, Filter, Copy, Check, Eye, Trash2, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Prestador, TIPO_PARCEIRO_LABEL, TIPO_PARCEIRO_COR, STATUS_LABEL, STATUS_COR, TIPO_VEICULO_LABEL, normalizarStatusPrestador, statusAliases } from "./types";
+import { Prestador, VeiculoPrestador, TIPO_PARCEIRO_LABEL, TIPO_PARCEIRO_COR, STATUS_LABEL, STATUS_COR, TIPO_VEICULO_LABEL, normalizarStatusPrestador, statusAliases } from "./types";
 import { formatarCpfCnpj, formatarTelefone } from "@/lib/formatacaoCadastros";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
@@ -19,6 +20,7 @@ import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
 import { useAuth } from "@/contexts/AuthContext";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
 import { AprovarPrestadorModal } from "./AprovarPrestadorModal";
+import { CONDICOES_AGUARDANDO_VALIDACAO, FILTRO_AGUARDANDO_VALIDACAO, STATUS_VALIDACAO_QUERY } from "@/lib/prestadoresPendentes";
 
 interface Props {
   onSelect: (p: Prestador) => void;
@@ -48,8 +50,11 @@ const getVisiblePages = (current: number, total: number): (number | "...")[] => 
 
 const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [busca, setBusca] = useState("");
-  const [statusFilter, setStatusFilter] = useState("todos");
+  const [statusFilter, setStatusFilter] = useState(() =>
+    searchParams.get("status") === STATUS_VALIDACAO_QUERY ? STATUS_VALIDACAO_QUERY : "todos",
+  );
   const [tipoFilter, setTipoFilter] = useState("todos");
   const [regiaoFilter, setRegiaoFilter] = useState("todos");
   const [scoreFilter, setScoreFilter] = useState("todos");
@@ -63,10 +68,8 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
   const [quickViewPrestador, setQuickViewPrestador] = useState<Prestador | null>(null);
   const [deletePrestador, setDeletePrestador] = useState<Prestador | null>(null);
   const [adminPassword, setAdminPassword] = useState("");
-  // E2E-05D — contador de novos cadastros do APP aguardando validação (vem do banco).
+  // Contador de cadastros aguardando validação (regra única do Dashboard/lista).
   const [appPendingCount, setAppPendingCount] = useState(0);
-  // Filtro dedicado: apenas cadastros do APP (app_motorista) aguardando validação.
-  const [origemAppPendente, setOrigemAppPendente] = useState(false);
   const [prestadorAprovar, setPrestadorAprovar] = useState<Prestador | null>(null);
 
   const fetchPrestadores = useCallback(async () => {
@@ -95,25 +98,26 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         );
       }
 
-      if (origemAppPendente) {
-        // Filtro exclusivo do banner: só cadastros do APP aguardando validação.
-        // Combina busca + status (analise/em_analise OU nulo) + origem APP numa
-        // ÚNICA chamada .or() — PostgREST não aceita múltiplos parâmetros 'or'.
-        const statusAppAnalise = statusAliases("analise").join(",");
+      if (statusFilter === STATUS_VALIDACAO_QUERY) {
+        // Filtro unificado de "aguardando validação" — mesma regra do banner do
+        // Dashboard. Combina busca + critérios de pendência numa ÚNICA chamada
+        // .or() (PostgREST não aceita múltiplos parâmetros 'or').
         const grupos: string[] = [];
         if (condicoesBusca.length > 0) grupos.push(`or(${condicoesBusca.join(",")})`);
-        grupos.push(`or(status.in.(${statusAppAnalise}),status.is.null)`);
-        grupos.push(`origem_cadastro.eq.app_motorista`);
-        const filtroApp = grupos.length === 1 ? grupos[0] : `and(${grupos.join(",")})`;
-        countQuery = countQuery.or(filtroApp);
-        dataQuery = dataQuery.or(filtroApp);
+        grupos.push(`or(${CONDICOES_AGUARDANDO_VALIDACAO.join(",")})`);
+        const filtroPendentes = grupos.length === 1 ? grupos[0] : `and(${grupos.join(",")})`;
+        countQuery = countQuery.or(filtroPendentes);
+        dataQuery = dataQuery.or(filtroPendentes);
       } else {
         if (condicoesBusca.length > 0) {
           const orFilter = condicoesBusca.join(",");
           countQuery = countQuery.or(orFilter);
           dataQuery = dataQuery.or(orFilter);
         }
-        if (statusFilter !== "todos") {
+        if (statusFilter === "inativos_bloqueados") {
+          countQuery = countQuery.in("status", ["inativo", "bloqueado"]);
+          dataQuery = dataQuery.in("status", ["inativo", "bloqueado"]);
+        } else if (statusFilter !== "todos") {
           // E2E-05D — aceita aliases: 'analise' cobre 'em_analise'; 'ativo' cobre 'aprovado'.
           countQuery = countQuery.in("status", statusAliases(statusFilter));
           dataQuery = dataQuery.in("status", statusAliases(statusFilter));
@@ -139,11 +143,11 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
       const total = count ?? 0;
       setTotalCount(total);
 
-      // E2E-05D — contador real (banco) de cadastros do APP aguardando validação.
-      // Falha aqui NÃO pode derrubar a listagem: try/catch isolado + status NULL
-      // somado (normalizarStatusPrestador trata null como 'analise' no badge).
+      // Contador real (banco) de cadastros AGUARDANDO VALIDAÇÃO — regra ÚNICA
+      // compartilhada com o banner do Dashboard (ver prestadoresPendentes.ts).
+      // Falha aqui NÃO pode derrubar a listagem: try/catch isolado.
       try {
-        const [pendentes, pendentesSemStatus] = await Promise.all([
+        const [pendentesApp, totalAguardando] = await Promise.all([
           supabase
             .from("prestadores")
             .select("*", { count: "exact", head: true })
@@ -152,14 +156,16 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
           supabase
             .from("prestadores")
             .select("*", { count: "exact", head: true })
-            .eq("origem_cadastro", "app_motorista")
-            .is("status", null),
+            .or(FILTRO_AGUARDANDO_VALIDACAO),
         ]);
-        if (pendentes.error) throw pendentes.error;
-        if (pendentesSemStatus.error) throw pendentesSemStatus.error;
-        setAppPendingCount((pendentes.count ?? 0) + (pendentesSemStatus.count ?? 0));
+        if (pendentesApp.error) throw pendentesApp.error;
+        if (totalAguardando.error) throw totalAguardando.error;
+        const appCount = pendentesApp.count ?? 0;
+        const unifiedCount = totalAguardando.count ?? 0;
+        // A regra unificada é um superconjunto da regra do App.
+        setAppPendingCount(Math.max(appCount, unifiedCount));
       } catch (contadorErro: any) {
-        console.warn("Erro ao contar cadastros do APP pendentes:", contadorErro?.message || contadorErro);
+        console.warn("Erro ao contar cadastros aguardando validação:", contadorErro?.message || contadorErro);
       }
 
       // 3. Sort newest registrations first + paginate
@@ -190,6 +196,7 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
                 tipoVeiculo: v.tipo_veiculo || v.tipo,
                 marca: v.marca,
                 modelo: v.modelo,
+                tipoCarroceria: v.tipo_carroceria || v.tipo_carroceria_veiculo || undefined,
                 ano: v.ano_fabricacao,
                 capacidadeKg: v.capacidade_kg,
                 capacidadeM3: v.capacidade_m3,
@@ -230,7 +237,7 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
     } finally {
       setIsLoading(false);
     }
-  }, [busca, statusFilter, tipoFilter, regiaoFilter, scoreFilter, origemAppPendente, page]);
+  }, [busca, statusFilter, tipoFilter, regiaoFilter, scoreFilter, page]);
 
   // Aprovação de cadastro vindo do APP do Motorista → modal 1-clique
   // (ativa o prestador, libera permissões, gera credencial e monta o convite WhatsApp).
@@ -254,6 +261,15 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
     }
   }, [refreshKey]);
 
+  // Sincroniza a pill "Aguardando Validação" quando a URL muda (?status=...).
+  useEffect(() => {
+    if (searchParams.get("status") === STATUS_VALIDACAO_QUERY) {
+      setStatusFilter((prev) => (prev === STATUS_VALIDACAO_QUERY ? prev : STATUS_VALIDACAO_QUERY));
+      setPage(1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
   const handleSearchChange = (value: string) => {
     setBusca(value);
     setPage(1);
@@ -262,6 +278,23 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
   const handleFilterChange = (setter: (v: string) => void) => (value: string) => {
     setter(value);
     setPage(1);
+  };
+
+  /**
+   * Pills de filtro rápido. Mantém a URL sincronizada com o estado — o
+   * Dashboard navega para `?status=aguardando_validacao` e esta rota ativa
+   * automaticamente a pill correspondente.
+   */
+  const aplicarFiltroRapido = (valor: string) => {
+    setStatusFilter(valor);
+    setPage(1);
+    const next = new URLSearchParams(searchParams);
+    if (valor === STATUS_VALIDACAO_QUERY) {
+      next.set("status", STATUS_VALIDACAO_QUERY);
+    } else {
+      next.delete("status");
+    }
+    setSearchParams(next, { replace: true });
   };
 
   const calculateAge = (birthDate?: string) => {
@@ -322,6 +355,29 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
     return `${tipo} — ${v.placa || ""}`;
   };
 
+  /**
+   * Coluna "Veículo Principal" — 2 linhas profissionais:
+   *  - Linha 1 (destaque): "{Tipo} • {Marca/Modelo}" (só o Tipo se não houver marca/modelo);
+   *  - Linha 2 (subtexto): "{PLACA} · {Carroceria/Baú}" quando preenchidos.
+   */
+  const getVeiculoPrincipal = (p: Prestador): { titulo: string; subtitulo: string } | null => {
+    const v = (p.veiculos || []).filter(Boolean)[0] as VeiculoPrestador | undefined;
+    if (!v) return null;
+    const tipo = TIPO_VEICULO_LABEL[v.tipoVeiculo as keyof typeof TIPO_VEICULO_LABEL] || v.tipoVeiculo || "Outro";
+    const marcaModelo = [v.marca, v.modelo]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    const carroceria = String(v.tipoCarroceria || v.tipoCarga || "").trim();
+    const titulo = marcaModelo ? `${tipo} • ${marcaModelo}` : tipo;
+    const subtitulo = [v.placa, carroceria]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean)
+      .join(" · ");
+    return { titulo, subtitulo };
+  };
+
   const renderStars = (score?: number) => {
     const safeScore = Number(score || 0);
     return (
@@ -350,24 +406,47 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         </Button>
       </div>
 
-      {/* E2E-05D — Alerta de novos cadastros do APP aguardando validação (contagem do banco) */}
+      {/* Pills de filtro rápido — Aguardando Validação ativa via ?status= */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { key: "todos", label: "Todos" },
+          {
+            key: STATUS_VALIDACAO_QUERY,
+            label: `Aguardando Validação${appPendingCount > 0 ? ` (${appPendingCount})` : ""}`,
+          },
+          { key: "ativo", label: "Ativos" },
+          { key: "inativos_bloqueados", label: "Inativos/Bloqueados" },
+        ].map((pill) => {
+          const ativo = statusFilter === pill.key;
+          return (
+            <Button
+              key={pill.key}
+              type="button"
+              size="sm"
+              variant={ativo ? "default" : "outline"}
+              className={`h-8 rounded-full text-xs font-semibold ${ativo ? "" : "text-muted-foreground"}`}
+              onClick={() => aplicarFiltroRapido(pill.key)}
+            >
+              {pill.label}
+            </Button>
+          );
+        })}
+      </div>
+
+      {/* Alerta de cadastros aguardando validação (contagem unificada do banco) */}
       {appPendingCount > 0 && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
           <p className="text-xs font-semibold text-amber-800">
-            {appPendingCount} novo(s) cadastro(s) do APP aguardando validação
+            {appPendingCount} novo(s) cadastro(s) aguardando validação
           </p>
           <Button
             size="sm"
             variant="outline"
             className="ml-auto h-7 text-[11px] border-amber-300 text-amber-800 hover:bg-amber-100"
-            onClick={() => {
-              setOrigemAppPendente(true);
-              setStatusFilter("analise");
-              setPage(1);
-            }}
+            onClick={() => aplicarFiltroRapido(STATUS_VALIDACAO_QUERY)}
           >
-            Ver em análise
+            Ver pendentes
           </Button>
         </div>
       )}
@@ -389,25 +468,6 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         </Button>
       </div>
 
-      {/* Chip do filtro: apenas cadastros do APP aguardando validação */}
-      {origemAppPendente && (
-        <Badge variant="outline" className="gap-1 border-amber-300 bg-amber-50 text-amber-800">
-          📱 Cadastros do APP em análise
-          <button
-            type="button"
-            aria-label="Remover filtro de cadastros do APP"
-            className="rounded-full p-0.5 hover:bg-amber-200"
-            onClick={() => {
-              setOrigemAppPendente(false);
-              setStatusFilter("todos");
-              setPage(1);
-            }}
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </Badge>
-      )}
-
       {/* Filtros expandidos */}
       {showFilters && (
         <Card className="border-muted/60 shadow-sm animate-in slide-in-from-top-2 duration-200">
@@ -417,8 +477,11 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
               <Select
                 value={statusFilter}
                 onValueChange={(value) => {
-                  setOrigemAppPendente(false);
                   handleFilterChange(setStatusFilter)(value);
+                  const next = new URLSearchParams(searchParams);
+                  if (value === STATUS_VALIDACAO_QUERY) next.set("status", STATUS_VALIDACAO_QUERY);
+                  else next.delete("status");
+                  setSearchParams(next, { replace: true });
                 }}
               >
                 <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
@@ -426,6 +489,8 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
                   <SelectItem value="todos">Todos os Status</SelectItem>
                   <SelectItem value="ativo">Ativo</SelectItem>
                   <SelectItem value="analise">Em análise</SelectItem>
+                  <SelectItem value={STATUS_VALIDACAO_QUERY}>Aguardando Validação</SelectItem>
+                  <SelectItem value="inativos_bloqueados">Inativos/Bloqueados</SelectItem>
                   <SelectItem value="inativo">Inativo</SelectItem>
                   <SelectItem value="bloqueado">Bloqueado</SelectItem>
                 </SelectContent>
@@ -553,10 +618,18 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
                     </TableCell>
                     <TableCell className="text-xs font-medium">{p.regiaoPrincipal || "—"}</TableCell>
                     <TableCell>
-                      <div className="flex flex-col gap-0.5">
-                        <span className="text-xs font-bold text-foreground">{getVeiculoDisplay(p)}</span>
-                        {p.veiculos?.[0]?.tipoCarga && <span className="text-[9px] uppercase text-muted-foreground font-medium">{p.veiculos[0].tipoCarga}</span>}
-                      </div>
+                      {(() => {
+                        const veic = getVeiculoPrincipal(p);
+                        if (!veic) return <span className="text-xs text-muted-foreground">—</span>;
+                        return (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-xs font-bold text-foreground">{veic.titulo}</span>
+                            {veic.subtitulo && (
+                              <span className="text-[9px] uppercase text-muted-foreground font-medium">{veic.subtitulo}</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </TableCell>
                     <TableCell className="text-xs font-bold text-emerald-600">
                       {p.valorDiaria ? `R$ ${p.valorDiaria.toFixed(2)}` : "—"}

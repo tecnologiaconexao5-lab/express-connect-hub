@@ -110,10 +110,10 @@ export default function AlertaSOSPanel() {
             const semAtual = prev.filter((o) => o.id !== novo.id);
             return [novo, ...semAtual];
           });
-          if (ehNovo && TIPOS_COM_ALERTA_CRITICO.has(novo.tipo) && novo.severidade === "critica") {
+          if (ehNovo && TIPOS_COM_ALERTA_CRITICO.has(novo?.tipo) && novo?.severidade === "critica") {
             beepAlertaSos();
             toast.error(
-              `SOS: ${TIPO_OCORRENCIA_SEGURANCA[novo.tipo] || novo.tipo} acionado por prestador parceiro.`,
+              `SOS: ${TIPO_OCORRENCIA_SEGURANCA[novo?.tipo] || novo?.tipo || "—"} acionado por prestador parceiro.`,
               { duration: 15000 },
             );
           }
@@ -138,7 +138,7 @@ export default function AlertaSOSPanel() {
   }, []);
 
   const criticas = useMemo(
-    () => ocorrencias.filter((o) => o.severidade === "critica" || TIPOS_COM_ALERTA_CRITICO.has(o.tipo)),
+    () => ocorrencias.filter((o) => o?.severidade === "critica" || TIPOS_COM_ALERTA_CRITICO.has(o?.tipo)),
     [ocorrencias],
   );
 
@@ -268,12 +268,14 @@ export default function AlertaSOSPanel() {
                 <Badge className="bg-red-700 text-white border-red-800">{criticas.length} crítico(s)</Badge>
               )}
             </div>
-            <p className="text-xs text-red-700 mt-0.5 truncate">
-              Mais recente: {TIPO_OCORRENCIA_SEGURANCA[maisRecente.tipo] || maisRecente.tipo}
-              {maisRecente.prestador_nome ? ` · ${maisRecente.prestador_nome}` : ""}
-              {maisRecente.os_numero ? ` · Serviço ${maisRecente.os_numero}` : ""}
-              {` · ${formatarDataHoraBR(maisRecente.created_at)}`}
-            </p>
+            {maisRecente && (
+              <p className="text-xs text-red-700 mt-0.5 truncate">
+                Mais recente: {TIPO_OCORRENCIA_SEGURANCA[maisRecente.tipo] || maisRecente?.tipo || "—"}
+                {maisRecente.prestador_nome ? ` · ${maisRecente.prestador_nome}` : ""}
+                {maisRecente.os_numero ? ` · Serviço ${maisRecente.os_numero}` : ""}
+                {` · ${formatarDataHoraBR(maisRecente.created_at)}`}
+              </p>
+            )}
             <div className="mt-1 space-y-0.5">
               <p className="text-[11px] font-bold text-red-800">
                 Bloqueado para Novas Oportunidades (Aguardando Liberação da Torre)
@@ -310,7 +312,7 @@ export default function AlertaSOSPanel() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase tracking-wide text-red-700">
-                      {TIPO_OCORRENCIA_SEGURANCA[o.tipo] || o.tipo}
+                      {TIPO_OCORRENCIA_SEGURANCA[o?.tipo] || o?.tipo || "—"}
                     </span>
                     <Badge variant="outline" className={SEVERIDADE_TONE[o.severidade]}>{SEVERIDADE_OCORRENCIA_SEGURANCA[o.severidade]}</Badge>
                   </div>
@@ -336,7 +338,7 @@ export default function AlertaSOSPanel() {
                   </div>
 
                   <h3 className="text-lg font-bold text-red-700">
-                    {TIPO_OCORRENCIA_SEGURANCA[selecionada.tipo] || selecionada.tipo}
+                    {TIPO_OCORRENCIA_SEGURANCA[selecionada?.tipo] || selecionada?.tipo || "—"}
                   </h3>
                   {selecionada.descricao && <p className="text-sm text-slate-700">{selecionada.descricao}</p>}
 

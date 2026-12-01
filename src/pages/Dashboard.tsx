@@ -13,6 +13,7 @@ import TabAlertas from "@/components/dashboard/TabAlertas";
 import TabRede from "@/components/dashboard/TabRede";
 import TabEventos from "@/components/dashboard/TabEventos";
 import { DashboardFilterProvider } from "@/contexts/DashboardFilterContext";
+import { FILTRO_AGUARDANDO_VALIDACAO, STATUS_VALIDACAO_QUERY } from "@/lib/prestadoresPendentes";
 
 const AlertaPrestadoresAguardandoValidacao = () => {
   const [prestadoresAguardandoValidacao, setPrestadoresAguardandoValidacao] = useState(0);
@@ -24,9 +25,7 @@ const AlertaPrestadoresAguardandoValidacao = () => {
       const { count, error } = await supabase
         .from("prestadores")
         .select("id", { count: "exact", head: true })
-        .or(
-          "status.in.(analise,em_analise),and(origem_cadastro.eq.app_motorista,liberado_app.eq.false),and(origem_cadastro.eq.app_motorista,liberado_app.is.null)",
-        );
+        .or(FILTRO_AGUARDANDO_VALIDACAO);
 
       if (error) {
         console.error("[Dashboard] Erro ao contar prestadores aguardando validação:", error);
@@ -44,7 +43,7 @@ const AlertaPrestadoresAguardandoValidacao = () => {
 
   return prestadoresAguardandoValidacao > 0 ? (
     <Link
-      to="/cadastros/prestadores"
+      to={`/cadastros/prestadores?status=${STATUS_VALIDACAO_QUERY}`}
       role="alert"
       className="mb-6 flex items-center rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 shadow-sm transition hover:bg-amber-100"
     >
