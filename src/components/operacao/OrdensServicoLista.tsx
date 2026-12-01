@@ -1847,10 +1847,10 @@ const OrdensServicoLista = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Modal Comprovantes / POD — visão dedicada (NÃO é o formulário da OS) */}
+      {/* Modal Comprovantes / POD — visão única em quase tela cheia */}
       <Dialog open={!!osComprovantes} onOpenChange={(open) => { if (!open) setOsComprovantes(null); }}>
-        <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
-          <DialogHeader className="border-b pb-3">
+        <DialogContent className="w-[96vw] max-w-[1600px] h-[94vh] flex flex-col overflow-hidden">
+          <DialogHeader className="border-b pb-3 shrink-0">
             <DialogTitle className="flex items-center gap-2">
               <FileCheck className="w-5 h-5 text-emerald-600" /> Comprovantes da Entrega
             </DialogTitle>
@@ -1858,12 +1858,12 @@ const OrdensServicoLista = () => {
               OS {osComprovantes?.numero || "—"} · {osComprovantes?.cliente || "—"}
             </p>
           </DialogHeader>
-          <div className="flex-1 overflow-y-auto py-4">
+          <div className="flex-1 min-h-0 overflow-hidden px-4 py-4">
             {osComprovantes && (
               <EntregasComprovantes osId={osComprovantes.id} numeroOs={osComprovantes.numero} />
             )}
           </div>
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button variant="outline" onClick={() => setOsComprovantes(null)}>Fechar</Button>
           </DialogFooter>
         </DialogContent>

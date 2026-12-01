@@ -170,9 +170,9 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   const numero = resumo?.numero || numeroOs || "—";
 
   return (
-    <div className="space-y-4">
-      {/* CABEÇALHO RESUMIDO — visão única */}
-      <Card className="border shadow-sm overflow-hidden">
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      {/* CABEÇALHO RESUMIDO — visão única (fixo no topo) */}
+      <Card className="shrink-0 border shadow-sm overflow-hidden">
         <div className="bg-gradient-to-r from-[#F97316] to-[#EA580C] px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -221,8 +221,8 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         </div>
       </Card>
 
-      <Tabs defaultValue="comprovantes" className="w-full">
-        <TabsList className="grid w-full grid-cols-2">
+      <Tabs defaultValue="comprovantes" className="flex min-h-0 flex-1 flex-col">
+        <TabsList className="grid w-full shrink-0 grid-cols-2">
           <TabsTrigger value="comprovantes" className="gap-1.5 text-xs">
             <Camera className="w-3.5 h-3.5" /> Comprovantes & Dossiê
           </TabsTrigger>
@@ -231,8 +231,8 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="comprovantes" className="mt-3 space-y-5">
-          {/* PONTOS DA ROTA — Coleta + Entrega 1..N */}
+        <TabsContent value="comprovantes" className="mt-3 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
+          {/* PONTOS DA ROTA — Coleta + Entrega 1..N (grid 2 colunas no desktop) */}
           {resumo && resumo.pontos.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
@@ -241,7 +241,9 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                   Pontos da Rota ({resumo.pontos.length})
                 </h3>
               </div>
-              {resumo.pontos.map((ponto) => renderPonto(ponto, setGaleriaUrl))}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {resumo.pontos.map((ponto) => renderPonto(ponto, setGaleriaUrl))}
+              </div>
             </div>
           )}
 
@@ -431,7 +433,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
           )}
         </TabsContent>
 
-        <TabsContent value="timeline" className="mt-3">
+        <TabsContent value="timeline" className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1">
           {!resumo || resumo.timeline.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 p-8 text-center">
               <Clock className="w-8 h-8 text-slate-300 mx-auto mb-2" />

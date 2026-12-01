@@ -8,7 +8,7 @@ import {
   FileCheck, Hash, Building2, User, Truck, MapPin, Calendar, Clock,
   FileText, Signature, Camera, AlertTriangle, Package, Navigation,
   CheckCircle2, Download, Copy, Share2, Loader2, ExternalLink,
-  Info,
+  Info, X,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { gerarFichaComprovanteOS } from "@/lib/pdf/comprovanteOSFicha";

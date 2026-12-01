@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { ArrowLeft, FileDown, Plus, Trash2, MapPin, Package, Truck, DollarSign, Clock, Lightbulb, Check, Copy, Route, Info, AlertCircle, TrendingUp, ListChecks, Calendar, Building2, User, FileText, BarChart3, Gauge, Link2, Loader2, UploadCloud, X, ExternalLink } from "lucide-react";
+import { ArrowLeft, FileDown, Plus, Trash2, MapPin, Package, Truck, DollarSign, Clock, Lightbulb, Check, Copy, Route, Info, AlertCircle, TrendingUp, ListChecks, Calendar, Building2, User, UserPlus, FileText, BarChart3, Gauge, Link2, Loader2, UploadCloud, X, ExternalLink } from "lucide-react";
 import { FormSectionCard, DocStepNavigation, type DocStep } from "@/components/ui/premium-document";
 import { useFormExitGuard } from "@/hooks/useFormExitGuard";
 import { useRouterBlocker } from "@/hooks/useRouterBlocker";
@@ -30,6 +30,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -244,6 +245,12 @@ const OrcamentoForm = ({ orcamento, modo, onVoltar, onSalvar, cotacaoId }: Props
   const [cotacaoIdForm, setCotacaoIdForm] = useState<string | null>(cotacaoId || null);
   const [gerandoLinkFase2, setGerandoLinkFase2] = useState(false);
   const podeGerarLinkFase2 = Boolean(cotacaoIdForm) || modo !== "novo";
+  // Cadastro rápido de cliente (mesmo fluxo da OS): cria pré-cadastro e já seleciona.
+  const [clienteRapidoOpen, setClienteRapidoOpen] = useState(false);
+  const [clienteRapidoNome, setClienteRapidoNome] = useState("");
+  const [clienteRapidoTelefone, setClienteRapidoTelefone] = useState("");
+  const [clienteRapidoCnpj, setClienteRapidoCnpj] = useState("");
+  const [salvandoClienteRapido, setSalvandoClienteRapido] = useState(false);
   // Guard contra perda de alterações (dirty + beforeunload + confirmação de saída).
   const [baseline] = useState<Orcamento>(initialData);
   const exitGuard = useFormExitGuard({
@@ -510,6 +517,87 @@ const OrcamentoForm = ({ orcamento, modo, onVoltar, onSalvar, cotacaoId }: Props
       obj[keys[keys.length - 1]] = value;
       return clone;
     });
+  };
+
+  // ===== Cadastro rápido de cliente (mesmo padrão da OS) =====
+  const abrirCadastroRapidoCliente = () => {
+    setClienteRapidoNome("");
+    setClienteRapidoTelefone("");
+    setClienteRapidoCnpj("");
+    setClienteRapidoOpen(true);
+  };
+
+  // Best-effort: preenche Coleta/Entrega do orçamento com endereços salvos do
+  // cliente recém-criado (quando existirem e o campo estiver vazio).
+  const preencherEnderecosDoCliente = async (clienteId: string) => {
+    try {
+      const { data: enderecosCliente } = await supabase
+        .from("enderecos_clientes")
+        .select("tipo_endereco, cep, logradouro, numero, complemento, bairro, cidade, uf")
+        .eq("cliente_id", clienteId)
+        .limit(10);
+      if (!enderecosCliente || enderecosCliente.length === 0) return;
+      const montar = (row: Record<string, unknown>) => {
+        const linha = [row.logradouro, row.numero, row.complemento, row.bairro]
+          .map((x) => String(x || "").trim())
+          .filter(Boolean)
+          .join(", ");
+        return {
+          endereco: [linha, row.cidade, row.uf].map((x) => String(x || "").trim()).filter(Boolean).join(" - "),
+          cidade: String(row.cidade || ""),
+          uf: String(row.uf || ""),
+          cep: String(row.cep || ""),
+        };
+      };
+      const coletaRow = enderecosCliente.find((r: Record<string, unknown>) => /coleta|retirada|origem/i.test(String(r.tipo_endereco || "")));
+      const entregaRow = enderecosCliente.find((r: Record<string, unknown>) => /entrega|destino/i.test(String(r.tipo_endereco || "")));
+      setData((prev) => {
+        const lista = prev.enderecos.map((e) => ({ ...e }));
+        const idxColeta = lista.findIndex((e) => e.tipo === "coleta");
+        if (coletaRow && idxColeta >= 0 && !lista[idxColeta].endereco) {
+          Object.assign(lista[idxColeta], montar(coletaRow));
+        }
+        const idxEntrega = lista.findIndex((e) => e.tipo === "entrega");
+        if (entregaRow && idxEntrega >= 0 && !lista[idxEntrega].endereco) {
+          Object.assign(lista[idxEntrega], montar(entregaRow));
+        }
+        return { ...prev, enderecos: lista };
+      });
+    } catch (e) {
+      console.warn("Erro ao carregar endereços do cliente cadastrado:", e);
+    }
+  };
+
+  const salvarClienteRapido = async () => {
+    const nome = clienteRapidoNome.trim();
+    const telefone = clienteRapidoTelefone.trim();
+    const cnpj = clienteRapidoCnpj.trim();
+    if (!nome) {
+      toast.error("Informe o nome / razão social do cliente.");
+      return;
+    }
+    if (salvandoClienteRapido) return;
+    try {
+      setSalvandoClienteRapido(true);
+      const criado = await criarClienteRapido({ nome, telefone: telefone || undefined, cnpj: cnpj || undefined });
+      const nomeExibicao = String(criado.nome_fantasia || criado.razao_social || nome);
+      const clienteId = String(criado.id || "");
+      const cnpjCriado = String(criado.cnpj || cnpj || "");
+      setData((prev) => ({
+        ...prev,
+        cliente: nomeExibicao,
+        clienteId: clienteId || undefined,
+        clienteCnpj: cnpjCriado || prev.clienteCnpj,
+      }));
+      setClienteRapidoOpen(false);
+      toast.success(`Cliente "${nomeExibicao}" criado como pré-cadastro e selecionado.`);
+      if (clienteId) void preencherEnderecosDoCliente(clienteId);
+    } catch (e) {
+      console.warn("Erro ao criar cliente rápido:", e);
+      toast.error("Não foi possível criar o cliente pré-cadastro.");
+    } finally {
+      setSalvandoClienteRapido(false);
+    }
   };
 
   const handleCotacaoExterna = async () => {
@@ -870,40 +958,56 @@ const recalcular = () => {
               <Field label="Data de Emissão"><Input type="date" value={data.dataEmissao} max={new Date().toISOString().split("T")[0]} readOnly={readOnly} onChange={(e) => update("dataEmissao", e.target.value)} /></Field>
               <Field label="Validade"><Input type="date" value={data.validade} readOnly={readOnly} onChange={(e) => update("validade", e.target.value)} /></Field>
               <Field label="Cliente">
-                 {readOnly ? <Input value={data.cliente} readOnly /> : (
-                   <SearchableSelect 
-                     table="clientes" 
-                     labelField="nome_fantasia" 
-                     valueField="nome_fantasia" 
-                     searchFields={["nome_fantasia", "razao_social", "cnpj"]} 
-                     secondaryField="cnpj"
-                     value={data.cliente} 
-                     onChange={(v, rec) => {
-                        update("cliente", v || "");
-                        // A OS usa o uuid: manter clienteId em sincronia com a
-                        // seleção evita herdar o cliente anterior/conta admin.
-                        update("clienteId", rec?.id ? String(rec.id) : undefined);
-                        if (rec && rec.cnpj) update("clienteCnpj", rec.cnpj);
-                        if (rec && rec.condicao_comercial_tabela_id) {
-                           setData(p => ({ ...p, valores: { ...p.valores, tabelaVinculada: String(rec.condicao_comercial_tabela_id) }}));
-                           toast.success("Tabela de Valores vinculada carregada automaticamente!");
-                       }
-                    }} 
-                    allowQuickCreate 
-                    isIncomplete={ehCadastroIncompletoCliente}
-                    onQuickCreate={async (termo) => {
-                       try {
-                          const criado = await criarClienteRapido({ nome: termo });
-                          toast.success(`Cliente "${termo}" cadastrado como pré-cadastro.`);
-                          return criado;
-                       } catch (e) {
-                          toast.error("Não foi possível cadastrar o cliente rápido.");
-                          console.warn("Erro ao criar cliente rápido:", e);
-                          return null;
-                       }
-                    }}
-                  />
-                 )}
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    {readOnly ? <Input value={data.cliente} readOnly /> : (
+                      <SearchableSelect 
+                        table="clientes" 
+                        labelField="nome_fantasia" 
+                        valueField="nome_fantasia" 
+                        searchFields={["nome_fantasia", "razao_social", "cnpj"]} 
+                        secondaryField="cnpj"
+                        value={data.cliente} 
+                        onChange={(v, rec) => {
+                           update("cliente", v || "");
+                           // A OS usa o uuid: manter clienteId em sincronia com a
+                           // seleção evita herdar o cliente anterior/conta admin.
+                           update("clienteId", rec?.id ? String(rec.id) : undefined);
+                           if (rec && rec.cnpj) update("clienteCnpj", rec.cnpj);
+                           if (rec && rec.condicao_comercial_tabela_id) {
+                              setData(p => ({ ...p, valores: { ...p.valores, tabelaVinculada: String(rec.condicao_comercial_tabela_id) }}));
+                              toast.success("Tabela de Valores vinculada carregada automaticamente!");
+                          }
+                       }} 
+                       allowQuickCreate 
+                       isIncomplete={ehCadastroIncompletoCliente}
+                       onQuickCreate={async (termo) => {
+                          try {
+                             const criado = await criarClienteRapido({ nome: termo });
+                             toast.success(`Cliente "${termo}" cadastrado como pré-cadastro.`);
+                             return criado;
+                          } catch (e) {
+                             toast.error("Não foi possível cadastrar o cliente rápido.");
+                             console.warn("Erro ao criar cliente rápido:", e);
+                             return null;
+                          }
+                       }}
+                     />
+                    )}
+                  </div>
+                  {!readOnly && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      className="h-9 w-9 shrink-0 border-primary/30 bg-white hover:border-primary/60 hover:bg-primary/5"
+                      title="Cadastro rápido de cliente (nome + WhatsApp)"
+                      onClick={abrirCadastroRapidoCliente}
+                    >
+                      <UserPlus className="h-4 w-4 text-primary" />
+                    </Button>
+                  )}
+                </div>
               </Field>
               <Field label="CNPJ do Cliente"><Input value={data.clienteCnpj} readOnly={readOnly} onChange={(e) => update("clienteCnpj", e.target.value)} /></Field>
               <Field label="Pedido Interno"><Input value={data.pedidoInterno} readOnly={readOnly} onChange={(e) => update("pedidoInterno", e.target.value)} /></Field>
@@ -1808,6 +1912,59 @@ const recalcular = () => {
         </EnterpriseWorkspaceFooter>
         </EnterpriseFormWorkspace>
       </div>
+
+      <Dialog open={clienteRapidoOpen} onOpenChange={setClienteRapidoOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <UserPlus className="w-5 h-5 text-primary" /> Cadastro Rápido de Cliente
+            </DialogTitle>
+            <DialogDescription>
+              Cria o cliente como <strong>pré-cadastro</strong> e já o seleciona neste orçamento.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="orc-cliente-rapido-nome">Nome / Razão Social *</Label>
+              <Input
+                id="orc-cliente-rapido-nome"
+                value={clienteRapidoNome}
+                onChange={(e) => setClienteRapidoNome(e.target.value)}
+                placeholder="Ex.: Transportes Silva Ltda"
+                autoFocus
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="orc-cliente-rapido-telefone">Telefone / WhatsApp</Label>
+              <Input
+                id="orc-cliente-rapido-telefone"
+                type="tel"
+                value={clienteRapidoTelefone}
+                onChange={(e) => setClienteRapidoTelefone(e.target.value)}
+                placeholder="(11) 99999-9999"
+                onKeyDown={(e) => { if (e.key === "Enter") void salvarClienteRapido(); }}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="orc-cliente-rapido-cnpj">CNPJ (opcional)</Label>
+              <Input
+                id="orc-cliente-rapido-cnpj"
+                value={clienteRapidoCnpj}
+                onChange={(e) => setClienteRapidoCnpj(e.target.value)}
+                placeholder="00.000.000/0000-00"
+                onKeyDown={(e) => { if (e.key === "Enter") void salvarClienteRapido(); }}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setClienteRapidoOpen(false)} disabled={salvandoClienteRapido}>Cancelar</Button>
+            <Button onClick={() => void salvarClienteRapido()} disabled={salvandoClienteRapido} className="gap-1.5">
+              {salvandoClienteRapido ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+              {salvandoClienteRapido ? "Criando..." : "Criar e Selecionar"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </PremiumDocumentDialog>
   );
 };
