@@ -176,7 +176,7 @@ const _calcularValorAutomaticoLegado = (tabela: TabelaValorRow | null, distancia
     valorPrestador,
     tabelaNome: tabela.nome || "Tabela Padrão",
     pendente: false,
-    descricao: `Base R$${valorBase} + ${kmExcedente}km exced.`
+    descricao: `Base R$${valorBase.toFixed(2)} + ${kmExcedente.toFixed(2).replace(".", ",")}km exced.`
   };
 };
 
@@ -844,6 +844,52 @@ const calcularMatchPrestador = (p: PrestadorMatchRow, ctx: CtxMatch): SugestaoPr
     motivos,
   };
 };
+
+// ============================================================
+// TMS-OS-ALOCACAO — Painel Executivo do Prestador Alocado
+// ============================================================
+const ALOCACAO_STATUS_LABEL: Record<string, string> = {
+  aguardando_aceite: "Aguardando aceite",
+  planejada: "Planejada",
+  aceita: "Aceita",
+  em_rota: "Em deslocamento",
+  em_deslocamento: "Em deslocamento",
+  em_coleta: "No local (coleta)",
+  em_entrega: "No local (entrega)",
+  a_caminho: "A caminho",
+  no_local: "No local",
+  chegou: "No local",
+  coletado: "Coletado",
+  concluida: "Finalizada",
+  finalizada: "Finalizada",
+  cancelada: "Cancelada",
+  recusada: "Recusada",
+  ocorrencia: "Ocorrência",
+};
+
+function labelStatusAlocacao(status?: string | null): string {
+  const s = String(status || "").toLowerCase();
+  return ALOCACAO_STATUS_LABEL[s] || status || "—";
+}
+
+interface PrestadorOperacaoInfo {
+  prestadorId: string | null;
+  nome: string;
+  telefone: string | null;
+  whatsapp: string | null;
+  origem: "app" | "direto" | "externo";
+  alocacaoId: string | null;
+  alocacaoStatus: string | null;
+  aceiteEm: string | null;
+  ultimaAtualizacao: string | null;
+  veiculo: {
+    tipo: string | null;
+    marca: string | null;
+    modelo: string | null;
+    placa: string | null;
+    carroceria: string | null;
+  } | null;
+}
 
 const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
   // ETAPA-1: rascunho local por OS/modo (sessionStorage) — restaurado antes do estado inicial
@@ -1716,7 +1762,14 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
     obterOportunidadePorOS(data.id).then((res) => {
       if (res.sucesso && res.oportunidade) {
         setRedeOportunidade(res.oportunidade);
-        setEmRede(res.oportunidade.status !== "cancelada" && res.oportunidade.status !== "expirada");
+        // TMS-OS-ALOCACAO: quando o prestador já ACEITOU no App, a OS deixa de
+        // ficar "ativa/pendente na Rede" (o aceite é exibido no Prestador Alocado).
+        const statusOport = String(res.oportunidade.status || "");
+        setEmRede(
+          res.oportunidade.status !== "cancelada" &&
+          res.oportunidade.status !== "expirada" &&
+          statusOport !== "aceita",
+        );
         if (res.oportunidade.status === "publicada" || res.oportunidade.status === "visualizada") {
           buscarPrestadoresCompativeis(res.oportunidade.id).then((r) => {
             if (r.sucesso && r.prestadores) setPrestadoresCompativeis(r.prestadores);
@@ -2293,18 +2346,33 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
 
   // ETAPA-3 — Novo menu de prestadores: Cadastrado | Enviar para a Rede | Externo / Avulso.
   // A escolha é refletida nos flags persistidos (`carga.portadorExterno.ativo` e Rede).
-  type ModoAlocacao = "cadastrado" | "rede" | "externo";
+  type ModoAlocacao = "cadastrado" | "rede" | "externo" | "alocado";
   const [modoAlocacao, setModoAlocacao] = useState<ModoAlocacao>(
     data.carga?.portadorExterno?.ativo ? "externo" : "cadastrado",
   );
 
+  const prestadorVinculado = Boolean(
+    (data.prestador && data.prestador.trim()) ||
+    (data as unknown as { prestadorId?: string }).prestadorId ||
+    portadorExterno.ativo ||
+    aceiteRedeInfo,
+  );
+  // Prestador aceito via App (Rede "aceita" ou alocação já com aceite).
+  const prestadorAceitoApp = Boolean(
+    redeOportunidade?.status === "aceita" || aceiteRedeInfo?.alocacao_id,
+  );
+
   useEffect(() => {
+    if (prestadorVinculado) {
+      setModoAlocacao("alocado");
+      return;
+    }
     if (emRede) {
       setModoAlocacao("rede");
       return;
     }
     setModoAlocacao(data.carga?.portadorExterno?.ativo ? "externo" : "cadastrado");
-  }, [emRede, data.carga?.portadorExterno?.ativo]);
+  }, [emRede, prestadorVinculado, data.carga?.portadorExterno?.ativo]);
 
   // Alocar um prestador cadastrado desativa o portador externo (estados exclusivos).
   useEffect(() => {
@@ -2318,6 +2386,141 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       }));
     }
   }, [data.prestador, data.carga?.portadorExterno?.ativo]);
+
+  // Painel executivo do prestador alocado
+  const [prestadorOperacao, setPrestadorOperacao] = useState<PrestadorOperacaoInfo | null>(null);
+  const [carregandoPrestadorOperacao, setCarregandoPrestadorOperacao] = useState(false);
+
+  useEffect(() => {
+    if (!prestadorVinculado) {
+      setPrestadorOperacao(null);
+      return;
+    }
+    let ativo = true;
+    setCarregandoPrestadorOperacao(true);
+    (async () => {
+      try {
+        const prestadorId = (data as unknown as { prestadorId?: string }).prestadorId
+          || redeOportunidade?.prestador_aceite_id
+          || null;
+        let prestadorIdFinal = prestadorId;
+        if (!prestadorIdFinal && data.prestador?.trim()) {
+          const { data: pr } = await supabase
+            .from("prestadores")
+            .select("id")
+            .eq("nome_completo", data.prestador.trim())
+            .limit(1)
+            .maybeSingle();
+          prestadorIdFinal = pr?.id || null;
+        }
+
+        let alocacao: {
+          id?: string;
+          status?: string | null;
+          placa?: string | null;
+          tipo_veiculo?: string | null;
+          data_aceite?: string | null;
+          updated_at?: string | null;
+        } | null = null;
+        if (data.id) {
+          const { data: aloc } = await supabase
+            .from("alocacoes_escala")
+            .select("id, status, placa, tipo_veiculo, data_aceite, updated_at")
+            .eq("ordem_servico_id", data.id)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          alocacao = aloc || null;
+        }
+
+        let nome = data.prestador?.trim() || aceiteRedeInfo?.prestador || portadorExterno.nome || "";
+        let telefone: string | null = portadorExterno.telefoneWhatsapp || null;
+        let whatsapp: string | null = null;
+        let veiculo: PrestadorOperacaoInfo["veiculo"] = null;
+
+        if (prestadorIdFinal) {
+          const { data: pr } = await supabase
+            .from("prestadores")
+            .select("nome_completo, telefone, whatsapp")
+            .eq("id", prestadorIdFinal)
+            .maybeSingle();
+          if (pr) {
+            nome = pr.nome_completo || nome;
+            telefone = pr.telefone || telefone;
+            whatsapp = pr.whatsapp || null;
+          }
+          const { data: veic } = await supabase
+            .from("veiculos")
+            .select("tipo_veiculo, tipo, marca, modelo, placa, tipo_carga")
+            .eq("prestador_vinculado", prestadorIdFinal)
+            .order("principal", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (veic) {
+            veiculo = {
+              tipo: veic.tipo_veiculo || veic.tipo || null,
+              marca: veic.marca || null,
+              modelo: veic.modelo || null,
+              placa: veic.placa || null,
+              carroceria: veic.tipo_carga || null,
+            };
+          }
+        }
+
+        if (!veiculo && (alocacao?.placa || data.veiculoPlaca)) {
+          veiculo = {
+            tipo: alocacao?.tipo_veiculo || data.veiculoTipo || null,
+            marca: null,
+            modelo: null,
+            placa: alocacao?.placa || data.veiculoPlaca || null,
+            carroceria: data.veiculoCarroceria || null,
+          };
+        }
+
+        const origem: PrestadorOperacaoInfo["origem"] = portadorExterno.ativo
+          ? "externo"
+          : prestadorAceitoApp
+            ? "app"
+            : "direto";
+
+        if (!ativo) return;
+        setPrestadorOperacao({
+          prestadorId: prestadorIdFinal,
+          nome: nome || "Prestador",
+          telefone,
+          whatsapp,
+          origem,
+          alocacaoId: alocacao?.id || aceiteRedeInfo?.alocacao_id || null,
+          alocacaoStatus: alocacao?.status || null,
+          aceiteEm: alocacao?.data_aceite || aceiteRedeInfo?.aceite_em || null,
+          ultimaAtualizacao: alocacao?.updated_at || null,
+          veiculo,
+        });
+      } catch (e) {
+        console.warn("Erro ao carregar painel do prestador alocado:", e);
+      } finally {
+        if (ativo) setCarregandoPrestadorOperacao(false);
+      }
+    })();
+    return () => { ativo = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prestadorVinculado, data.id, data.prestador, aceiteRedeInfo?.alocacao_id, redeOportunidade?.status]);
+
+  // Modais operacionais: Trocar Prestador e Finalizar OS (baixa operacional)
+  const [trocarPrestadorOpen, setTrocarPrestadorOpen] = useState(false);
+  const [trocaMotivo, setTrocaMotivo] = useState("Imprevisto / Indisponibilidade");
+  const [trocaMotivoDetalhe, setTrocaMotivoDetalhe] = useState("");
+  const [trocaDestino, setTrocaDestino] = useState<"cadastrado" | "rede" | "externo">("cadastrado");
+  const [trocaNovoPrestadorId, setTrocaNovoPrestadorId] = useState("");
+  const [prestadoresTroca, setPrestadoresTroca] = useState<{ id: string; nome_completo: string | null }[]>([]);
+  const [trocandoPrestador, setTrocandoPrestador] = useState(false);
+
+  const [finalizarOpen, setFinalizarOpen] = useState(false);
+  const [finalizarDataHora, setFinalizarDataHora] = useState("");
+  const [finalizarRecebedor, setFinalizarRecebedor] = useState("");
+  const [finalizarObservacao, setFinalizarObservacao] = useState("");
+  const [finalizarComprovante, setFinalizarComprovante] = useState<File | null>(null);
+  const [finalizandoOS, setFinalizandoOS] = useState(false);
 
   const selecionarModoAlocacao = (modo: ModoAlocacao) => {
     if (readOnly) return;
@@ -2333,6 +2536,202 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       }
     } else {
       updatePortador("ativo", false);
+    }
+  };
+
+  // ===== Trocar Prestador =====
+  const abrirTrocarPrestador = async () => {
+    setTrocaMotivo("Imprevisto / Indisponibilidade");
+    setTrocaMotivoDetalhe("");
+    setTrocaDestino("cadastrado");
+    setTrocaNovoPrestadorId("");
+    setTrocarPrestadorOpen(true);
+    try {
+      const { data: lista } = await supabase
+        .from("prestadores")
+        .select("id, nome_completo")
+        .eq("status", "ativo")
+        .order("nome_completo", { ascending: true })
+        .limit(300);
+      setPrestadoresTroca((lista || []) as { id: string; nome_completo: string | null }[]);
+    } catch (e) {
+      console.warn("Erro ao listar prestadores para troca:", e);
+    }
+  };
+
+  const confirmarTrocarPrestador = async () => {
+    if (!data.id) { toast.error("Salve a OS antes de trocar o prestador."); return; }
+    if (trocaDestino === "cadastrado" && !trocaNovoPrestadorId) {
+      toast.error("Selecione o novo prestador.");
+      return;
+    }
+    setTrocandoPrestador(true);
+    try {
+      const prestadorAnterior = data.prestador || prestadorOperacao?.nome || "—";
+      const motivoTxt = [trocaMotivo, trocaMotivoDetalhe.trim()].filter(Boolean).join(" — ");
+      const agora = new Date().toISOString();
+
+      // 1) Encerra a alocação antiga
+      await supabase
+        .from("alocacoes_escala")
+        .update({ status: "cancelada", finalizada: false, updated_at: agora })
+        .eq("ordem_servico_id", data.id)
+        .not("status", "in", "(concluida,cancelada,recusada)");
+
+      // 2) Aplica o novo destino
+      let destinoLabel = "";
+      if (trocaDestino === "cadastrado") {
+        const novo = prestadoresTroca.find((p) => p.id === trocaNovoPrestadorId);
+        const novoNome = novo?.nome_completo || "Prestador";
+        destinoLabel = novoNome;
+        await supabase
+          .from("ordens_servico")
+          .update({ prestador: novoNome, prestador_id: trocaNovoPrestadorId, status: "pendente", updated_at: agora })
+          .eq("id", data.id);
+        const novoData = {
+          ...data,
+          prestador: novoNome,
+          prestadorId: trocaNovoPrestadorId,
+          status: "pendente" as OSStatus,
+        } as OrdemServico;
+        setData(novoData);
+        updatePortador("ativo", false);
+        try {
+          await sincronizarComEscala({ ...novoData, id: data.id, prestador_id: trocaNovoPrestadorId });
+        } catch (e) {
+          console.warn("Falha ao recriar a programação do novo prestador:", e);
+        }
+      } else if (trocaDestino === "rede") {
+        destinoLabel = "Rede de Oportunidades";
+        await supabase
+          .from("ordens_servico")
+          .update({ prestador: null, prestador_id: null, status: "pendente", updated_at: agora })
+          .eq("id", data.id);
+        setData((p) => ({ ...p, prestador: "", prestadorId: "", status: "pendente" as OSStatus }) as OrdemServico);
+        updatePortador("ativo", false);
+        setModoAlocacao("rede");
+      } else {
+        destinoLabel = "Externo / Avulso";
+        await supabase
+          .from("ordens_servico")
+          .update({ prestador: null, prestador_id: null, status: "pendente", updated_at: agora })
+          .eq("id", data.id);
+        setData((p) => ({ ...p, prestador: "", prestadorId: "", status: "pendente" as OSStatus }) as OrdemServico);
+        updatePortador("ativo", true);
+        setModoAlocacao("externo");
+      }
+
+      // 3) Timeline
+      try {
+        await supabase.from("os_historico").insert([{
+          os_id: data.id,
+          acao: `Prestador trocado: ${prestadorAnterior} → ${destinoLabel}. Motivo: ${motivoTxt}`,
+          usuario: "Operacional",
+        }]);
+      } catch (e) {
+        console.warn("Timeline da troca não registrada:", e);
+      }
+
+      setTrocarPrestadorOpen(false);
+      toast.success(`Prestador trocado. Motivo: ${motivoTxt}`);
+      const diag = await diagnosticarOS(data.id);
+      setDiagnosticoEscala(diag);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Falha ao trocar o prestador.");
+    } finally {
+      setTrocandoPrestador(false);
+    }
+  };
+
+  // ===== Finalizar OS (Baixa Operacional) =====
+  const abrirFinalizarOS = () => {
+    const agora = new Date();
+    const isoLocal = new Date(agora.getTime() - agora.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16);
+    setFinalizarDataHora(isoLocal);
+    setFinalizarRecebedor("");
+    setFinalizarObservacao("");
+    setFinalizarComprovante(null);
+    setFinalizarOpen(true);
+  };
+
+  const confirmarFinalizarOS = async () => {
+    if (!data.id) { toast.error("Salve a OS antes de finalizar."); return; }
+    setFinalizandoOS(true);
+    try {
+      const dataHoraISO = finalizarDataHora ? new Date(finalizarDataHora).toISOString() : new Date().toISOString();
+      const novaObs = finalizarObservacao.trim()
+        ? `${data.observacoesGerais || ""}${data.observacoesGerais ? "\n" : ""}[Baixa Operacional ${formatarDataHoraBR(dataHoraISO)}] ${finalizarObservacao.trim()}`
+        : (data.observacoesGerais || null);
+
+      // 1) OS → finalizada (trigger M80 dispara o fluxo financeiro)
+      const { error: osErr } = await supabase
+        .from("ordens_servico")
+        .update({
+          status: "finalizada",
+          updated_at: dataHoraISO,
+          recebedor_nome: finalizarRecebedor.trim() || null,
+          observacoes_gerais: novaObs,
+        })
+        .eq("id", data.id);
+      if (osErr) throw osErr;
+
+      // 2) Conclui a programação/alocação vinculada (trigger M66 propaga financeiro)
+      await supabase
+        .from("alocacoes_escala")
+        .update({
+          status: "concluida",
+          finalizada: true,
+          data_finalizacao: dataHoraISO,
+          horario_fim_real: dataHoraISO,
+          updated_at: dataHoraISO,
+        })
+        .eq("ordem_servico_id", data.id)
+        .not("status", "in", "(cancelada,recusada)");
+
+      // 3) Comprovante opcional (best-effort — não bloqueia a baixa)
+      if (finalizarComprovante) {
+        try {
+          const { data: aloc } = await supabase
+            .from("alocacoes_escala")
+            .select("id, prestador_id")
+            .eq("ordem_servico_id", data.id)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          const ext = finalizarComprovante.name.split(".").pop() || "jpg";
+          const path = `${data.id}/baixa-${Date.now()}.${ext}`;
+          const { error: upErr } = await supabase.storage
+            .from("comprovantes-entrega")
+            .upload(path, finalizarComprovante, { upsert: true, contentType: finalizarComprovante.type });
+          if (!upErr && aloc?.id) {
+            const { data: pub } = supabase.storage.from("comprovantes-entrega").getPublicUrl(path);
+            await supabase.from("entregas_protocolo").insert([{
+              alocacao_id: aloc.id,
+              prestador_id: aloc.prestador_id || null,
+              ordem_servico_id: data.id,
+              nome_recebedor: finalizarRecebedor.trim() || "Baixa operacional",
+              observacao: finalizarObservacao.trim() || null,
+              data_hora_entrega: dataHoraISO,
+              status: "entregue",
+              foto_entrega_url: pub?.publicUrl || path,
+            }]);
+          }
+        } catch (e) {
+          console.warn("Comprovante da baixa operacional não persistido:", e);
+        }
+      }
+
+      setData((p) => ({ ...p, status: "finalizada" as OSStatus }));
+      setFinalizarOpen(false);
+      toast.success("OS finalizada (baixa operacional).");
+      const diag = await diagnosticarOS(data.id);
+      setDiagnosticoEscala(diag);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Falha ao finalizar a OS.");
+    } finally {
+      setFinalizandoOS(false);
     }
   };
 
@@ -4432,25 +4831,33 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                 description="Selecione manualmente ou use a Sugestão Inteligente (veículo compatível com a OS + região da coleta)."
                 contentClassName="space-y-4"
               >
-                {/* ETAPA-3 — 3 modos de alocação: Cadastrado | Enviar para a Rede | Externo / Avulso */}
+                {/* ETAPA-3 + TMS-OS-ALOCACAO — Prestador Alocado | Cadastrado | Rede | Externo */}
                 <div className="flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-100/70 p-1">
                   {([
+                    ...(prestadorVinculado
+                      ? [{ id: "alocado", label: "Prestador Alocado", icon: CheckCircle2 }]
+                      : []),
                     { id: "cadastrado", label: "Cadastrado", icon: UserCheck },
                     { id: "rede", label: "Enviar para a Rede", icon: Network },
                     { id: "externo", label: "Externo / Avulso", icon: UserPlus },
-                  ] as const).map((op) => {
+                  ] as { id: ModoAlocacao; label: string; icon: typeof UserCheck }[]).map((op) => {
                     const Icone = op.icon;
                     const ativo = modoAlocacao === op.id;
+                    const verde = op.id === "alocado";
                     return (
                       <button
                         key={op.id}
                         type="button"
                         onClick={() => selecionarModoAlocacao(op.id)}
-                        disabled={readOnly}
+                        disabled={readOnly && op.id !== "alocado"}
                         className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
                           ativo
-                            ? "bg-primary text-primary-foreground shadow-sm"
-                            : "text-slate-600 hover:bg-white hover:text-slate-900"
+                            ? verde
+                              ? "bg-emerald-600 text-white shadow-sm"
+                              : "bg-primary text-primary-foreground shadow-sm"
+                            : verde
+                              ? "text-emerald-700 hover:bg-emerald-50"
+                              : "text-slate-600 hover:bg-white hover:text-slate-900"
                         } disabled:cursor-not-allowed disabled:opacity-60`}
                       >
                         <Icone className="h-3.5 w-3.5" />
@@ -4459,6 +4866,114 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                     );
                   })}
                 </div>
+
+                {prestadorVinculado && !readOnly && modoAlocacao !== "alocado" && data.status !== "finalizada" && data.status !== "cancelada" && (
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button type="button" size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => void abrirTrocarPrestador()}>
+                      <Undo2 className="h-3.5 w-3.5" /> Trocar Prestador
+                    </Button>
+                    <Button type="button" size="sm" className="h-8 gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700" onClick={abrirFinalizarOS}>
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Finalizar OS
+                    </Button>
+                  </div>
+                )}
+
+                {modoAlocacao === "alocado" && (
+                  <div className="space-y-4">
+                    {carregandoPrestadorOperacao && !prestadorOperacao ? (
+                      <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" /> Carregando dados do prestador alocado...
+                      </div>
+                    ) : (() => {
+                      const info = prestadorOperacao;
+                      const nome = info?.nome || data.prestador || portadorExterno.nome || "Prestador";
+                      const iniciais = nome.split(/\s+/).filter(Boolean).slice(0, 2).map((n) => n[0]).join("").toUpperCase();
+                      const whatsNumero = String(info?.whatsapp || info?.telefone || portadorExterno.telefoneWhatsapp || "").replace(/\D/g, "");
+                      const veic = info?.veiculo;
+                      const veiculoTipo = veic?.tipo || data.veiculoTipo || "—";
+                      const veiculoDesc = [veic?.marca, veic?.modelo].filter(Boolean).join(" ");
+                      const placa = veic?.placa || data.veiculoPlaca || "—";
+                      const carroceria = veic?.carroceria || data.veiculoCarroceria || "—";
+                      const origemLabel = info?.origem === "app"
+                        ? "Aceito via App Conexão Express"
+                        : info?.origem === "externo"
+                          ? "Externo Avulso"
+                          : "Alocado Direto";
+                      const statusOp = labelStatusAlocacao(info?.alocacaoStatus || (prestadorAceitoApp ? "aceita" : null));
+                      const margem = (Number(data.valorCliente) || 0) - (Number(data.custoPrestador) || 0);
+                      const encerrada = data.status === "finalizada" || data.status === "cancelada";
+                      return (
+                        <div className="overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50/40">
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-200 bg-white/70 px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <Avatar className="h-11 w-11 border-2 border-emerald-200">
+                                <AvatarFallback className="bg-emerald-100 text-sm font-bold text-emerald-700">{iniciais || "P"}</AvatarFallback>
+                              </Avatar>
+                              <div>
+                                <p className="font-bold text-slate-800">{nome}</p>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                  <Badge className="bg-emerald-600 text-[10px] text-white">{origemLabel}</Badge>
+                                  <Badge variant="outline" className="bg-white text-[10px]">{statusOp}</Badge>
+                                </div>
+                              </div>
+                            </div>
+                            {whatsNumero && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-8 gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                                onClick={() => window.open(`https://wa.me/55${whatsNumero}?text=${encodeURIComponent(`Olá ${nome}, sobre a OS ${data.numero || ""}...`)}`, "_blank")}
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                              </Button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-3">
+                            <div className="rounded-xl border bg-white p-3">
+                              <p className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                <Truck className="h-3 w-3 text-emerald-600" /> Veículo &amp; Placa
+                              </p>
+                              <p className="text-sm font-bold text-slate-800">{veiculoTipo}</p>
+                              <p className="text-xs text-slate-600">{veiculoDesc || "Marca/Modelo não informado"}</p>
+                              <p className="font-mono text-xs text-slate-600">{placa}</p>
+                              <p className="text-xs text-slate-500">Carroceria: {carroceria}</p>
+                            </div>
+                            <div className="rounded-xl border bg-white p-3">
+                              <p className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                <DollarSign className="h-3 w-3 text-emerald-600" /> Acordo Financeiro
+                              </p>
+                              <p className="text-sm font-bold text-orange-600">R$ {Number(data.custoPrestador || 0).toFixed(2)}</p>
+                              <p className="text-xs text-slate-600">Condição: {data.condicaoRepassePrestador === "faturado" ? "Faturado" : "À vista"}</p>
+                              <p className="text-xs text-slate-600">Prev. repasse: {data.dataPrevisaoRepasse ? formatarDataBR(data.dataPrevisaoRepasse) : "—"}</p>
+                              <p className="text-xs text-slate-600">Margem: {verReceitaMargem ? `R$ ${margem.toFixed(2)}` : "---"}</p>
+                            </div>
+                            <div className="rounded-xl border bg-white p-3">
+                              <p className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                <Clock className="h-3 w-3 text-emerald-600" /> Rastreio &amp; Aceite
+                              </p>
+                              <p className="text-xs text-slate-600">Aceite: {info?.aceiteEm ? formatarDataHoraBR(info.aceiteEm) : "—"}</p>
+                              <p className="text-xs text-slate-600">Prev. entrega: {data.previsaoTermino ? formatarDataHoraBR(data.previsaoTermino) : "—"}</p>
+                              <p className="text-xs text-slate-600">Última atualização: {info?.ultimaAtualizacao ? formatarDataHoraBR(info.ultimaAtualizacao) : "—"}</p>
+                            </div>
+                          </div>
+
+                          {!readOnly && !encerrada && (
+                            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-emerald-200 bg-white/60 px-4 py-3">
+                              <Button type="button" size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => void abrirTrocarPrestador()}>
+                                <Undo2 className="h-3.5 w-3.5" /> Trocar Prestador
+                              </Button>
+                              <Button type="button" size="sm" className="h-8 gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700" onClick={abrirFinalizarOS}>
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Finalizar OS (Baixa Operacional)
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
 
                 {modoAlocacao === "cadastrado" && (
                   <>
@@ -4495,9 +5010,14 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                       Alocado: {data.prestador}
                     </span>
                   )}
-                  {emRede && (
+                  {emRede && !prestadorVinculado && (
                     <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
                       OS ativa na Rede de Prestadores
+                    </span>
+                  )}
+                  {prestadorVinculado && (
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+                      {prestadorAceitoApp ? "Prestador aceito via App" : "Prestador alocado"}
                     </span>
                   )}
                 </div>
@@ -4667,7 +5187,16 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                       </div>
                     </div>
 
-                    {emRede ? (
+                    {prestadorVinculado ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge className="bg-emerald-600 text-white">
+                          {prestadorAceitoApp ? "Prestador aceito via App" : "Prestador alocado"}
+                        </Badge>
+                        <span className="text-xs font-semibold text-emerald-800">
+                          Acompanhe os dados em <strong>Prestador Alocado</strong>.
+                        </span>
+                      </div>
+                    ) : emRede ? (
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge className="bg-indigo-600 text-white">OS ativa na Rede</Badge>
                         {redeOportunidade && (
@@ -5681,8 +6210,124 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                {salvandoClienteRapido ? "Criando..." : "Criar e Selecionar"}
              </Button>
            </DialogFooter>
-         </DialogContent>
-       </Dialog>
+          </DialogContent>
+        </Dialog>
+
+        {/* MODAL — Trocar Prestador */}
+        <Dialog open={trocarPrestadorOpen} onOpenChange={(o) => { if (!o && !trocandoPrestador) setTrocarPrestadorOpen(false); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Undo2 className="h-5 w-5 text-indigo-600" /> Trocar Prestador
+              </DialogTitle>
+              <DialogDescription>
+                Encerra a alocação atual e define o novo destino operacional da OS.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-1">
+              <div className="space-y-1.5">
+                <Label>Motivo da Troca</Label>
+                <Select value={trocaMotivo} onValueChange={setTrocaMotivo}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Imprevisto / Indisponibilidade">Indisponibilidade / Imprevisto</SelectItem>
+                    <SelectItem value="Substituição operacional">Substituição operacional</SelectItem>
+                    <SelectItem value="Ajuste de frota">Ajuste de frota</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  value={trocaMotivoDetalhe}
+                  onChange={(e) => setTrocaMotivoDetalhe(e.target.value)}
+                  placeholder="Detalhe (opcional)"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Novo destino</Label>
+                <div className="grid grid-cols-3 gap-2">
+                  {([ 
+                    { id: "cadastrado", label: "Cadastrado" },
+                    { id: "rede", label: "Rede" },
+                    { id: "externo", label: "Externo" },
+                  ] as const).map((op) => (
+                    <Button
+                      key={op.id}
+                      type="button"
+                      size="sm"
+                      variant={trocaDestino === op.id ? "default" : "outline"}
+                      className="h-auto py-2 text-xs"
+                      onClick={() => setTrocaDestino(op.id)}
+                    >
+                      {op.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              {trocaDestino === "cadastrado" && (
+                <div className="space-y-1.5">
+                  <Label>Novo Prestador *</Label>
+                  <Select value={trocaNovoPrestadorId} onValueChange={setTrocaNovoPrestadorId}>
+                    <SelectTrigger><SelectValue placeholder="Selecione o novo prestador" /></SelectTrigger>
+                    <SelectContent>
+                      {prestadoresTroca.map((p) => (
+                        <SelectItem key={p.id} value={p.id}>{p.nome_completo || "Prestador"}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setTrocarPrestadorOpen(false)} disabled={trocandoPrestador}>Cancelar</Button>
+              <Button onClick={() => void confirmarTrocarPrestador()} disabled={trocandoPrestador} className="gap-1.5">
+                {trocandoPrestador ? <Loader2 className="h-4 w-4 animate-spin" /> : <Undo2 className="h-4 w-4" />}
+                {trocandoPrestador ? "Trocando..." : "Confirmar Troca"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* MODAL — Finalizar OS (Baixa Operacional) */}
+        <Dialog open={finalizarOpen} onOpenChange={(o) => { if (!o && !finalizandoOS) setFinalizarOpen(false); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600" /> Finalizar OS (Baixa Operacional)
+              </DialogTitle>
+              <DialogDescription>
+                Conclui manualmente a OS em andamento e aciona o fluxo financeiro de repasse.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-1">
+              <div className="space-y-1.5">
+                <Label>Data/Hora de Conclusão</Label>
+                <Input type="datetime-local" value={finalizarDataHora} onChange={(e) => setFinalizarDataHora(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Nome do Recebedor (opcional)</Label>
+                <Input value={finalizarRecebedor} onChange={(e) => setFinalizarRecebedor(e.target.value)} placeholder="Quem recebeu a entrega" />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Observação da Baixa Operacional</Label>
+                <Textarea rows={3} value={finalizarObservacao} onChange={(e) => setFinalizarObservacao(e.target.value)} placeholder="Ex.: motorista concluiu sem sinal; baixa administrativa." />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Comprovante (opcional)</Label>
+                <Input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={(e) => setFinalizarComprovante(e.target.files?.[0] || null)}
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setFinalizarOpen(false)} disabled={finalizandoOS}>Cancelar</Button>
+              <Button onClick={() => void confirmarFinalizarOS()} disabled={finalizandoOS} className="gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700">
+                {finalizandoOS ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                {finalizandoOS ? "Finalizando..." : "Confirmar Finalização"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
     </PremiumDocumentDialog>
    );
   };

@@ -17,6 +17,42 @@ function mapearStatusOSParaEscala(statusOS: string): string {
   return STATUS_OS_PARA_ESCALA[statusOS] || "planejada";
 }
 
+/**
+ * Status da alocação que indicam o prestador já aceitou / está executando pelo
+ * App. Nesses casos a OS pode permanecer num status anterior (ex.: "pendente"),
+ * então NÃO devemos marcar "Status Divergente" (falso positivo).
+ */
+const STATUS_ESCALA_EXECUCAO = new Set([
+  "aceita",
+  "em_rota",
+  "em_deslocamento",
+  "a_caminho",
+  "no_local",
+  "chegou",
+  "coletado",
+  "em_coleta",
+  "em_entrega",
+]);
+const STATUS_OS_ATIVOS = new Set([
+  "pendente",
+  "em_analise",
+  "rascunho",
+  "agendada",
+  "em_andamento",
+  "em_rota",
+  "coletado",
+  "entregue",
+  "ocorrencia",
+]);
+
+function statusCompativel(osStatus: string, alocStatus: string, esperado: string): boolean {
+  if (!alocStatus) return true;
+  if (alocStatus === esperado) return true;
+  // Prestador aceitou / está em rota pelo App → compatível com OS ainda ativa.
+  if (STATUS_ESCALA_EXECUCAO.has(alocStatus) && STATUS_OS_ATIVOS.has(osStatus)) return true;
+  return false;
+}
+
 export type DivergenciaTipo =
   | "sincronizada"
   | "os_sem_escala"
@@ -135,7 +171,7 @@ export async function diagnosticarOS(osId: string): Promise<DiagnosticoSincroniz
 
     const statusEscalaEsperado = mapearStatusOSParaEscala(osData.status || "rascunho");
     const statusEscalaAtual = alocacao.status;
-    if (statusEscalaAtual && statusEscalaAtual !== statusEscalaEsperado) {
+    if (statusEscalaAtual && !statusCompativel(osData.status || "rascunho", statusEscalaAtual, statusEscalaEsperado)) {
       statusOk = false;
       divergencias.push("status");
     }

@@ -99,6 +99,24 @@ export async function sincronizarComEscala(os: Record<string, any>): Promise<Res
     const statusEscala = mapearStatusOSParaEscala(os.status || "rascunho");
     const dataEscala = dataOS.split("T")[0];
 
+    // TMS-OS-ALOCACAO — não rebaixar o status da alocação quando o prestador já
+    // aceitou / está em rota pelo App (evita falso "Status Divergente" e perda
+    // do progresso do App ao salvar a OS).
+    const STATUS_ESCALA_ORDEM: Record<string, number> = {
+      planejada: 0,
+      aguardando_aceite: 1,
+      aceita: 2,
+      em_rota: 3,
+      concluida: 4,
+    };
+    const osStatusAtual = String(os.status || "rascunho").toLowerCase();
+    const osStatusTerminal = ["finalizada", "entregue", "cancelada", "ocorrencia", "concluida"].includes(osStatusAtual);
+    const statusExistenteAtual = String((existente as { status?: string } | null)?.status || "").toLowerCase();
+    const preservarStatusAlocacao =
+      !!existente &&
+      !osStatusTerminal &&
+      (STATUS_ESCALA_ORDEM[statusExistenteAtual] ?? -1) > (STATUS_ESCALA_ORDEM[statusEscala] ?? -1);
+
     // Extrair enderecos da OS para origem/destino
     const enderecos = os.enderecos || [];
     const enderecoColeta = Array.isArray(enderecos)
@@ -201,9 +219,14 @@ export async function sincronizarComEscala(os: Record<string, any>): Promise<Res
     };
 
     if (existente) {
+      const payloadAtualizacao: Record<string, any> = { ...payload };
+      if (preservarStatusAlocacao) {
+        // Mantém o status avançado já registrado pelo App (aceita/em_rota/concluida).
+        delete payloadAtualizacao.status;
+      }
       const { error } = await supabase
         .from("alocacoes_escala")
-        .update(payload)
+        .update(payloadAtualizacao)
         .eq("id", existente.id);
 
       if (error) {

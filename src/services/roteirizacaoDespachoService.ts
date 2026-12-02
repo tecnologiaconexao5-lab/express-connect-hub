@@ -302,6 +302,10 @@ export async function despacharRotaParaApp(
   // ---------- 4) rota_paradas ----------
   const paradasPayload = input.pedidos.map((p, idx) => ({
     rota_id: rotaId,
+    // O App consulta `rota_paradas.alocacao_id` (RPC de status por parada).
+    // Sem o vínculo top-level, a baixa rápida retorna ALOCACAO_NAO_ENCONTRADA.
+    alocacao_id: alocacaoId,
+    os_id: osId,
     sequencia: idx + 1,
     cliente_nome: p.destinatario || p.cliente || null,
     telefone: p.telefone || null,

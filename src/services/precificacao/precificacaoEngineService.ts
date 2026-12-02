@@ -174,7 +174,7 @@ export function calcularPrecoRapido(
     valorCliente,
     valorPrestador,
     kmExcedente: kmExc,
-    descricao: `Base R$ ${valorBase.toFixed(2)} + ${kmExc}km exced. R$ ${kmExcValor.toFixed(2)}`,
+    descricao: `Base R$ ${valorBase.toFixed(2)} + ${Number(kmExc).toFixed(2).replace(".", ",")}km exced. R$ ${kmExcValor.toFixed(2)}`,
     margem,
   };
 }
