@@ -72,6 +72,13 @@ interface MapboxMapProps {
   origin?: { latitude: number; longitude: number; label?: string };
   legend?: { color: string; label: string }[];
   focusRouteId?: string | null;
+  /** Torre: rota (Coleta → Entrega) da OS em foco — pinos + linha de trajeto. */
+  highlightRoute?: {
+    coleta: [number, number] | null;
+    entrega: [number, number] | null;
+    coletaLabel?: string;
+    entregaLabel?: string;
+  } | null;
 }
 
 
@@ -139,6 +146,7 @@ export default function MapboxMap({
   origin,
   legend,
   focusRouteId,
+  highlightRoute,
 }: MapboxMapProps) {
   const [viewState, setViewState] = useState({
     longitude: locations.length > 0 ? locations[0].longitude : -46.6333,
@@ -353,6 +361,69 @@ export default function MapboxMap({
               paint={{ "line-color": "#6366f1", "line-width": 4, "line-opacity": 0.8 }}
             />
           </Source>
+        )}
+
+        {highlightRoute && (highlightRoute.coleta || highlightRoute.entrega) && (
+          <>
+            {highlightRoute.coleta && highlightRoute.entrega && (
+              <Source
+                id="torre-highlight-route"
+                type="geojson"
+                data={{
+                  type: "Feature",
+                  properties: {},
+                  geometry: {
+                    type: "LineString",
+                    coordinates: [highlightRoute.coleta, highlightRoute.entrega],
+                  },
+                } as any}
+              >
+                <Layer
+                  id="torre-highlight-line"
+                  type="line"
+                  layout={{ "line-join": "round", "line-cap": "round" }}
+                  paint={{
+                    "line-color": "#f97316",
+                    "line-width": 4,
+                    "line-dasharray": [2, 1.5],
+                    "line-opacity": 0.9,
+                  }}
+                />
+              </Source>
+            )}
+            {highlightRoute.coleta && (
+              <Marker longitude={highlightRoute.coleta[0]} latitude={highlightRoute.coleta[1]} anchor="bottom">
+                <div className="flex flex-col items-center">
+                  <div
+                    className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white shadow-lg"
+                    style={{ backgroundColor: "#0ea5e9" }}
+                    title={highlightRoute.coletaLabel || "Coleta"}
+                  >
+                    <Package className="h-4 w-4 text-white" />
+                  </div>
+                  <span className="mt-0.5 max-w-[140px] truncate rounded bg-sky-700/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                    Coleta
+                  </span>
+                </div>
+              </Marker>
+            )}
+            {highlightRoute.entrega && (
+              <Marker longitude={highlightRoute.entrega[0]} latitude={highlightRoute.entrega[1]} anchor="bottom">
+                <div className="flex flex-col items-center">
+                  <div
+                    className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white shadow-lg"
+                    style={{ backgroundColor: "#f97316" }}
+                    title={highlightRoute.entregaLabel || "Entrega"}
+                  >
+                    <MapPin className="h-4 w-4 text-white" />
+                  </div>
+                  <span className="mt-0.5 max-w-[140px] truncate rounded bg-orange-600/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                    Entrega
+                  </span>
+                </div>
+              </Marker>
+            )}
+          </>
         )}
 
         {regionPolygons?.map((poly) => {

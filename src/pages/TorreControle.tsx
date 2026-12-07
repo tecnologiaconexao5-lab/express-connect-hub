@@ -155,6 +155,57 @@ const dataSP = (valor?: string | null): string => {
   }).format(data);
 };
 
+/** Normaliza texto para busca (sem acento, minúsculo). */
+const normalizarBusca = (valor: unknown): string =>
+  String(valor ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+
+/** Endereço curto e legível de uma parada do JSONB `enderecos`. */
+function enderecoCurto(e: Record<string, any> | null | undefined): string {
+  if (!e) return "";
+  const montado = [e.logradouro, e.numero, e.bairro, e.cidade, e.uf || e.estado]
+    .filter(Boolean)
+    .join(", ");
+  return montado || (typeof e.endereco === "string" ? e.endereco : "");
+}
+
+/** Coordenada [lng, lat] de uma parada, quando existir. */
+function coordDoEndereco(e: Record<string, any> | null | undefined): [number, number] | null {
+  if (!e) return null;
+  const lat = e.latitude ?? e.lat;
+  const lng = e.longitude ?? e.lng;
+  if (typeof lat === "number" && typeof lng === "number" && isFinite(lat) && isFinite(lng)) {
+    return [lng, lat];
+  }
+  return null;
+}
+
+/**
+ * Extrai Coleta/Entrega reais da OS (itinerário JSONB) para o popup do veículo
+ * e para os pinos/linha de trajeto no mapa da Torre.
+ */
+function extrairRotaOS(os: any): {
+  coletaTexto: string | null;
+  entregaTexto: string | null;
+  coletaCoord: [number, number] | null;
+  entregaCoord: [number, number] | null;
+} {
+  const ends: Record<string, any>[] = Array.isArray(os?.enderecos) ? os.enderecos.filter(Boolean) : [];
+  const ehColeta = (e: Record<string, any>) => /coleta|retirada|origem/i.test(String(e?.tipo ?? ""));
+  const ehEntrega = (e: Record<string, any>) => /entrega|destino/i.test(String(e?.tipo ?? ""));
+  const coletaEnd = ends.find(ehColeta) ?? ends[0] ?? null;
+  const entregaEnd = [...ends].reverse().find(ehEntrega) ?? (ends.length > 0 ? ends[ends.length - 1] : null);
+  return {
+    coletaTexto: coletaEnd ? enderecoCurto(coletaEnd) || null : (typeof os?.origem === "string" ? os.origem : null),
+    entregaTexto: entregaEnd ? enderecoCurto(entregaEnd) || null : (typeof os?.destino === "string" ? os.destino : null),
+    coletaCoord: coordDoEndereco(coletaEnd),
+    entregaCoord: coordDoEndereco(entregaEnd),
+  };
+}
+
 interface FiltrosMapaProps {
   mapFilter: string;
   markers: MapLocation[];
@@ -727,6 +778,8 @@ const TorreControle = () => {
   const [mapFilter, setMapFilter] = useState<string>("todas");
   // Filtro rápido da Timeline por OS ou Prestador.
   const [timelineBusca, setTimelineBusca] = useState("");
+  // Busca livre de OS na Torre (nº final, cliente, prestador, placa, bairro/cidade).
+  const [buscaOS, setBuscaOS] = useState("");
 
   const semCoordenadas = useMemo(
     () => osAtivas.filter(os => !extrairCoordenadasOS(os)),
@@ -749,6 +802,57 @@ const TorreControle = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [osAtivas, nomeClienteMap, nomePrestadorMap]
   );
+
+  // ---- Busca livre da Torre (nº final, cliente, prestador, placa, bairro/cidade) ----
+  const osBuscaMatchSet = useMemo(() => {
+    const termo = normalizarBusca(buscaOS);
+    const ids = new Set<string>();
+    if (!termo) return ids;
+    const digitos = termo.replace(/\D/g, "");
+    for (const os of osAtivasResolvidas) {
+      const numero = normalizarBusca(os.numero);
+      const cliente = normalizarBusca(os.cliente);
+      const prestador = normalizarBusca(os.prestador);
+      const placa = normalizarBusca((os as any).placa);
+      const ends: Record<string, any>[] = Array.isArray((os as any).enderecos)
+        ? ((os as any).enderecos as Record<string, any>[])
+        : [];
+      const enderecoTexto = normalizarBusca(
+        ends
+          .map((e) => [e.bairro, e.cidade, e.logradouro, e.numero, e.uf || e.estado].filter(Boolean).join(" "))
+          .join(" "),
+      );
+      const bate =
+        numero.includes(termo) ||
+        (digitos.length > 0 && numero.includes(digitos)) ||
+        cliente.includes(termo) ||
+        prestador.includes(termo) ||
+        placa.includes(termo) ||
+        enderecoTexto.includes(termo);
+      if (bate) ids.add(os.id);
+    }
+    return ids;
+  }, [osAtivasResolvidas, buscaOS]);
+
+  const osBuscaResultados = useMemo(() => {
+    if (!buscaOS.trim()) return [] as typeof osAtivasResolvidas;
+    return osAtivasResolvidas.filter((os) => osBuscaMatchSet.has(os.id)).slice(0, 8);
+  }, [osAtivasResolvidas, osBuscaMatchSet, buscaOS]);
+
+  // Rota (coleta → entrega) da OS selecionada — pinos + linha de trajeto no mapa.
+  const highlightRoute = useMemo(() => {
+    if (!selectedActionOsId) return null;
+    const os = osAtivasResolvidas.find((o) => o.id === selectedActionOsId);
+    if (!os) return null;
+    const rota = extrairRotaOS(os);
+    if (!rota.coletaCoord && !rota.entregaCoord) return null;
+    return {
+      coleta: rota.coletaCoord,
+      entrega: rota.entregaCoord,
+      coletaLabel: rota.coletaTexto || "Coleta",
+      entregaLabel: rota.entregaTexto || "Entrega",
+    };
+  }, [osAtivasResolvidas, selectedActionOsId]);
 
   const markers = useMemo(
     () => {
@@ -788,6 +892,7 @@ const TorreControle = () => {
           else if (operationalStatus === "aguardando_aceite") mapStatus = "aguardando";
           else if (operationalStatus === "finalizado") mapStatus = "concluida";
 
+          const rotaPopup = extrairRotaOS(os);
           return {
             id: os.id,
             numero: os.numero || os.id,
@@ -808,8 +913,8 @@ const TorreControle = () => {
             lastLocationAt: marcador.posicao?.captured_at || marcador.posicao?.created_at || null,
             osNumero: os.numero || null,
             currentStage: etapaApp ? APP_EVENT_LABELS_FALLBACK[etapaApp] || etapaApp : null,
-            origin: (os as any).origem || null,
-            destination: (os as any).destino || null,
+            origin: rotaPopup.coletaTexto || (os as any).origem || null,
+            destination: rotaPopup.entregaTexto || (os as any).destino || null,
             emRota: estaEmRota(operationalStatus, alocStatus, etapaApp, os.status),
           };
         })
@@ -845,19 +950,24 @@ const TorreControle = () => {
   );
 
   const filteredMarkers = useMemo(
-    () => markers.filter(m => {
-      if (mapFilter === "todas") return true;
-      if (mapFilter === "em_rota") return !!m.emRota;
-      if (mapFilter === "atrasadas") return m.sla === "atrasado";
-      if (mapFilter === "ocorrencias") return m.status === "ocorrencia";
-      if (mapFilter === "concluidas") return m.status === "concluida";
-      if (mapFilter === "gps_ativo") return m.gpsState === "atualizado";
-      if (mapFilter === "gps_antigo") return m.gpsState === "antigo" || m.gpsState === "muito_antigo";
-      if (mapFilter === "sem_gps") return m.gpsState === "indisponivel";
-      if (mapFilter === "parados") return m.status === "parado";
-      return true;
-    }),
-    [markers, mapFilter]
+    () => {
+      const buscaAtiva = buscaOS.trim().length > 0;
+      return markers.filter(m => {
+        // Busca livre: restringe os marcadores às OS que casam com o termo.
+        if (buscaAtiva && !osBuscaMatchSet.has(m.id)) return false;
+        if (mapFilter === "todas") return true;
+        if (mapFilter === "em_rota") return !!m.emRota;
+        if (mapFilter === "atrasadas") return m.sla === "atrasado";
+        if (mapFilter === "ocorrencias") return m.status === "ocorrencia";
+        if (mapFilter === "concluidas") return m.status === "concluida";
+        if (mapFilter === "gps_ativo") return m.gpsState === "atualizado";
+        if (mapFilter === "gps_antigo") return m.gpsState === "antigo" || m.gpsState === "muito_antigo";
+        if (mapFilter === "sem_gps") return m.gpsState === "indisponivel";
+        if (mapFilter === "parados") return m.status === "parado";
+        return true;
+      });
+    },
+    [markers, mapFilter, buscaOS, osBuscaMatchSet]
   );
 
   // Centraliza o veículo no mapa: ao filtrar EM ROTA com um único resultado,
@@ -1057,6 +1167,55 @@ const TorreControle = () => {
       <div className="flex flex-col xl:flex-row gap-4 xl:h-[720px]">
         {/* ESQUERDA — MAPA */}
         <div className="xl:w-[68%] flex flex-col gap-2 xl:h-full min-h-[520px]">
+          {/* Busca livre: nº da OS (inclusive dígitos finais), cliente, prestador, placa, bairro/cidade */}
+          <div className="relative">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input
+              value={buscaOS}
+              onChange={(e) => setBuscaOS(e.target.value)}
+              placeholder="Buscar OS (nº final, cliente, prestador, placa, bairro/cidade)..."
+              className="h-10 pl-9"
+            />
+            {buscaOS.trim() && (
+              <div className="absolute z-30 mt-1 w-full overflow-y-auto rounded-lg border bg-popover shadow-xl max-h-72">
+                {osBuscaResultados.length === 0 ? (
+                  <p className="px-3 py-3 text-xs text-muted-foreground">Nenhuma OS encontrada.</p>
+                ) : (
+                  osBuscaResultados.map((os) => {
+                    const rota = extrairRotaOS(os);
+                    return (
+                      <button
+                        key={os.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedActionOsId(os.id);
+                          setSheetOpen(true);
+                        }}
+                        className="flex w-full flex-col gap-0.5 border-b px-3 py-2 text-left last:border-0 hover:bg-muted/40"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold">{os.numero || os.id.slice(0, 8)}</span>
+                          <Badge variant="outline" className="text-[9px]">
+                            {os.statusOperacional || os.status}
+                          </Badge>
+                        </div>
+                        <span className="text-[10px] text-muted-foreground truncate">
+                          {os.cliente}
+                          {os.prestador && os.prestador !== "—" ? ` • ${os.prestador}` : ""}
+                          {(os as any).placa ? ` • ${(os as any).placa}` : ""}
+                        </span>
+                        {(rota.coletaTexto || rota.entregaTexto) && (
+                          <span className="text-[9px] text-muted-foreground truncate">
+                            {rota.coletaTexto || "Coleta"} → {rota.entregaTexto || "Entrega"}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
           <FiltrosMapa
             mapFilter={mapFilter}
             markers={markers}
@@ -1117,6 +1276,7 @@ const TorreControle = () => {
                 showClustering={true}
                 title="Torre de Controle - Rastreamento"
                 selectedLocationId={mapFocusId}
+                highlightRoute={highlightRoute}
                 onMarkerClick={() => setSelectedActionOsId(null)}
                 onOpenDetails={(loc) => {
                   setSelectedActionOsId(loc.id);

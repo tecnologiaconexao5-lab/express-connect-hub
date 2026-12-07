@@ -387,6 +387,7 @@ const OrdensServicoLista = () => {
       // Busca livre → ids de clientes/prestadores + colunas simples.
       let clientesBuscaIds: string[] = [];
       let prestadoresBuscaIds: string[] = [];
+      let osIdsEndereco: string[] = [];
       if (termoBusca.length > 0) {
         const [clientesRes, prestadoresRes] = await Promise.all([
           supabase
@@ -414,6 +415,35 @@ const OrdensServicoLista = () => {
               .filter(Boolean),
           ),
         );
+
+        // Bairro/Cidade: os snapshots de endereço vivem em alocacoes_escala
+        // (endereco_origem/endereco_destino jsonb). Consulta isolada e tolerante
+        // a erro — nunca derruba a busca principal.
+        try {
+          const termoEnd = termoBusca.replace(/[\\%_]/g, " ");
+          const { data: alocEnd } = await supabase
+            .from("alocacoes_escala")
+            .select("ordem_servico_id")
+            .or(
+              [
+                `endereco_destino->>bairro.ilike.%${termoEnd}%`,
+                `endereco_destino->>cidade.ilike.%${termoEnd}%`,
+                `endereco_origem->>bairro.ilike.%${termoEnd}%`,
+                `endereco_origem->>cidade.ilike.%${termoEnd}%`,
+              ].join(","),
+            )
+            .not("ordem_servico_id", "is", null)
+            .limit(500);
+          osIdsEndereco = Array.from(
+            new Set(
+              (alocEnd || [])
+                .map((a: any) => String(a.ordem_servico_id || ""))
+                .filter(Boolean),
+            ),
+          );
+        } catch {
+          osIdsEndereco = [];
+        }
       }
 
       let query = supabase
@@ -488,6 +518,9 @@ const OrdensServicoLista = () => {
         if (prestadoresBuscaIds.length > 0) {
           const ids = prestadoresBuscaIds.join(",");
           orParts.push(`prestador.in.(${ids})`, `prestador_id.in.(${ids})`);
+        }
+        if (osIdsEndereco.length > 0) {
+          orParts.push(`id.in.(${osIdsEndereco.join(",")})`);
         }
         query = query.or(orParts.join(","));
       }

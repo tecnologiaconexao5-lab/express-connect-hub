@@ -28,6 +28,11 @@ import {
 } from "@/services/rastreamento/rastreioWhatsAppService";
 import { buscarPOD, PODData } from "@/services/podService";
 import { resolverMidiaPod } from "@/services/comprovantes/podMediaService";
+import {
+  buscarComprovanteOS,
+  type ComprovanteOSResumo,
+  type PontoComprovanteOS,
+} from "@/services/comprovantes/comprovantesService";
 import { obterLabelStatus, obterClasseBadgeStatus } from "@/components/operacao/escalaStatus";
 import { TimelineEvent } from "./types";
 import { ActionItem, ComprovantePendente, calcularRiscoOperacional } from "@/lib/acoesPrioritarias";
@@ -284,6 +289,8 @@ export function DetalhesOperacaoSheet({
   const [osFull, setOsFull] = useState<Record<string, any> | null>(null);
   const [evidencias, setEvidencias] = useState<EvidenciasOS>({ proofs: [], movimentos: [], volumes: [] });
   const [evidenciasLoading, setEvidenciasLoading] = useState(false);
+  // Visão UNIFICADA de comprovantes da OS (mesma fonte da tela/PDF de Comprovantes).
+  const [comprovanteOS, setComprovanteOS] = useState<ComprovanteOSResumo | null>(null);
   // ETAPA-5 — Rastreio oficial por WhatsApp (teste + indicador de último envio).
   const [clienteWhatsappRastreio, setClienteWhatsappRastreio] = useState<string | null>(null);
   const [enviandoRastreio, setEnviandoRastreio] = useState(false);
@@ -443,11 +450,55 @@ export function DetalhesOperacaoSheet({
     }
   }
 
+  // Fonte UNIFICADA de comprovantes (delivery_proofs, rota_paradas, os_historico,
+  // alocacoes_escala) — a mesma usada pela tela/PDF de Comprovantes da OS.
+  async function fetchComprovanteOS() {
+    if (!osId || alocSemOSId) return;
+    try {
+      const resumo = await buscarComprovanteOS(osId);
+      setComprovanteOS(resumo);
+    } catch (e) {
+      console.warn("[Evidências] Falha ao carregar comprovantes unificados:", e);
+    }
+  }
+
   useEffect(() => {
     if (!open || !osId) return;
     void fetchEvidencias();
+    void fetchComprovanteOS();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, osId, alocacaoAtiva?.id]);
+
+  // REALTIME + refresh 5s enquanto o painel está aberto — reflete imediatamente
+  // as evidências enviadas pelo App (chegada/coleta/entrega/assinatura).
+  useEffect(() => {
+    if (!open || !osId) return;
+    const recarregar = () => {
+      void fetchEvidencias();
+      void fetchComprovanteOS();
+    };
+    const canais = [
+      supabase
+        .channel(`detalhes-evidencias-${osId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs" }, recarregar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas" }, recarregar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "os_historico" }, recarregar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "ordens_servico" }, recarregar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala" }, recarregar)
+        .subscribe(),
+      // Canal isolado para os_evidencias (tabela opcional) — não derruba o principal.
+      supabase
+        .channel(`detalhes-evidencias-osev-${osId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "os_evidencias" }, recarregar)
+        .subscribe(),
+    ];
+    const interval = setInterval(recarregar, 5000);
+    return () => {
+      clearInterval(interval);
+      canais.forEach((c) => supabase.removeChannel(c));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, osId]);
 
   const liveTracking = useMemo(() => {
     if (!osId) return null;
@@ -776,6 +827,25 @@ export function DetalhesOperacaoSheet({
     );
     return { movs, proofs };
   }, [evidencias]);
+
+  // Pontos da execução (mesma fonte do comprovante/PDF) — coleta e entrega reais.
+  const coletaPontoUnificado = useMemo<PontoComprovanteOS | null>(
+    () => comprovanteOS?.pontos.find((p) => p.tipo === "coleta") ?? null,
+    [comprovanteOS],
+  );
+  const entregaPontoUnificado = useMemo<PontoComprovanteOS | null>(() => {
+    const entregas = comprovanteOS?.pontos.filter((p) => p.tipo === "entrega") ?? [];
+    return entregas.find((p) => p.podId) ?? entregas[entregas.length - 1] ?? null;
+  }, [comprovanteOS]);
+
+  const fotosColetaChegada = useMemo(
+    () => (coletaPontoUnificado?.evidencia ?? []).filter((e) => /chegada/i.test(e.label)),
+    [coletaPontoUnificado],
+  );
+  const fotosColetaRetirada = useMemo(
+    () => (coletaPontoUnificado?.evidencia ?? []).filter((e) => /coleta|retirada/i.test(e.label)),
+    [coletaPontoUnificado],
+  );
 
   if (!osId) return null;
 
@@ -1213,7 +1283,7 @@ export function DetalhesOperacaoSheet({
                     <div>
                       <p className="text-sm font-bold">Comprovação Operacional</p>
                       <p className="text-[11px] text-muted-foreground">
-                        Marcos enviados pelo App do Motorista (delivery_proofs · volume_movimentacoes).
+                        Fonte unificada (delivery_proofs · rota_paradas · os_historico · alocacoes_escala) — atualiza em tempo real conforme o App envia.
                       </p>
                     </div>
                     {evidenciasLoading && <Loader2 className="w-4 h-4 animate-spin text-indigo-500 shrink-0" />}
@@ -1224,17 +1294,19 @@ export function DetalhesOperacaoSheet({
                     numero={1}
                     titulo="Chegada na Coleta"
                     descricao="Foto de chegada, horário e coordenadas GPS."
-                    concluida={!!chegadaEvidencia}
-                    horario={chegadaEvidencia?.registrado_em}
+                    concluida={!!chegadaEvidencia || !!coletaPontoUnificado?.statusConcluido || fotosColetaChegada.length > 0}
+                    horario={coletaPontoUnificado?.dataHora ?? chegadaEvidencia?.registrado_em}
                     coords={
                       chegadaEvidencia
                         ? { lat: chegadaEvidencia.latitude, lng: chegadaEvidencia.longitude }
                         : null
                     }
                     fotos={
-                      chegadaEvidencia
-                        ? [{ url: chegadaEvidencia.foto_resolvida || "", label: "Foto de chegada" }]
-                        : []
+                      fotosColetaChegada.length > 0
+                        ? fotosColetaChegada
+                        : chegadaEvidencia?.foto_resolvida
+                          ? [{ url: chegadaEvidencia.foto_resolvida, label: "Foto de chegada" }]
+                          : []
                     }
                   />
 
@@ -1243,15 +1315,17 @@ export function DetalhesOperacaoSheet({
                     numero={2}
                     titulo="Material Retirado / Conferência"
                     descricao="Foto da carga retirada e resumo de volumes conferidos."
-                    concluida={!!retiradaEvidencia || volumesResumo.total > 0}
-                    horario={retiradaEvidencia?.registrado_em}
+                    concluida={!!retiradaEvidencia || volumesResumo.total > 0 || fotosColetaRetirada.length > 0}
+                    horario={coletaPontoUnificado?.dataHora ?? retiradaEvidencia?.registrado_em}
                     detalhes={[
                       { label: "Volumes conferidos", value: `${volumesResumo.conferidos} de ${volumesResumo.total}` },
                     ]}
                     fotos={
-                      retiradaEvidencia
-                        ? [{ url: retiradaEvidencia.foto_resolvida || "", label: "Foto da carga retirada" }]
-                        : []
+                      fotosColetaRetirada.length > 0
+                        ? fotosColetaRetirada
+                        : retiradaEvidencia?.foto_resolvida
+                          ? [{ url: retiradaEvidencia.foto_resolvida, label: "Foto da carga retirada" }]
+                          : []
                     }
                   />
 
@@ -1259,28 +1333,30 @@ export function DetalhesOperacaoSheet({
                   <EtapaEvidencia
                     numero={3}
                     titulo="Entrega e Recebimento"
-                    descricao="Foto da entrega/canhoto, assinatura digital, recebedor e PIN."
-                    concluida={!!entregaEvidencia}
-                    horario={entregaEvidencia?.quando}
+                    descricao="Foto de chegada, foto da entrega/canhoto, assinatura digital e recebedor."
+                    concluida={!!entregaEvidencia || !!entregaPontoUnificado?.statusConcluido}
+                    horario={entregaPontoUnificado?.dataHora ?? entregaEvidencia?.quando}
                     coords={entregaEvidencia?.coords}
                     detalhes={
-                      entregaEvidencia
+                      entregaPontoUnificado || entregaEvidencia
                         ? [
-                            { label: "Recebedor", value: entregaEvidencia.recebedor || "—" },
-                            { label: "Documento", value: entregaEvidencia.documento || "—" },
-                            { label: "PIN", value: entregaEvidencia.pin || "—" },
-                            { label: "Status", value: entregaEvidencia.status || "—" },
+                            { label: "Recebedor", value: entregaPontoUnificado?.recebedor || entregaEvidencia?.recebedor || "—" },
+                            { label: "Documento", value: entregaPontoUnificado?.documentoRecebedor || entregaEvidencia?.documento || "—" },
+                            { label: "PIN", value: entregaEvidencia?.pin || "—" },
+                            { label: "Status", value: entregaPontoUnificado?.statusLabel || entregaEvidencia?.status || "—" },
                           ]
                         : []
                     }
                     fotos={
-                      entregaEvidencia
-                        ? [
-                            { url: entregaEvidencia.foto || "", label: "Foto da entrega" },
-                            { url: entregaEvidencia.canhoto || "", label: "Canhoto" },
-                            { url: entregaEvidencia.assinatura || "", label: "Assinatura" },
-                          ]
-                        : []
+                      entregaPontoUnificado && entregaPontoUnificado.evidencia.length > 0
+                        ? entregaPontoUnificado.evidencia
+                        : entregaEvidencia
+                          ? [
+                              { url: entregaEvidencia.foto || "", label: "Foto da entrega" },
+                              { url: entregaEvidencia.canhoto || "", label: "Canhoto" },
+                              { url: entregaEvidencia.assinatura || "", label: "Assinatura" },
+                            ]
+                          : []
                     }
                   />
 

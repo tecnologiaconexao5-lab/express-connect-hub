@@ -683,6 +683,13 @@ export interface EntregaOS {
   /** Evidências das etapas de coleta do App (metadata.app_motorista), já resolvidas. */
   foto_chegada_url: string | null;
   foto_coleta_url: string | null;
+  /** Evidência de chegada no destino (entrega), quando o App enviar. */
+  foto_chegada_entrega_url: string | null;
+  /** Endereço de origem (coleta) e destino (entrega) efetivos da alocação. */
+  origem: string | null;
+  destino: string | null;
+  /** Horário em que o motorista chegou à coleta (alocacoes_escala.horario_inicio_real). */
+  coleta_data_hora: string | null;
 }
 
 /**
@@ -698,12 +705,15 @@ export function montarEntregaOS(raw: {
     placa?: string | null;
     tipo_veiculo?: string | null;
     prestador_id?: string | null;
+    origem?: string | null;
     destino?: string | null;
+    horario_inicio_real?: string | null;
     metadata?: Record<string, unknown> | null;
   };
   /** Evidências de coleta já resolvidas (extraídas de metadata.app_motorista). */
   foto_chegada_url?: string | null;
   foto_coleta_url?: string | null;
+  foto_chegada_entrega_url?: string | null;
   pod?: {
     id?: string;
     nome_recebedor?: string | null;
@@ -760,6 +770,10 @@ export function montarEntregaOS(raw: {
     assinatura_url: pod?.assinatura_url || null,
     foto_chegada_url: raw.foto_chegada_url || null,
     foto_coleta_url: raw.foto_coleta_url || null,
+    foto_chegada_entrega_url: raw.foto_chegada_entrega_url || null,
+    origem: aloc.origem || null,
+    destino: aloc.destino || null,
+    coleta_data_hora: aloc.horario_inicio_real || null,
   };
 }
 
@@ -772,7 +786,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
   try {
     const { data: alocacoes, error } = await supabase
       .from("alocacoes_escala")
-      .select("id, ordem_servico_id, prestador_id, cliente_id, status, finalizada, placa, tipo_veiculo, origem, destino, metadata, created_at")
+      .select("id, ordem_servico_id, prestador_id, cliente_id, status, finalizada, placa, tipo_veiculo, origem, destino, horario_inicio_real, metadata, created_at")
       .eq("ordem_servico_id", osId)
       .order("created_at", { ascending: true })
       .limit(50);
@@ -824,7 +838,10 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
 
     // Evidências das etapas de coleta (foto_chegada/foto_coleta) vivem em
     // `alocacoes_escala.metadata.app_motorista` — resolver para signed URL.
-    const midiasColetaMap = new Map<string, { chegada: string | null; coleta: string | null }>();
+    const midiasColetaMap = new Map<
+      string,
+      { chegada: string | null; coleta: string | null; chegadaEntrega: string | null }
+    >();
     await Promise.all(
       (alocacoes as any[]).map(async (aloc: any) => {
         const appMotorista = (aloc.metadata as Record<string, unknown> | null)?.app_motorista as
@@ -834,11 +851,18 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
           typeof appMotorista?.foto_chegada_url === "string" ? appMotorista.foto_chegada_url : null;
         const rawColeta =
           typeof appMotorista?.foto_coleta_url === "string" ? appMotorista.foto_coleta_url : null;
-        const [chegada, coleta] = await Promise.all([
+        const rawChegadaEntrega =
+          typeof appMotorista?.foto_chegada_entrega_url === "string"
+            ? appMotorista.foto_chegada_entrega_url
+            : typeof appMotorista?.foto_chegada_destino_url === "string"
+              ? (appMotorista.foto_chegada_destino_url as string)
+              : null;
+        const [chegada, coleta, chegadaEntrega] = await Promise.all([
           resolverMidiaPod(rawChegada),
           resolverMidiaPod(rawColeta),
+          resolverMidiaPod(rawChegadaEntrega),
         ]);
-        midiasColetaMap.set(aloc.id, { chegada, coleta });
+        midiasColetaMap.set(aloc.id, { chegada, coleta, chegadaEntrega });
       }),
     );
 
@@ -851,6 +875,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
         parada: paradasMap.get(aloc.id) || null,
         foto_chegada_url: extras?.chegada || null,
         foto_coleta_url: extras?.coleta || null,
+        foto_chegada_entrega_url: extras?.chegadaEntrega || null,
       });
     });
   } catch (e) {
@@ -887,6 +912,8 @@ export interface PontoComprovanteOS {
   dataHora: string | null;
   observacao: string | null;
   evidencia: { url: string; label: string }[];
+  /** ID do POD (entregas_protocolo) vinculado a este ponto, quando existir. */
+  podId: string | null;
 }
 
 export interface ComprovanteOSResumo {
@@ -926,10 +953,110 @@ function montarEnderecoCompleto(e: Record<string, unknown>): string {
   return montado || texto(e.endereco) || "Endereço não informado";
 }
 
+/** Normaliza texto de endereço para comparação (sem acento, minúsculo, alfanumérico). */
+function normalizarEndereco(valor: unknown): string {
+  return texto(valor)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Extrai o primeiro número (porta) relevante de um texto de endereço. */
+function numeroDoEndereco(valor: unknown): string {
+  const m = normalizarEndereco(valor).match(/\b\d{1,6}\b/);
+  return m ? m[0] : "";
+}
+
+/** Texto completo (normalizado) de uma parada do JSONB de endereços. */
+function textoEnderecoJson(e: Record<string, unknown>): string {
+  return normalizarEndereco(
+    [
+      texto(e.endereco),
+      texto(e.logradouro),
+      texto(e.numero),
+      texto(e.bairro),
+      texto(e.cidade),
+      texto(e.uf) || texto(e.estado),
+      texto(e.cep),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+}
+
 /**
- * Lê TODOS os pontos da OS finalizada / dos comprovantes (Coleta + Entrega 1..N),
- * atribuindo a cada ponto sua própria evidência (fotos/assinatura) quando existir.
- * Nunca oculta os pontos seguintes: pontos sem POD aparecem como "Pendente".
+ * Casa o endereço-alvo (origem/destino da alocação executada) com uma parada do
+ * JSONB `ordens_servico.enderecos`. Devolve a parada com maior pontuação, ou null.
+ */
+function casarEnderecoExecucao(
+  alvo: unknown,
+  enderecos: Record<string, unknown>[],
+  tipoEsperado: "coleta" | "entrega",
+): Record<string, unknown> | null {
+  const alvoNorm = normalizarEndereco(alvo);
+  if (!alvoNorm || enderecos.length === 0) return null;
+  const alvoNum = numeroDoEndereco(alvo);
+  const tokens = alvoNorm.split(" ").filter((t) => t.length >= 3);
+  let melhor: Record<string, unknown> | null = null;
+  let melhorScore = 0;
+  for (const end of enderecos) {
+    const full = textoEnderecoJson(end);
+    if (!full) continue;
+    let score = 0;
+    if (full.includes(alvoNorm) || alvoNorm.includes(full)) score += 100;
+    if (alvoNum && normalizarEndereco(end.numero) === alvoNum) score += 25;
+    for (const t of tokens) if (full.includes(t)) score += 4;
+    const tipoNorm = texto(end.tipo).toLowerCase();
+    if (tipoEsperado === "coleta" && ehColetaTipo(tipoNorm)) score += 8;
+    if (tipoEsperado === "entrega" && ehEntregaTipo(tipoNorm)) score += 8;
+    if (score > melhorScore) {
+      melhorScore = score;
+      melhor = end;
+    }
+  }
+  return melhorScore > 0 ? melhor : null;
+}
+
+/** Cria um ponto de comprovante a partir de uma parada do JSONB (ou endereço textual). */
+function pontoDeEnderecoJson(
+  e: Record<string, unknown>,
+  tipo: string,
+  rotulo: string,
+  sequencia: number,
+): PontoComprovanteOS {
+  return {
+    sequencia,
+    tipo,
+    rotulo,
+    nomeLocal: texto(e.nomeLocal) || texto(e.nome_local) || null,
+    logradouro: texto(e.logradouro),
+    numero: texto(e.numero),
+    bairro: texto(e.bairro),
+    cidade: texto(e.cidade),
+    uf: texto(e.uf) || texto(e.estado),
+    cep: texto(e.cep),
+    enderecoCompleto: montarEnderecoCompleto(e),
+    statusConcluido: false,
+    statusLabel: "Pendente",
+    recebedor: null,
+    documentoRecebedor: null,
+    parentesco: null,
+    dataHora: null,
+    observacao: texto(e.observacaoPonto) || texto(e.observacao) || null,
+    evidencia: [],
+    podId: null,
+  };
+}
+
+/**
+ * Lê os pontos REAIS da execução da OS (Coleta + Entrega 1..N), casando os
+ * endereços efetivos da alocação (origem → destino) com o itinerário JSONB —
+ * descartando paradas órfãs/antigas que não pertencem à alocação ativa.
+ * Cada ponto recebe apenas as suas próprias evidências (foto/recebedor/baixa),
+ * na ordem cronológica correta. Sem alocação → usa o itinerário legado.
  */
 export async function buscarComprovanteOS(
   osId: string,
@@ -977,101 +1104,143 @@ export async function buscarComprovanteOS(
       }
     }
 
-    // Fallback legado: sem itinerário → deriva pontos das entregas/alocações.
-    if (enderecos.length === 0 && entregas.length > 0) {
-      enderecos = entregas.map((e) => ({
-        tipo: "entrega",
-        nomeLocal: e.destinatario || "",
-        endereco: e.endereco || "",
-        cidade: "",
-        uf: "",
-      }));
+    // Alocações da EXECUÇÃO REAL (exclui canceladas/recusadas).
+    const execucao = entregas.filter((e) => {
+      const st = texto(e.status_operacao).toLowerCase();
+      return st !== "cancelada" && st !== "recusada";
+    });
+    const execucaoReal = execucao.length > 0 ? execucao : [];
+
+    // ---- Constrói os pontos da rota EXECUTADA (origem → destino reais) ----
+    const pontos: PontoComprovanteOS[] = [];
+    if (execucaoReal.length > 0) {
+      // Coleta: origem efetiva da alocação, casada com o itinerário JSONB.
+      const origemAlvo =
+        execucaoReal.map((e) => e.origem).find((v) => texto(v)) ||
+        texto((enderecos.find((e) => ehColetaTipo(texto(e.tipo).toLowerCase())) as Record<string, unknown> | undefined)?.endereco);
+      const coletaJson = origemAlvo
+        ? casarEnderecoExecucao(origemAlvo, enderecos, "coleta")
+        : enderecos.find((e) => ehColetaTipo(texto(e.tipo).toLowerCase())) || null;
+      if (coletaJson || origemAlvo) {
+        const e = (coletaJson || { tipo: "coleta", endereco: texto(origemAlvo) }) as Record<string, unknown>;
+        pontos.push(pontoDeEnderecoJson(e, "coleta", "Coleta", 0));
+      }
+
+      // Entregas: um ponto por destino efetivamente executado (dedup por endereço).
+      const usados = new Set<string>();
+      let entregaIdx = 0;
+      for (const ent of execucaoReal) {
+        const temEvidenciaAloc =
+          ent.tem_pod || ent.foto_entrega_url || ent.foto_canhoto_url || ent.assinatura_url || ent.recebedor;
+        let alvo = texto(ent.endereco) || texto(ent.destino) || texto(ent.destinatario);
+        if (!alvo) {
+          // Sem endereço textual: só cria ponto genérico se houver comprovante real.
+          if (!temEvidenciaAloc) continue;
+          alvo = "Entrega";
+        }
+        const chave = normalizarEndereco(alvo);
+        if (!chave || usados.has(chave)) continue;
+        usados.add(chave);
+        const json = casarEnderecoExecucao(alvo, enderecos, "entrega");
+        const e = (json || {
+          tipo: "entrega",
+          endereco: alvo,
+          nomeLocal: ent.destinatario || "",
+        }) as Record<string, unknown>;
+        entregaIdx += 1;
+        pontos.push(pontoDeEnderecoJson(e, "entrega", `Entrega ${entregaIdx}`, 0));
+      }
     }
 
-    let entregaCount = 0;
-    const pontos: PontoComprovanteOS[] = enderecos.map((e, idx) => {
-      const tipoRaw = texto(e.tipo).toLowerCase();
-      let tipo = "parada";
-      let rotulo = texto(e.nomeLocal) || `Parada ${idx + 1}`;
-      if (ehColetaTipo(tipoRaw)) {
-        tipo = "coleta";
-        rotulo = "Coleta";
-      } else if (ehEntregaTipo(tipoRaw)) {
-        entregaCount += 1;
-        tipo = "entrega";
-        rotulo = `Entrega ${entregaCount}`;
+    // Fallback: sem alocação executável → usa o itinerário JSONB integral.
+    if (pontos.length === 0) {
+      let entregaCount = 0;
+      for (let idx = 0; idx < enderecos.length; idx += 1) {
+        const e = enderecos[idx];
+        const tipoRaw = texto(e.tipo).toLowerCase();
+        let tipo = "parada";
+        let rotulo = texto(e.nomeLocal) || `Parada ${idx + 1}`;
+        if (ehColetaTipo(tipoRaw)) {
+          tipo = "coleta";
+          rotulo = "Coleta";
+        } else if (ehEntregaTipo(tipoRaw)) {
+          entregaCount += 1;
+          tipo = "entrega";
+          rotulo = `Entrega ${entregaCount}`;
+        }
+        pontos.push(pontoDeEnderecoJson(e, tipo, rotulo, 0));
       }
-      return {
-        sequencia: idx + 1,
-        tipo,
-        rotulo,
-        nomeLocal: texto(e.nomeLocal) || texto(e.nome_local) || null,
-        logradouro: texto(e.logradouro),
-        numero: texto(e.numero),
-        bairro: texto(e.bairro),
-        cidade: texto(e.cidade),
-        uf: texto(e.uf) || texto(e.estado),
-        cep: texto(e.cep),
-        enderecoCompleto: montarEnderecoCompleto(e),
-        statusConcluido: false,
-        statusLabel: "Pendente",
-        recebedor: null,
-        documentoRecebedor: null,
-        parentesco: null,
-        dataHora: null,
-        observacao: texto(e.observacaoPonto) || texto(e.observacao) || null,
-        evidencia: [],
-      };
+    }
+
+    // Numeração sequencial contínua (01, 02, ...).
+    pontos.forEach((p, i) => {
+      p.sequencia = i + 1;
     });
 
     const pontosColeta = pontos.filter((p) => p.tipo === "coleta");
     const pontosEntrega = pontos.filter((p) => p.tipo === "entrega");
 
-    // ---- Evidência da COLETA (foto_coleta / foto_chegada da alocação) ----
-    const entregaComColeta = entregas.find((e) => e.foto_coleta_url || e.foto_chegada_url);
+    // ---- Evidência da COLETA — ordem obrigatória: 1º Foto de chegada, 2º Foto da coleta ----
+    const entregaComColeta = execucaoReal.find((e) => e.foto_coleta_url || e.foto_chegada_url);
     const coletaPonto = pontosColeta[0];
     if (coletaPonto && entregaComColeta) {
-      if (entregaComColeta.foto_coleta_url) {
-        coletaPonto.evidencia.push({ url: entregaComColeta.foto_coleta_url, label: "Foto da coleta" });
-      }
       if (entregaComColeta.foto_chegada_url) {
         coletaPonto.evidencia.push({ url: entregaComColeta.foto_chegada_url, label: "Foto de chegada" });
+      }
+      if (entregaComColeta.foto_coleta_url) {
+        coletaPonto.evidencia.push({ url: entregaComColeta.foto_coleta_url, label: "Foto da coleta" });
       }
     }
     const operacaoProgrediu = entregas.some(
       (e) => e.tem_pod || ["em_rota", "concluida", "ocorrencia"].includes(String(e.status_operacao || "")),
     );
+    const coletaDataHora =
+      entregaComColeta?.coleta_data_hora || execucaoReal.find((e) => e.coleta_data_hora)?.coleta_data_hora || null;
     if (coletaPonto && (coletaPonto.evidencia.length > 0 || operacaoProgrediu)) {
       coletaPonto.statusConcluido = true;
       coletaPonto.statusLabel = "Concluída";
-      coletaPonto.dataHora = coletaPonto.dataHora || entregaComColeta?.data_hora_entrega || null;
+      coletaPonto.dataHora = coletaPonto.dataHora || coletaDataHora || null;
     }
 
-    // ---- Evidência das ENTREGAS (POD por ponto) ----
-    if (pontosEntrega.length > 0 && entregas.length > 0) {
-      // 1 POD + várias paradas → a evidência pertence à ÚLTIMA entrega (destino final).
-      // Várias alocações/PODs → casa cada POD com a entrega correspondente (por ordem).
-      const unica = entregas.length === 1;
-      entregas.forEach((e, i) => {
-        const alvo = pontosEntrega[unica ? pontosEntrega.length - 1 : Math.min(i, pontosEntrega.length - 1)];
-        if (!alvo) return;
+    // ---- Evidência das ENTREGAS (POD casado ao destino executado) ----
+    if (pontosEntrega.length > 0) {
+      for (const ent of execucaoReal) {
         const temEvidencia =
-          e.tem_pod || e.foto_entrega_url || e.foto_canhoto_url || e.assinatura_url || e.recebedor;
-        if (!temEvidencia) return;
-        alvo.statusConcluido = e.tem_pod || alvo.statusConcluido;
-        alvo.statusLabel = e.situacao_label || (e.tem_pod ? "Concluída" : "Pendente");
-        alvo.recebedor = e.recebedor || alvo.recebedor;
-        alvo.documentoRecebedor = e.documento_recebedor || alvo.documentoRecebedor;
-        alvo.dataHora = e.data_hora_entrega || alvo.dataHora;
-        alvo.observacao = e.observacao || alvo.observacao;
-        const novasEvidencias: { url: string; label: string }[] = [];
-        if (e.foto_entrega_url) novasEvidencias.push({ url: e.foto_entrega_url, label: "Foto da entrega" });
-        if (e.foto_canhoto_url) novasEvidencias.push({ url: e.foto_canhoto_url, label: "Canhoto" });
-        if (e.assinatura_url) novasEvidencias.push({ url: e.assinatura_url, label: "Assinatura" });
-        for (const ev of novasEvidencias) {
-          if (!alvo.evidencia.some((x) => x.url === ev.url)) alvo.evidencia.push(ev);
+          ent.tem_pod || ent.foto_entrega_url || ent.foto_canhoto_url || ent.assinatura_url || ent.recebedor;
+        if (!temEvidencia) continue;
+        const alvoTexto = texto(ent.endereco) || texto(ent.destino) || texto(ent.destinatario);
+        const chave = normalizarEndereco(alvoTexto);
+        // Casamento por endereço executado; fallback: 1º ponto ainda pendente.
+        let alvoPonto =
+          (chave &&
+            pontosEntrega.find(
+              (p) => {
+                const pn = normalizarEndereco(p.enderecoCompleto);
+                return pn && (pn.includes(chave) || chave.includes(pn));
+              },
+            )) ||
+          null;
+        if (!alvoPonto) {
+          alvoPonto = pontosEntrega.find((p) => !p.podId && !p.statusConcluido) || pontosEntrega[pontosEntrega.length - 1];
         }
-      });
+        if (!alvoPonto) continue;
+        alvoPonto.statusConcluido = ent.tem_pod || alvoPonto.statusConcluido;
+        alvoPonto.statusLabel = ent.situacao_label || (ent.tem_pod ? "Concluída" : "Pendente");
+        alvoPonto.recebedor = ent.recebedor || alvoPonto.recebedor;
+        alvoPonto.documentoRecebedor = ent.documento_recebedor || alvoPonto.documentoRecebedor;
+        alvoPonto.dataHora = ent.data_hora_entrega || alvoPonto.dataHora;
+        alvoPonto.observacao = ent.observacao || alvoPonto.observacao;
+        alvoPonto.podId = ent.pod_id || alvoPonto.podId;
+        // Ordem obrigatória: chegada → entrega → canhoto → assinatura.
+        const novasEvidencias: { url: string; label: string }[] = [];
+        if (ent.foto_chegada_entrega_url) novasEvidencias.push({ url: ent.foto_chegada_entrega_url, label: "Foto de chegada" });
+        if (ent.foto_entrega_url) novasEvidencias.push({ url: ent.foto_entrega_url, label: "Foto da entrega" });
+        if (ent.foto_canhoto_url) novasEvidencias.push({ url: ent.foto_canhoto_url, label: "Canhoto" });
+        if (ent.assinatura_url) novasEvidencias.push({ url: ent.assinatura_url, label: "Assinatura" });
+        for (const ev of novasEvidencias) {
+          if (!alvoPonto.evidencia.some((x) => x.url === ev.url)) alvoPonto.evidencia.push(ev);
+        }
+      }
     }
 
     // ---- Timeline (Event Bus) ----

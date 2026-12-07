@@ -78,17 +78,28 @@ async function carregarImagem(url?: string | null): Promise<ImagemCarregada | nu
 
 function fmtDataHora(d?: string | null): string {
   if (!d) return "Não informado";
-  const dt = new Date(d);
-  return isNaN(dt.getTime())
-    ? "Não informado"
-    : dt.toLocaleString("pt-BR", {
-        timeZone: "America/Sao_Paulo",
-        day: "2-digit",
-        month: "2-digit",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+  const raw = String(d).trim();
+  // Timestamp SEM fuso (timestamp without time zone) já representa a hora local
+  // de São Paulo — formatar os componentes brutos evita deslocar o dia/hora.
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  const temFuso = /(Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  if (m && !temFuso) {
+    return `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}`;
+  }
+  const dt = new Date(raw);
+  if (isNaN(dt.getTime())) return "Não informado";
+  // Com fuso explícito → converter fielmente para America/Sao_Paulo.
+  const parts = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(dt);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || "";
+  return `${get("day")}/${get("month")}/${get("year")} ${get("hour")}:${get("minute")}`;
 }
 
 function numeroSeguro(valor?: string | null): string {
