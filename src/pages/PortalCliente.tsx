@@ -7,7 +7,7 @@ import {
   Clock3, Package2, Navigation, CheckCheck, MoreHorizontal, Eye, PhoneCall, MessageSquare, Play, Pause,
   Grid3X3, List, Calculator, Map as MapIcon, Navigation2, Star, ThumbsUp, ThumbsDown, Minus, Plus, Filter,
   QrCode, ExternalLink, RefreshCw, Moon, Sun, Building2, Home, Briefcase, Ruler, Scale, ArrowRight,
-  FilePlus, FileCheck, History, Award, TrendingDown, Zap, Copy, Trash2, Brain, Sparkles
+  FilePlus, FileCheck, History, Award, TrendingDown, Zap, Copy, Trash2, Brain, Sparkles, ClipboardCheck
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -60,6 +60,7 @@ import {
   PortalWhatsApp,
   PortalCentralViva,
   PortalAIReport,
+  PortalOperacoesDedicadas,
   PortalPWA,
   PortalPatio,
   PerfilCliente,
@@ -485,6 +486,7 @@ const itensSidebar = [
   { id: "executivo", icon: BarChart3, label: "Executivo" },
   { id: "ia_operacional", icon: Brain, label: "Insights IA" },
   { id: "escala", icon: Calendar, label: "Programação Operacional" },
+  { id: "operacoes_dedicadas", icon: ClipboardCheck, label: "Operações Dedicadas" },
   { id: "multi_filial", icon: Building2, label: "Multi Filial" },
   { id: "ai_report", icon: Sparkles, label: "AI Report" },
   { id: "pedidos", icon: Package, label: "Pedidos" },
@@ -3205,6 +3207,13 @@ export default function PortalCliente() {
                     toast({ title: "Telefone não disponível", description: "Motorista sem celular cadastrado" });
                   }
                 }}
+              />
+            )}
+
+            {activeTab === "operacoes_dedicadas" && (
+              <PortalOperacoesDedicadas
+                clienteId={clienteData?.id}
+                clienteNome={clienteData?.nome_fantasia || clienteData?.razao_social}
               />
             )}
 

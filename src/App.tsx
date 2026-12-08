@@ -67,6 +67,7 @@ const AcceptInvite = lazy(() => import("@/pages/AcceptInvite"));
 const ConectoresDashboard = lazy(() => import("@/pages/admin/ConectoresDashboard"));
 const CentralComunicacao = lazy(() => import("@/pages/CentralComunicacao"));
 const RastreamentoPublico = lazy(() => import("@/pages/RastreamentoPublico"));
+const AcompanhamentoClienteOperacao = lazy(() => import("@/pages/AcompanhamentoClienteOperacao"));
 const PedidoRapido = lazy(() => import("@/pages/PedidoRapido"));
 const ControlePatio = lazy(() => import("@/pages/ControlePatio"));
 const Comprovantes = lazy(() => import("@/pages/Comprovantes"));
@@ -94,6 +95,8 @@ const router = createBrowserRouter(
           <Route path="/t/:codigo" element={<Tracking />} />
           <Route path="/rastrear" element={<Tracking />} />
           <Route path="/rastreamento/:token" element={<Lazy><RastreamentoPublico /></Lazy>} />
+          {/* PROMPT 6 — acompanhamento público auditável de rotinas dedicadas */}
+          <Route path="/acompanhamento-cliente/:token" element={<Lazy><AcompanhamentoClienteOperacao /></Lazy>} />
           {/* MISSÃO CRIACAO-PORTAL-PEDIDO-RAPIDO-WHATSAPP — rota pública (link WhatsApp) */}
           <Route path="/pedido-rapido" element={<Lazy><PedidoRapido /></Lazy>} />
           <Route path="/c" element={<Lazy><PedidoRapido /></Lazy>} />

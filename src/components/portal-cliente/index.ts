@@ -25,3 +25,4 @@ export { default as PortalRelatoriosPremium } from "./PortalRelatoriosPremium";
 export { default as PortalDrawerPOD } from "./PortalDrawerPOD";
 export { default as PortalComparacaoEntregas } from "./PortalComparacaoEntregas";
 export { PortalAIReport } from "./PortalAIReport";
+export { PortalOperacoesDedicadas } from "./PortalOperacoesDedicadas";
