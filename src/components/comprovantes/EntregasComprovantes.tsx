@@ -175,7 +175,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
               className="h-8 gap-1.5 bg-white text-[#EA580C] hover:bg-white/90 text-xs font-bold"
             >
               {gerandoPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
-              {gerandoPdf ? "Gerando PDF..." : "Baixar PDF"}
+              {gerandoPdf ? "Gerando PDF..." : "Baixar PDF Oficial"}
             </Button>
           </div>
         </div>

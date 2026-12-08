@@ -107,6 +107,17 @@ const CORES_STATUS: any = {
  */
 const PREFIXOS_REGISTRO_TESTE = ["M48_", "REC08 E2E", "REC08_E2E", "REC08-E2E"];
 
+/** PROMPT A — dias da semana para recorrência da escala. */
+const DIAS_RECORRENCIA = [
+  { id: "seg", label: "Seg" },
+  { id: "ter", label: "Ter" },
+  { id: "qua", label: "Qua" },
+  { id: "qui", label: "Qui" },
+  { id: "sex", label: "Sex" },
+  { id: "sab", label: "Sáb" },
+  { id: "dom", label: "Dom" },
+];
+
 /** Detecta registros técnicos de teste a partir dos campos visíveis da alocação. */
 function ehRegistroTeste(a: any): boolean {
   if (!a) return false;
@@ -305,6 +316,11 @@ export default function EscalaLista() {
   const [novoClienteId, setNovoClienteId] = useState("");
   const [novoClienteNome, setNovoClienteNome] = useState("");
   const [prestadorVeiculo, setPrestadorVeiculo] = useState<{tipo_veiculo: string, placa: string, refrigerado: boolean, condicao_termica?: string} | null>(null);
+  // PROMPT A — seletor de veículo/modalidade, status do agregado, unidade e recorrência.
+  const [veiculosPrestador, setVeiculosPrestador] = useState<Array<{ id?: string; placa: string; tipo_veiculo: string; tipo?: string; modelo?: string; tipo_carga?: string }>>([]);
+  const [avaliacaoMedia, setAvaliacaoMedia] = useState<number | null>(null);
+  const [unidadeCarregamento, setUnidadeCarregamento] = useState("");
+  const [diasRecorrencia, setDiasRecorrencia] = useState<string[]>([]);
   const [tabelaAmbiguidadeTermica, setTabelaAmbiguidadeTermica] = useState(false);
   const [instrucoesPrestador, setInstrucoesPrestador] = useState("");
   const [observacaoCliente, setObservacaoCliente] = useState("");
@@ -492,7 +508,7 @@ export default function EscalaLista() {
   ]);
 
   // Função para buscar dados do veículo do prestador
-  const buscarDadosVeiculoPrestador = useCallback(async (prestadorId: string) => {
+  const buscarDadosVeiculoPrestador = useCallback(async (prestadorId: string, placaPreferida?: string) => {
     const { data, error } = await supabase
       .from("prestadores")
       .select("veiculos(id, tipo_veiculo, tipo, placa, modelo, tipo_carga)")
@@ -500,31 +516,73 @@ export default function EscalaLista() {
       .single();
     
     if (!error && data) {
-      const veiculos = data.veiculos || [];
+      const veiculos = (data.veiculos || []) as Array<{ id?: string; tipo_veiculo?: string; tipo?: string; placa?: string; modelo?: string; tipo_carga?: string }>;
+      setVeiculosPrestador(
+        veiculos.map((v) => ({
+          id: v.id,
+          placa: v.placa || "",
+          tipo_veiculo: v.tipo_veiculo || v.tipo || "",
+          tipo: v.tipo,
+          modelo: v.modelo,
+          tipo_carga: v.tipo_carga,
+        })),
+      );
       if (veiculos.length === 0) {
         // Prestador sem veículo vinculado — sem fallback
         setPrestadorVeiculo({ tipo_veiculo: "", placa: "", refrigerado: false, condicao_termica: "" });
         return data;
       }
-      if (veiculos.length > 1) {
-        // Múltiplos veículos — bloquear (não escolher arbitrariamente)
-        setPrestadorVeiculo(null);
-        return data;
-      }
-      // Exatamente 1 veículo — usar tipo_veiculo canônico, fallback para tipo legado
-      const v = veiculos[0];
+      // Escolhe o veículo preferido (edição) ou o primeiro da lista; o seletor
+      // permite trocar entre todos os veículos cadastrados do prestador.
+      const v =
+        (placaPreferida && veiculos.find((x) => x.placa === placaPreferida)) ||
+        veiculos[0];
       const effectiveType = v.tipo_veiculo || v.tipo || "";
+      const condicao = String(v.tipo_carga || "").toLowerCase();
       setPrestadorVeiculo({
         tipo_veiculo: effectiveType,
         placa: v.placa || "",
-        refrigerado: false,
-        condicao_termica: v.tipo_carga || ""
+        refrigerado: condicao.includes("refriger") || condicao.includes("termic") || condicao.includes("térmic"),
+        condicao_termica: v.tipo_carga || "",
       });
       return data;
     }
+    setVeiculosPrestador([]);
     setPrestadorVeiculo(null);
     return null;
   }, []);
+
+  // PROMPT A — nota média real do prestador (portal_avaliacoes), com fallback no score interno.
+  useEffect(() => {
+    if (!novoPrestadorId) {
+      setAvaliacaoMedia(null);
+      return;
+    }
+    let ativo = true;
+    supabase
+      .from("portal_avaliacoes")
+      .select("nota")
+      .eq("prestador_id", novoPrestadorId)
+      .then(
+        ({ data, error }) => {
+          if (!ativo) return;
+          if (!error && data && data.length > 0) {
+            const vals = (data as Array<{ nota?: number | string }>)
+              .map((r) => Number(r.nota))
+              .filter((n) => Number.isFinite(n));
+            setAvaliacaoMedia(vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null);
+          } else {
+            setAvaliacaoMedia(null);
+          }
+        },
+        () => {
+          if (ativo) setAvaliacaoMedia(null);
+        },
+      );
+    return () => {
+      ativo = false;
+    };
+  }, [novoPrestadorId]);
 
   // Filtros Avançados
   const [filtroPeriodo, setFiltroPeriodo] = useState("esta_semana");
@@ -586,7 +644,7 @@ export default function EscalaLista() {
       try {
         const { data, error } = await supabase
           .from("prestadores")
-          .select("id, nome_completo, cpf_cnpj, telefone, whatsapp, tipo_parceiro, veiculos(tipo, tipo_veiculo, placa), status, regiao_principal, valor_diaria, valor_saida, fixo_mensal, franquia_km, valor_km")
+          .select("id, nome_completo, cpf_cnpj, telefone, whatsapp, tipo_parceiro, veiculos(tipo, tipo_veiculo, placa), status, regiao_principal, valor_diaria, valor_saida, fixo_mensal, franquia_km, valor_km, score_interno")
           .eq("status", "ativo");
         
         if (error) throw error;
@@ -601,6 +659,7 @@ export default function EscalaLista() {
           placa: p.veiculos && p.veiculos.length > 0 ? p.veiculos[0].placa : '',
           regiao: p.regiao_principal || "Sem região",
           tipoParceiro: (p.tipo_parceiro || "").toLowerCase(),
+          scoreInterno: p.score_interno != null ? Number(p.score_interno) : null,
           status: "disponivel",
           avatar: p.nome_completo ? p.nome_completo.substring(0,2).toUpperCase() : "PR",
           financeiro_real: {
@@ -787,8 +846,7 @@ export default function EscalaLista() {
     [alocacoesFiltradas]
   );
 
-  const prestadoresFiltrados = useMemo(() => {
-    return prestadores.filter(p => {
+  const prestadoresFiltrados = useMemo(() => {    return prestadores.filter(p => {
       const matchNome = p.nome.toLowerCase().includes(filtroNome.toLowerCase()) ||
                         p.placa.toLowerCase().includes(filtroNome.toLowerCase());
       const matchVeiculo = filtroVeiculo === "todos" || p.veiculo === filtroVeiculo;
@@ -806,6 +864,12 @@ export default function EscalaLista() {
       return matchNome && matchVeiculo && matchCliente && matchStatus;
     });
   }, [prestadores, filtroNome, filtroVeiculo, filtroCliente, filtroStatus, alocacoesFiltradas, diasPeriodo]);
+
+  // PROMPT A — prestador selecionado no modal (card de status do agregado).
+  const prestadorModal = useMemo(
+    () => prestadores.find((p) => p.id === novoPrestadorId) || null,
+    [prestadores, novoPrestadorId],
+  );
 
   const listaControleDiario = useMemo(() => {
     return alocacoesOperacionais.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data))));
@@ -884,6 +948,10 @@ export default function EscalaLista() {
       // ESCALA-E2E-08D — espelha o veículo no estado para que a resolução reativa da
       // tabela também funcione na reabertura/edição (troca de cliente recalculando).
       if (existing.prestadorVeiculo) setPrestadorVeiculo(existing.prestadorVeiculo as any);
+      // PROMPT A — carrega a lista completa de veículos e preserva o veículo salvo.
+      void buscarDadosVeiculoPrestador(existing.prestadorId, existing.prestadorVeiculo?.placa);
+      setUnidadeCarregamento(existing.metadata?.unidade_carregamento || existing.metadata?.unidadeCarregamento || "");
+      setDiasRecorrencia([]);
       setNovoTurno(existing.turno || "integral");
       setNovoTipo(existing.tipo || "reserva");
       setNovaOS(existing.osNumero || existing.os || "");
@@ -1007,6 +1075,8 @@ export default function EscalaLista() {
       setObservacaoCliente("");
       setNovaOrigem("");
       setNovoDestino("");
+      setUnidadeCarregamento("");
+      setDiasRecorrencia([]);
       
       buscarDadosVeiculoPrestador(prestadorId);
     }
@@ -1174,15 +1244,10 @@ export default function EscalaLista() {
       return toast.error("Este prestador não possui veículo vinculado. Vincule um veículo antes de salvar.");
     }
 
-    // Bloquear salvar se prestador tem mais de um veículo (escolha ambígua)
-    if (novoPrestadorId) {
-      const { data } = await supabase
-        .from("veiculos")
-        .select("id")
-        .eq("prestador_vinculado", novoPrestadorId);
-      if (data && data.length > 1) {
-        return toast.error("Prestador possui mais de um veículo. Selecione o veículo da operação.");
-      }
+    // PROMPT A — múltiplos veículos são suportados via seletor; exige a escolha.
+    // (antes o salvamento era bloqueado quando o prestador tinha "mais de um veículo")
+    if (veiculosPrestador.length > 0 && !prestadorVeiculo?.placa) {
+      return toast.error("Selecione o veículo/modalidade da operação.");
     }
     
     if (!dataAlocacaoModal) {
@@ -1402,6 +1467,8 @@ export default function EscalaLista() {
         origem_tms: true,
         precisa_aceite_app: true,
         tipo_operacao: 'escala',
+        unidade_carregamento: unidadeCarregamento || null,
+        recorrencia_dias: diasRecorrencia,
         ordem_servico_id: novaOSId || null
       }
     };
@@ -1442,7 +1509,62 @@ export default function EscalaLista() {
           console.error('[Escala] Erro ao criar:', resultado.erro);
           return; // NÃO fechar modal
         }
-        toast.success("Alocação criada com sucesso!");
+
+        // PROMPT A — Recorrência na Semana: replica a escala nos dias marcados,
+        // validando conflito de prestador/placa em CADA dia antes de criar.
+        let replicados = 0;
+        let conflitos = 0;
+        const falhas: string[] = [];
+        if (diasRecorrencia.length > 0) {
+          const baseDate = new Date(dataAlocacaoModal + 'T12:00:00');
+          const weekStart = startOfWeek(baseDate, { weekStartsOn: 1 });
+          const diaOffset: Record<string, number> = { seg: 0, ter: 1, qua: 2, qui: 3, sex: 4, sab: 5, dom: 6 };
+          for (const dia of diasRecorrencia) {
+            const off = diaOffset[dia];
+            if (off === undefined) continue;
+            const dateStr = format(addDays(weekStart, off), 'yyyy-MM-dd');
+            if (dateStr === dataAlocacaoModal) continue;
+            const [conflitoPrestador, conflitoPlaca] = await Promise.all([
+              supabase
+                .from('alocacoes_escala')
+                .select('id')
+                .eq('data_escala', dateStr)
+                .eq('prestador_id', novoPrestadorId)
+                .not('status', 'in', '(cancelada,cancelado,recusada)')
+                .limit(1),
+              prestadorVeiculo?.placa
+                ? supabase
+                    .from('alocacoes_escala')
+                    .select('id')
+                    .eq('data_escala', dateStr)
+                    .eq('placa', prestadorVeiculo.placa)
+                    .not('status', 'in', '(cancelada,cancelado,recusada)')
+                    .limit(1)
+                : Promise.resolve({ data: [] as unknown[] }),
+            ]);
+            if ((conflitoPrestador.data?.length || 0) > 0 || (conflitoPlaca.data?.length || 0) > 0) {
+              conflitos++;
+              continue;
+            }
+            const replicada = await criarAlocacao({
+              ...payload,
+              data_escala: dateStr,
+              ordem_servico_id: null,
+              metadata: {
+                ...(payload.metadata as Record<string, unknown>),
+                recorrencia_dias: [dia],
+                recorrencia_origem_data: dataAlocacaoModal,
+              },
+            } as any);
+            if (replicada.sucesso) replicados++;
+            else falhas.push(`${dateStr}: ${replicada.erro || 'falha'}`);
+          }
+        }
+
+        const extra = diasRecorrencia.length > 0 ? ` · ${replicados} dia(s) replicado(s)` : "";
+        const avisoConflito = conflitos > 0 ? ` · ${conflitos} conflito(s) ignorado(s)` : "";
+        const avisoFalha = falhas.length > 0 ? ` · ${falhas.length} falha(s)` : "";
+        toast.success(`Alocação criada com sucesso!${extra}${avisoConflito}${avisoFalha}`);
       }
 
       // Sucesso confirmado — fechar modal e refetch
@@ -2532,7 +2654,71 @@ export default function EscalaLista() {
                      )}
                    </div>
                  </div>
-                  {prestadorVeiculo && prestadorVeiculo.tipo_veiculo && (
+                   {novoPrestadorId && (
+                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                       <div className="flex items-center justify-between">
+                         <span className="text-[10px] font-black uppercase tracking-wide text-slate-500 flex items-center gap-1"><ShieldAlert className="w-3.5 h-3.5 text-indigo-600" /> Status do Agregado</span>
+                         <Badge className={`text-[9px] font-bold ${homologAvaliacao && !homologAvaliacao.bloqueante && homologAvaliacao.concluidos >= homologAvaliacao.total ? "bg-emerald-100 text-emerald-700" : homologAvaliacao?.bloqueante ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
+                           {homologAvaliacao && !homologAvaliacao.bloqueante && homologAvaliacao.concluidos >= homologAvaliacao.total ? "17/17 Homologado" : homologAvaliacao ? `${homologAvaliacao.concluidos}/${homologAvaliacao.total} pendências` : "—"}
+                         </Badge>
+                       </div>
+                       <div className="grid grid-cols-1 gap-1 text-[11px]">
+                         <div className="flex items-center justify-between gap-2">
+                           <span className="text-slate-500 font-semibold">Homologação</span>
+                           <span className="font-bold text-slate-700">{homologLoading ? "verificando..." : homologAvaliacao ? `${homologAvaliacao.concluidos}/${homologAvaliacao.total}` : "—"} {homologAvaliacao && homologAvaliacao.vencidos.length === 0 && homologAvaliacao.concluidos >= homologAvaliacao.total ? "· Homologado" : ""}</span>
+                         </div>
+                         <div className="flex items-center justify-between gap-2">
+                           <span className="text-slate-500 font-semibold">Documentos</span>
+                           {homologAvaliacao && homologAvaliacao.vencidos.length > 0 ? (
+                             <span className="font-bold text-red-600">{homologAvaliacao.vencidos.length} vencido(s)</span>
+                           ) : (
+                             <span className="font-bold text-emerald-600">Docs em dia</span>
+                           )}
+                         </div>
+                         <div className="flex items-center justify-between gap-2">
+                           <span className="text-slate-500 font-semibold">Nota média</span>
+                           <span className="font-bold text-slate-700">
+                             {avaliacaoMedia != null
+                               ? `★ ${avaliacaoMedia.toFixed(1)} / 5`
+                               : prestadorModal?.scoreInterno != null
+                                 ? `Score ${Number(prestadorModal.scoreInterno).toFixed(1)}`
+                                 : "Sem avaliação"}
+                           </span>
+                         </div>
+                       </div>
+                     </div>
+                   )}
+                   {novoPrestadorId && veiculosPrestador.length > 0 && (
+                     <div className="space-y-1">
+                       <Label className="text-xs font-bold text-primary">Veículo / Modalidade da Escala</Label>
+                       <Select
+                         value={prestadorVeiculo?.placa || ""}
+                         onValueChange={(placa) => {
+                           const v = veiculosPrestador.find((x) => x.placa === placa);
+                           if (!v) return;
+                           const cond = String(v.tipo_carga || "").toLowerCase();
+                           setPrestadorVeiculo({
+                             tipo_veiculo: v.tipo_veiculo,
+                             placa: v.placa,
+                             refrigerado: cond.includes("refriger") || cond.includes("termic") || cond.includes("térmic"),
+                             condicao_termica: v.tipo_carga || "",
+                           });
+                         }}
+                       >
+                         <SelectTrigger className="h-9 text-xs">
+                           <SelectValue placeholder="Selecione o veículo da operação" />
+                         </SelectTrigger>
+                         <SelectContent>
+                           {veiculosPrestador.map((v) => (
+                             <SelectItem key={v.id || v.placa} value={v.placa}>
+                               {(TIPO_VEICULO_LABEL[v.tipo_veiculo] || v.tipo_veiculo || "Veículo")} • {v.placa}
+                             </SelectItem>
+                           ))}
+                         </SelectContent>
+                       </Select>
+                     </div>
+                   )}
+                   {prestadorVeiculo && prestadorVeiculo.tipo_veiculo && (
                     <div className="p-3 bg-slate-100 rounded-xl border border-slate-200">
                       <div className="flex items-center gap-4 text-xs">
                         <div className="flex items-center gap-1.5">
@@ -2611,7 +2797,45 @@ export default function EscalaLista() {
                       placeholder="Selecione o cliente para buscar tabela de preços..."
                     />
                   </div>
-                  {prestadorVeiculo && !prestadorVeiculo.tipo_veiculo && novoClienteId && (
+                   <div className="space-y-1">
+                     <Label className="text-xs font-bold text-primary">Unidade / Ponto de Carregamento</Label>
+                     <Input
+                       value={unidadeCarregamento}
+                       onChange={(e) => setUnidadeCarregamento(e.target.value)}
+                       placeholder="Ex.: Base SP · Doca 3"
+                       className="h-9 text-xs"
+                     />
+                   </div>
+                   <div className="space-y-1">
+                     <Label className="text-xs font-bold text-primary">Recorrência na Semana</Label>
+                     <div className="flex flex-wrap gap-1.5">
+                       {DIAS_RECORRENCIA.map((d) => {
+                         const ativo = diasRecorrencia.includes(d.id);
+                         return (
+                           <button
+                             key={d.id}
+                             type="button"
+                             onClick={() =>
+                               setDiasRecorrencia((prev) =>
+                                 prev.includes(d.id) ? prev.filter((x) => x !== d.id) : [...prev, d.id],
+                               )
+                             }
+                             className={`h-7 min-w-[42px] rounded-md border px-2 text-[11px] font-bold transition ${
+                               ativo
+                                 ? "bg-indigo-600 text-white border-indigo-700"
+                                 : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                             }`}
+                           >
+                             {d.label}
+                           </button>
+                         );
+                       })}
+                     </div>
+                     <p className="text-[10px] text-slate-400">
+                       Replica a mesma escala nos dias marcados (semana da data selecionada) ao salvar, validando conflitos em cada dia.
+                     </p>
+                   </div>
+                   {prestadorVeiculo && !prestadorVeiculo.tipo_veiculo && novoClienteId && (
                     <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 flex gap-2 items-center">
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                       <span className="text-xs font-medium text-amber-800">Vincule um veículo ao prestador para localizar a tabela de preço do cliente.</span>

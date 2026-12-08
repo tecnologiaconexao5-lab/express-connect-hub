@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Search, Plus, Filter, Edit, Eye, AlertTriangle, Truck, Bike, Car, MapPin, Trash2, Calendar, Clock, ChevronDown, CheckCircle2, LocateFixed, Loader2, FileCheck, Network, BellRing, ShieldAlert, UserPlus, History, Sparkles, X, ClipboardList, Activity, XCircle, Radar, ArrowRight, type LucideIcon } from "lucide-react";
+import { Search, Plus, Filter, Edit, Eye, AlertTriangle, Truck, Bike, Car, MapPin, Trash2, Calendar, Clock, ChevronDown, CheckCircle2, LocateFixed, Loader2, FileCheck, Network, BellRing, ShieldAlert, UserPlus, History, Sparkles, X, ClipboardList, Activity, XCircle, Radar, ArrowRight, Copy, type LucideIcon } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +8,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
@@ -22,6 +29,7 @@ import OrdemServicoPreview from "./OrdemServicoPreview";
 import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes";
 import RastreamentoOSDialog from "@/components/operacao/RastreamentoOSDialog";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
+import { criarOrdemServico } from "@/services/ordemServicoService";
 import { HistoricoOS } from "./HistoricoOS";
 import { publicarOportunidade, reenviarAlertaRede, MSG_REDE_JA_EXISTE } from "@/services/operacao/redePrestadoresService";
 import { notificarBaseAgregados, classificarSlaAlocacao, emRiscoSlaPendente, type NivelSlaAlocacao } from "@/services/operacao/osAlocacaoPendenteService";
@@ -1040,6 +1048,62 @@ const OrdensServicoLista = () => {
     }
   };
 
+  // PROMPT A — Duplicar OS: cria uma nova OS (em análise) com os mesmos dados
+  // operacionais/carga/endereços da OS original, sem vínculos de execução.
+  const handleDuplicarOS = async (os: OrdemServico) => {
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const clienteId = os.clienteId && UUID_RE.test(os.clienteId)
+      ? os.clienteId
+      : UUID_RE.test(String(os.cliente || ""))
+        ? String(os.cliente)
+        : "";
+    if (!clienteId) {
+      toast.error("OS sem cliente vinculado — não é possível duplicar.");
+      return;
+    }
+    const pontos = Array.isArray(os.enderecos) ? os.enderecos : [];
+    const enderecoTexto = (e: any) => String(e?.endereco || "").trim();
+    const origem = pontos.find((e: any) => /colet|retir/i.test(String(e?.tipo || "")));
+    const destino = [...pontos].reverse().find((e: any) => /entreg|destino/i.test(String(e?.tipo || "")));
+    const origemTexto = enderecoTexto(origem) || enderecoTexto(pontos[0]) || "Origem a confirmar";
+    const destinoTexto = enderecoTexto(destino) || enderecoTexto(pontos[pontos.length - 1]) || "Destino a confirmar";
+
+    try {
+      const resultado = await criarOrdemServico({
+        cliente_id: clienteId,
+        cliente: clienteId,
+        status: "em_analise",
+        origem: origemTexto,
+        destino: destinoTexto,
+        descricao: os.carga?.descricao || os.observacoesGerais || "",
+        peso: Number(os.carga?.peso) || 0,
+        volumes: Number(os.carga?.volumes) || 1,
+        valor_declarado: Number(os.carga?.valorDeclarado) || 0,
+        tipo_carga: os.carga?.tipo || "seca",
+        observacoes: os.observacoesGerais || "",
+        valor_cliente: Number(os.valorCliente) || 0,
+        custo_prestador: Number(os.custoPrestador) || 0,
+        prestador_id: UUID_RE.test(String(os.prestador || "")) ? String(os.prestador) : undefined,
+        veiculo_tipo: os.veiculoTipo || undefined,
+        placa: os.veiculoPlaca || undefined,
+        enderecos: (os.enderecos as any) || [],
+        metadata: {
+          tipo_operacao: os.tipoOperacao || "fracionado",
+          veiculo_sugerido: os.veiculoSugerido,
+        },
+      });
+      if (!resultado.sucesso) {
+        toast.error(`Erro ao duplicar OS: ${resultado.erro || "falha na comunicação"}`);
+        return;
+      }
+      toast.success(`OS duplicada com sucesso${resultado.os_numero ? `: ${resultado.os_numero}` : ""}.`);
+      fetchOrdens();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "erro desconhecido";
+      toast.error(`Erro ao duplicar OS: ${msg}`);
+    }
+  };
+
   // Cancela a OS via UPDATE (não deleta): status → cancelada, prestador
   // liberado e alocações em aberto encerradas. O financeiro é tratado
   // pelos triggers (M109 / cancelamento de escala).
@@ -1579,29 +1643,57 @@ const OrdensServicoLista = () => {
                               <div className="mx-1 h-6 w-px bg-border" />
                             </>
                           )}
-                          <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-slate-100 hover:text-slate-700" title="Histórico da OS" onClick={(e) => { e.stopPropagation(); setOsHistorico(os); }}>
-                            <History className="w-4 h-4"/>
+                          <Button
+                            size="sm"
+                            className="h-8 gap-1.5 bg-[#3B1E6D] px-2.5 text-[11px] font-bold text-white hover:bg-[#2E1065]"
+                            title="Dossiê & Comprovantes"
+                            onClick={(e) => { e.stopPropagation(); setOsComprovantes(os); }}
+                          >
+                            <FileCheck className="w-3.5 h-3.5" /> Dossiê & Comprovantes
                           </Button>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-blue-50 hover:text-blue-600" title="Rastreamento" onClick={(e) => { e.stopPropagation(); setOsRastreamento(os); setShowRastreamento(true); }}>
-                            <LocateFixed className="w-4 h-4"/>
-                          </Button>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-primary/10 hover:text-primary" title="Visualizar" onClick={() => { setOsPreview(os); setShowPreview(true); }}>
-                            <Eye className="w-4 h-4"/>
-                          </Button>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-emerald-50 hover:text-emerald-600" title="Ver comprovantes" onClick={() => setOsComprovantes(os)}>
-                            <FileCheck className="w-4 h-4"/>
-                          </Button>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-orange-50 hover:text-orange-600" title={os.status === "finalizada" || os.status === "cancelada" ? "OS finalizada/cancelada não pode ser editada" : "Editar"} disabled={os.status === "finalizada" || os.status === "cancelada"} onClick={() => { setOsSelecionada(os); setModoForm("editar"); }}>
-                            <Edit className="w-4 h-4"/>
-                          </Button>
-                          {!STATUS_ENCERRADOS.includes(String(os.status)) && (
-                            <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-red-50 hover:text-red-600" title="Cancelar OS" onClick={(e) => { e.stopPropagation(); setOsParaCancelar(os); }}>
-                              <X className="w-4 h-4 text-red-400"/>
-                            </Button>
-                          )}
-                          <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-red-50 hover:text-red-600" title="Excluir" onClick={() => setOsParaExcluir(os)}>
-                            <Trash2 className="w-4 h-4 text-red-400"/>
-                          </Button>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-8 gap-1 px-2 text-[11px] font-bold"
+                                title="Ações"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                Ações <ChevronDown className="w-3.5 h-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-56">
+                              <DropdownMenuItem onClick={() => { setOsPreview(os); setShowPreview(true); }}>
+                                <Eye className="mr-2 h-3.5 w-3.5" /> Visualizar OS
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                disabled={os.status === "finalizada" || os.status === "cancelada"}
+                                title={os.status === "finalizada" || os.status === "cancelada" ? "OS finalizada/cancelada não pode ser editada" : "Editar"}
+                                onClick={() => { if (os.status === "finalizada" || os.status === "cancelada") return; setOsSelecionada(os); setModoForm("editar"); }}
+                              >
+                                <Edit className="mr-2 h-3.5 w-3.5" /> Editar OS
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => { setOsRastreamento(os); setShowRastreamento(true); }}>
+                                <LocateFixed className="mr-2 h-3.5 w-3.5" /> Rastrear na Torre de Controle
+                              </DropdownMenuItem>
+                              <DropdownMenuItem title="Histórico da OS" onClick={() => setOsHistorico(os)}>
+                                <span className="mr-2"><History className="w-4 h-4"/></span> Timeline & Histórico
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => void handleDuplicarOS(os)}>
+                                <Copy className="mr-2 h-3.5 w-3.5" /> Duplicar OS
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              {!STATUS_ENCERRADOS.includes(String(os.status)) && (
+                                <DropdownMenuItem onClick={() => setOsParaCancelar(os)} className="text-amber-700 focus:text-amber-800">
+                                  <XCircle className="mr-2 h-3.5 w-3.5" /> Cancelar OS
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem onClick={() => setOsParaExcluir(os)} className="text-red-600 focus:text-red-700">
+                                <Trash2 className="mr-2 h-3.5 w-3.5" /> Excluir OS
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -1885,7 +1977,7 @@ const OrdensServicoLista = () => {
         <DialogContent className="w-[96vw] max-w-[1600px] h-[94vh] flex flex-col overflow-hidden">
           <DialogHeader className="border-b pb-3 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <FileCheck className="w-5 h-5 text-emerald-600" /> Comprovantes da Entrega
+              <FileCheck className="w-5 h-5 text-emerald-600" /> Dossiê &amp; Comprovantes
             </DialogTitle>
             <p className="text-xs text-muted-foreground">
               OS {osComprovantes?.numero || "—"} · {osComprovantes?.cliente || "—"}
