@@ -21,6 +21,8 @@ export interface PrestadorAprovar {
   nomeCompleto?: string;
   email?: string;
   status?: string;
+  telefone?: string;
+  whatsapp?: string;
 }
 
 interface ResultadoAprovacao {
@@ -56,9 +58,26 @@ const montarConviteWhatsApp = (
       : "Use a senha já cadastrada no App.",
     "",
     "Baixe o aplicativo da Conexão Express e troque a senha no primeiro acesso.",
+    "Dúvidas? Fale com a central: (11) 91325-4847.",
   ];
   return linhas.join("\n");
 };
+
+/** Normaliza o telefone para o formato E.164 do wa.me (55 + DDD + número). */
+const numeroWhatsApp = (prestador: PrestadorAprovar | null): string => {
+  const bruto = String(prestador?.whatsapp || prestador?.telefone || "").replace(/\D/g, "");
+  if (!bruto) return "";
+  return bruto.startsWith("55") ? bruto : `55${bruto}`;
+};
+
+/** Texto simples de credenciais para copiar/colar. */
+const montarCredenciaisTexto = (email: string, senhaTemporaria?: string): string =>
+  [
+    `E-mail de login: ${email}`,
+    senhaTemporaria ? `Senha temporária: ${senhaTemporaria}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
 export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess }: Props) {
   const [emailAcesso, setEmailAcesso] = useState("");
@@ -108,6 +127,31 @@ export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess
     } finally {
       setEnviando(false);
     }
+  };
+
+  const copiarCredenciais = async () => {
+    if (!resultado) return;
+    try {
+      await navigator.clipboard.writeText(
+        montarCredenciaisTexto(resultado.email, resultado.senhaTemporaria),
+      );
+      toast.success("Credenciais copiadas (e-mail e senha).");
+    } catch (error) {
+      console.error("Erro ao copiar credenciais:", error);
+      toast.error("Não foi possível copiar as credenciais.");
+    }
+  };
+
+  const enviarAcessoWhatsApp = () => {
+    if (!resultado) return;
+    const texto = montarConviteWhatsApp(
+      prestador?.nomeCompleto,
+      resultado.email,
+      resultado.senhaTemporaria,
+    );
+    const numero = numeroWhatsApp(prestador);
+    const url = `https://wa.me/${numero}?text=${encodeURIComponent(texto)}`;
+    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const copiarConvite = async () => {
@@ -202,9 +246,24 @@ export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess
               </div>
             </div>
 
-            <Button type="button" className="w-full gap-2" onClick={() => void copiarConvite()}>
-              <MessageCircle className="h-4 w-4" />
-              Copiar Convite para WhatsApp
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <Button type="button" variant="outline" className="gap-2" onClick={() => void copiarCredenciais()}>
+                <Copy className="h-4 w-4" />
+                Copiar Credenciais
+              </Button>
+              <Button
+                type="button"
+                className="gap-2 bg-[#25D366] text-white hover:bg-[#1ebe5b]"
+                onClick={enviarAcessoWhatsApp}
+                title={numeroWhatsApp(prestador) ? "Abrir WhatsApp com login e senha" : "Abrir WhatsApp para escolher o contato"}
+              >
+                <MessageCircle className="h-4 w-4" />
+                Enviar Acesso via WhatsApp
+              </Button>
+            </div>
+            <Button type="button" variant="ghost" size="sm" className="w-full gap-2 text-xs" onClick={() => void copiarConvite()}>
+              <Copy className="h-3.5 w-3.5" />
+              Copiar mensagem completa (WhatsApp)
             </Button>
           </div>
         )}

@@ -639,17 +639,18 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-col items-start gap-1">
-                        {p.origemCadastro === "app_motorista" && normalizarStatusPrestador(p.status) === "analise" && (
+                        {normalizarStatusPrestador(p.status) === "analise" && (
                           <Button
                             size="sm"
                             className="h-7 gap-1 bg-emerald-600 px-2 text-[10px] font-bold text-white hover:bg-emerald-700"
+                            title="Aprovar cadastro, liberar permissões do App e gerar login/senha em 1 clique"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleAprovarPrestador(p);
                             }}
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            Aprovar Prestador
+                            Aprovar &amp; Gerar Acesso
                           </Button>
                         )}
                         <Badge className={`text-[9px] uppercase font-bold px-2 ${STATUS_COR[normalizarStatusPrestador(p.status)] || "bg-gray-100 text-gray-600"}`}>

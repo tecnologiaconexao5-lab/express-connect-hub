@@ -47,16 +47,8 @@ async function obterAccessTokenAtual(): Promise<string | null> {
   }
 }
 
-export async function gerirAcessoPrestador(
-  input: GestaoAcessoPrestadorInput,
-): Promise<GestaoAcessoPrestadorResult> {
-  // Garante um token fresco: o token em memória pode ter expirado e a Edge Function
-  // valida o JWT do usuário (autorizarOperador). Sem isto o invoke devolve 401
-  // "Sessão inválida ou expirada.".
-  const accessToken = await obterAccessTokenAtual();
-  const { data, error } = await supabase.functions.invoke<
-    GestaoAcessoPrestadorResult | GestaoAcessoPrestadorError
-  >("gestao-acesso-prestador", {
+function invocarEdge<T>(input: GestaoAcessoPrestadorInput, accessToken: string | null) {
+  return supabase.functions.invoke<T>("gestao-acesso-prestador", {
     body: {
       acao: input.acao,
       prestador_id: input.prestadorId,
@@ -64,6 +56,37 @@ export async function gerirAcessoPrestador(
     },
     ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
   });
+}
+
+/** Detecta 401 (sessão inválida/expirada) para forçar refresh + retry. */
+function ehNaoAutorizado(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const ctx = (error as { context?: unknown }).context;
+  if (ctx instanceof Response) return ctx.status === 401;
+  const msg = (error as { message?: string }).message || "";
+  return /\b401\b|sess[ãa]o inv[áa]lida|expirad/i.test(msg);
+}
+
+export async function gerirAcessoPrestador(
+  input: GestaoAcessoPrestadorInput,
+): Promise<GestaoAcessoPrestadorResult> {
+  // Garante um token fresco: o token em memória pode ter expirado e a Edge Function
+  // valida o JWT do usuário (autorizarOperador). Sem isto o invoke devolve 401
+  // "Sessão inválida ou expirada.".
+  let accessToken = await obterAccessTokenAtual();
+  type Resposta = GestaoAcessoPrestadorResult | GestaoAcessoPrestadorError;
+  let { data, error } = await invocarEdge<Resposta>(input, accessToken);
+
+  // Retry único: renova a sessão e reenvia com o novo bearer token.
+  if (error && ehNaoAutorizado(error)) {
+    try {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      if (refreshed.session?.access_token) accessToken = refreshed.session.access_token;
+    } catch {
+      // mantém o token atual
+    }
+    ({ data, error } = await invocarEdge<Resposta>(input, accessToken));
+  }
 
   if (error) {
     let responseError = data && "error" in data ? data.error : undefined;

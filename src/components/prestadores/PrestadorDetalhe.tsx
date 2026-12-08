@@ -405,6 +405,47 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     }
   };
 
+  const copiarCredenciaisAcesso = async () => {
+    const texto = [
+      emailAcesso ? `E-mail de login: ${emailAcesso}` : "",
+      senhaTemporaria ? `Senha temporária: ${senhaTemporaria}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (!texto) {
+      toast.error("Gere a credencial antes de copiar.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(texto);
+      toast.success("Credenciais copiadas.");
+    } catch (error: unknown) {
+      console.error("Erro ao copiar credenciais:", error);
+      toast.error("Não foi possível copiar as credenciais.");
+    }
+  };
+
+  const enviarCredenciaisWhatsApp = () => {
+    if (!emailAcesso) {
+      toast.error("Gere a credencial antes de enviar o acesso.");
+      return;
+    }
+    const bruto = String(p.whatsapp || p.telefone || "").replace(/\D/g, "");
+    const numero = bruto ? (bruto.startsWith("55") ? bruto : `55${bruto}`) : "";
+    const primeiroNome = (p.nomeCompleto || "").trim().split(/\s+/)[0] || "Parceiro";
+    const texto = [
+      "*Conexão Express* 🟠",
+      `Olá, ${primeiroNome}! Seu cadastro de prestador foi *aprovado*. 🚚`,
+      "",
+      "*Seu acesso ao App do Motorista:*",
+      `*E-mail:* ${emailAcesso}`,
+      senhaTemporaria ? `*Senha temporária:* ${senhaTemporaria}` : "Use a senha já cadastrada no App.",
+      "",
+      "Baixe o aplicativo da Conexão Express e troque a senha no primeiro acesso.",
+    ].join("\n");
+    window.open(`https://wa.me/${numero}?text=${encodeURIComponent(texto)}`, "_blank", "noopener,noreferrer");
+  };
+
   // === TALENT INTELLIGENCE (perfil, disponibilidade e avaliação situacional) ===
   const [perfilTalento, setPerfilTalento] = useState<PerfilTalentoForm>(perfilTalentoVazio);
   const [disponibilidadeTalento, setDisponibilidadeTalento] = useState<DisponibilidadeTalentoForm[]>([]);
@@ -1538,6 +1579,16 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
         <div className="flex flex-wrap items-center gap-2">
           {p.id && (
             <>
+              {!motoristaAtivo && (statusAcesso === "analise" || contaAcessoExiste !== true) && (
+                <Button
+                  size="sm"
+                  className="gap-1.5 bg-emerald-600 text-white shadow-md shadow-emerald-200 hover:bg-emerald-700"
+                  onClick={() => setModalAprovarOpen(true)}
+                  title="Aprovar cadastro, liberar permissões do App e gerar login/senha em 1 clique"
+                >
+                  <KeyRound className="w-4 h-4" /> Aprovar & Gerar Acesso
+                </Button>
+              )}
               <Button variant="outline" size="sm" className="gap-1.5 border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" onClick={() => void comunicarWhatsAppPrestador()}>
                 <MessageCircle className="w-4 h-4" /> Enviar WhatsApp
               </Button>
@@ -2486,16 +2537,40 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                   A ativação atualiza o status do cadastro, libera o login e gera uma senha temporária exibida somente nesta tela.
                 </p>
                 {senhaTemporaria && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-amber-900">Senha temporária — exibida somente nesta tela</p>
-                      <code className="break-all text-sm text-amber-950">{senhaTemporaria}</code>
-                      <p className="mt-1 text-xs text-amber-800">Compartilhe por canal seguro e solicite a troca no primeiro acesso.</p>
+                  <div className="space-y-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-emerald-700" />
+                      <p className="text-sm font-semibold text-emerald-900">Credencial pronta para envio</p>
                     </div>
-                    <Button type="button" size="sm" variant="outline" className="gap-2" onClick={() => void copiarSenhaTemporaria()}>
-                      <Copy className="h-4 w-4" />
-                      Copiar
-                    </Button>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">E-mail de login</p>
+                        <p className="break-all text-sm font-semibold text-slate-900">{emailAcesso || "—"}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">Senha temporária</p>
+                        <code className="break-all text-sm font-semibold text-amber-900">{senhaTemporaria}</code>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-emerald-800">
+                      Exibida somente nesta tela. Compartilhe por canal seguro e solicite a troca no primeiro acesso.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" size="sm" variant="outline" className="gap-2" onClick={() => void copiarCredenciaisAcesso()}>
+                        <Copy className="h-4 w-4" /> Copiar Credenciais
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="gap-2 bg-[#25D366] text-white hover:bg-[#1ebe5b]"
+                        onClick={enviarCredenciaisWhatsApp}
+                      >
+                        <MessageCircle className="h-4 w-4" /> Enviar Acesso via WhatsApp
+                      </Button>
+                      <Button type="button" size="sm" variant="ghost" className="gap-2 text-xs" onClick={() => void copiarSenhaTemporaria()}>
+                        <Copy className="h-3.5 w-3.5" /> Copiar senha
+                      </Button>
+                    </div>
                   </div>
                 )}
               </CardContent>

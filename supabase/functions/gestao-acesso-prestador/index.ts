@@ -104,30 +104,66 @@ async function autorizarOperador(
 ): Promise<{ tenantIds: string[]; superAdmin: boolean }> {
   const authorization = req.headers.get("Authorization");
   if (!authorization?.startsWith("Bearer ")) throw new HttpError(401, "Sessão não autenticada.");
+  const token = authorization.slice("Bearer ".length).trim();
+  if (!token) throw new HttpError(401, "Sessão não autenticada.");
 
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: authorization } },
-    auth: { persistSession: false },
-  });
-  const { data: userData, error: userError } = await userClient.auth.getUser();
-  if (userError || !userData.user) throw new HttpError(401, "Sessão inválida ou expirada.");
+  // Valida o JWT de forma autoritativa com o service role. Isto evita falsos
+  // 401 "Sessão inválida ou expirada" quando o cliente do usuário não repassa
+  // o header corretamente. Fallback: validação via cliente anon com o token.
+  type AuthUser = {
+    id: string;
+    app_metadata?: Record<string, unknown>;
+    user_metadata?: Record<string, unknown>;
+  };
+  let user: AuthUser | null = null;
+  try {
+    const { data, error } = await admin.auth.getUser(token);
+    if (!error && data.user) user = data.user as AuthUser;
+  } catch {
+    // segue para o fallback
+  }
+  if (!user) {
+    try {
+      const userClient = createClient(url, anonKey, {
+        global: { headers: { Authorization: `Bearer ${token}` } },
+        auth: { persistSession: false },
+      });
+      const { data, error } = await userClient.auth.getUser(token);
+      if (!error && data.user) user = data.user as AuthUser;
+    } catch {
+      // sem sessão válida
+    }
+  }
+  if (!user) throw new HttpError(401, "Sessão inválida ou expirada.");
 
   const { data: memberships, error: membershipError } = await admin
     .from("tenant_usuarios")
     .select("tenant_id, papel")
-    .eq("user_id", userData.user.id)
+    .eq("user_id", user.id)
     .eq("status", "ativo");
   if (membershipError) throw new HttpError(500, "Não foi possível validar as permissões do operador.");
 
   const permitted = (memberships || []).filter((row) =>
     PAPEIS_GESTAO_ACESSO.has(String(row.papel))
   );
-  if (permitted.length === 0) throw new HttpError(403, "Seu perfil não pode gerenciar acessos de prestadores.");
+  if (permitted.length > 0) {
+    return {
+      tenantIds: permitted.map((row) => String(row.tenant_id)),
+      superAdmin: permitted.some((row) => String(row.papel) === "super_admin"),
+    };
+  }
 
-  return {
-    tenantIds: permitted.map((row) => String(row.tenant_id)),
-    superAdmin: permitted.some((row) => String(row.papel) === "super_admin"),
-  };
+  // Fallback para sessões válidas de administradores sem vínculo em
+  // tenant_usuarios (ex.: usuário master criado diretamente no Auth). Usa
+  // apenas app_metadata (controlado pelo servidor) — nunca user_metadata.
+  const papelMeta = String(
+    (user.app_metadata?.papel ?? user.app_metadata?.role ?? "") as unknown,
+  ).toLowerCase();
+  if (papelMeta === "super_admin" || papelMeta === "admin_master") {
+    return { tenantIds: [], superAdmin: true };
+  }
+
+  throw new HttpError(403, "Seu perfil não pode gerenciar acessos de prestadores.");
 }
 
 function normalizarEmail(input: unknown): string {
@@ -260,6 +296,8 @@ serve(async (req) => {
         const { error: activationError } = await admin.from("prestadores")
           .update({
             status: "ativo",
+            status_aprovacao: "aprovado",
+            data_aprovacao: new Date().toISOString().slice(0, 10),
             liberado_app: true,
             metadata: habilitarPermissoesApp(prestador.metadata),
           })
@@ -276,6 +314,7 @@ serve(async (req) => {
           const { error: rollbackError } = await admin.from("prestadores")
             .update({
               status: String(prestador.status || "em_analise"),
+              status_aprovacao: (prestador.status_aprovacao as string | null) ?? null,
               liberado_app: prestador.liberado_app === true,
             })
             .eq("id", input.prestador_id);
@@ -297,6 +336,8 @@ serve(async (req) => {
         const { error: activationError } = await admin.from("prestadores")
           .update({
             status: "ativo",
+            status_aprovacao: "aprovado",
+            data_aprovacao: new Date().toISOString().slice(0, 10),
             liberado_app: true,
             auth_user_id: novoAuthUserId,
             metadata: habilitarPermissoesApp(prestador.metadata),
