@@ -7,10 +7,14 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  ShieldAlert,
   Trash2,
   XCircle,
   CheckCircle2,
   Eye,
+  Paperclip,
+  Upload,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
@@ -43,6 +47,18 @@ import {
   type StatusHomologacao,
   type StatusValidacaoDocumento,
 } from "@/services/prestadores/homologacaoPrestadorService";
+import {
+  CATEGORIA_HOMOLOG_LABEL,
+  CHECKLIST_HOMOLOGACAO_17,
+  HOMOLOGACAO_TOTAL_ITENS,
+  avaliarHomologacao,
+  garantirItensHomologacao,
+  salvarItemHomologacao,
+  uploadAnexoHomologacao,
+  urlAssinadaHomologacao,
+  type HomologCategoria,
+  type HomologItemRow,
+} from "@/services/prestadores/homologacaoAgregadoService";
 
 interface Props {
   prestadorId: string;
@@ -88,10 +104,14 @@ export default function PrestadorHomologacaoTab({ prestadorId }: Props) {
   const [status, setStatus] = useState<StatusHomologacao>("pendente");
   const [validadeAte, setValidadeAte] = useState<string>("");
   const [requisitos, setRequisitos] = useState<string>("");
+  const [homologItens, setHomologItens] = useState<HomologItemRow[]>([]);
+  const [homologCarregando, setHomologCarregando] = useState(false);
+  const [enviandoAnexo, setEnviandoAnexo] = useState<string | null>(null);
 
   const carregar = useCallback(async () => {
     if (!prestadorId) return;
     setLoading(true);
+    setHomologCarregando(true);
     try {
       const [docs, homs] = await Promise.all([
         listarDocumentosPrestador(prestadorId),
@@ -99,8 +119,12 @@ export default function PrestadorHomologacaoTab({ prestadorId }: Props) {
       ]);
       setDocumentos(docs);
       setHomologacoes(homs);
+      // Garante os 17 itens-base e carrega o checklist interativo.
+      const itens = await garantirItensHomologacao(prestadorId);
+      setHomologItens(itens);
     } finally {
       setLoading(false);
+      setHomologCarregando(false);
     }
   }, [prestadorId]);
 
@@ -136,6 +160,58 @@ export default function PrestadorHomologacaoTab({ prestadorId }: Props) {
       homologados: homologacoes.filter((h) => h.status === "homologado").length,
     };
   }, [documentos, homologacoes]);
+
+  const avaliacaoHomolog = useMemo(() => avaliarHomologacao(homologItens, true), [homologItens]);
+
+  async function persistirHomologItem(row: HomologItemRow, patch: Partial<HomologItemRow>) {
+    const merged = { ...row, ...patch } as HomologItemRow;
+    setHomologItens((prev) => prev.map((r) => (r.codigo_item === row.codigo_item ? merged : r)));
+    try {
+      await salvarItemHomologacao({
+        id: row.id,
+        prestador_id: prestadorId,
+        categoria: merged.categoria,
+        codigo_item: merged.codigo_item,
+        titulo: merged.titulo,
+        concluido: merged.concluido,
+        anexo_url: merged.anexo_url,
+        data_validade: merged.data_validade,
+        conferido_por: merged.conferido_por,
+        conferido_em: merged.conferido_em,
+        observacao: merged.observacao,
+      });
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Falha ao salvar item do checklist.");
+    }
+  }
+
+  function alternarConcluido(row: HomologItemRow) {
+    void persistirHomologItem(row, {
+      concluido: !row.concluido,
+      conferido_em: !row.concluido ? new Date().toISOString() : null,
+    });
+  }
+
+  async function anexarItemHomolog(row: HomologItemRow, file: File | null) {
+    if (!file) return;
+    setEnviandoAnexo(row.codigo_item);
+    try {
+      const path = await uploadAnexoHomologacao(prestadorId, row.codigo_item, file);
+      await persistirHomologItem(row, { anexo_url: path });
+      toast.success("Anexo enviado.");
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Falha no upload do anexo.");
+    } finally {
+      setEnviandoAnexo(null);
+    }
+  }
+
+  async function abrirAnexoHomolog(path: string | null) {
+    if (!path) return;
+    const url = await urlAssinadaHomologacao(path);
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
+    else toast.error("Não foi possível abrir o anexo.");
+  }
 
   async function visualizarDocumento(doc: DocumentoPrestadorApp) {
     const path = doc.arquivo_path || doc.url;
@@ -237,6 +313,126 @@ export default function PrestadorHomologacaoTab({ prestadorId }: Props) {
         <Resumo label="Vencidos" valor={resumo.vencidos} tone="bg-red-50 text-red-800 border-red-200" alerta={resumo.vencidos > 0} />
         <Resumo label="Modalidades homologadas" valor={resumo.homologados} tone="bg-emerald-50 text-emerald-800 border-emerald-200" />
       </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <div>
+            <CardTitle className="text-base flex items-center gap-2"><ShieldCheck className="w-4 h-4" /> Checklist de Homologação</CardTitle>
+            <CardDescription>Checklist interativo do agregado — 17 itens em 4 grupos. Anexe arquivos, informe validade e o responsável pela conferência.</CardDescription>
+          </div>
+          <div className="text-right">
+            <p className="text-2xl font-black text-slate-800">{avaliacaoHomolog.concluidos}/{HOMOLOGACAO_TOTAL_ITENS}</p>
+            <p className="text-[10px] uppercase font-semibold text-slate-400">concluídos</p>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className={`h-full transition-all ${avaliacaoHomolog.concluidos === HOMOLOGACAO_TOTAL_ITENS ? "bg-emerald-500" : "bg-primary"}`}
+              style={{ width: `${Math.round((avaliacaoHomolog.concluidos / HOMOLOGACAO_TOTAL_ITENS) * 100)}%` }}
+            />
+          </div>
+
+          {avaliacaoHomolog.vencidos.length > 0 && (
+            <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Documentação vencida</p>
+                <p>{avaliacaoHomolog.vencidos.map((v) => v.titulo).join(" · ")}</p>
+              </div>
+            </div>
+          )}
+
+          {homologCarregando && homologItens.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-4"><Loader2 className="w-4 h-4 animate-spin inline mr-2" /> Carregando checklist...</p>
+          ) : (
+            (["identificacao", "documentacao", "veiculo", "integracao"] as HomologCategoria[]).map((cat) => {
+              const defs = CHECKLIST_HOMOLOGACAO_17.filter((d) => d.categoria === cat);
+              const mapa = new Map(homologItens.map((r) => [r.codigo_item, r]));
+              const feitos = defs.filter((d) => mapa.get(d.codigo_item)?.concluido).length;
+              return (
+                <div key={cat} className="space-y-2">
+                  <div className="flex items-center justify-between border-b pb-1">
+                    <h5 className="text-xs font-bold uppercase tracking-wider text-slate-600">{CATEGORIA_HOMOLOG_LABEL[cat]}</h5>
+                    <Badge variant="outline" className={feitos === defs.length ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-slate-100 text-slate-600 border-slate-200"}>
+                      {feitos}/{defs.length}
+                    </Badge>
+                  </div>
+                  {defs.map((def) => {
+                    const row = mapa.get(def.codigo_item);
+                    if (!row) {
+                      return <p key={def.codigo_item} className="text-xs text-slate-400 italic">{def.titulo} — aguardando criação do item.</p>;
+                    }
+                    const vencido = row.data_validade ? new Date(`${row.data_validade}T23:59:59`) < new Date() : false;
+                    return (
+                      <div key={def.codigo_item} className={`rounded-lg border p-2.5 ${row.concluido ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200 bg-white"}`}>
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={row.concluido}
+                            onClick={() => alternarConcluido(row)}
+                            className={`mt-0.5 w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${row.concluido ? "bg-emerald-500 border-emerald-600 text-white" : "border-slate-300 bg-white hover:border-emerald-400"}`}
+                          >
+                            {row.concluido && <CheckCircle2 className="w-3.5 h-3.5" />}
+                          </button>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className={`text-xs font-semibold ${row.concluido ? "text-emerald-800" : "text-slate-800"}`}>{def.titulo}</span>
+                              {vencido && <Badge variant="outline" className="bg-red-100 text-red-700 border-red-200 text-[9px]">Vencido</Badge>}
+                              {row.anexo_url && (
+                                <button type="button" onClick={() => void abrirAnexoHomolog(row.anexo_url)} className="text-[10px] text-blue-600 inline-flex items-center gap-0.5 hover:underline">
+                                  <ExternalLink className="w-3 h-3" /> Ver anexo
+                                </button>
+                              )}
+                            </div>
+                            <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <Input
+                                type="date"
+                                aria-label="Data de validade"
+                                className="h-8 text-xs"
+                                value={row.data_validade || ""}
+                                onChange={(e) => void persistirHomologItem(row, { data_validade: e.target.value || null })}
+                              />
+                              <Input
+                                className="h-8 text-xs"
+                                placeholder="Responsável pela conferência"
+                                value={row.conferido_por || ""}
+                                onChange={(e) => void persistirHomologItem(row, { conferido_por: e.target.value || null })}
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <label className={`h-8 inline-flex items-center justify-center gap-1 rounded-md border px-2 text-[11px] font-semibold cursor-pointer ${row.anexo_url ? "border-emerald-200 text-emerald-700 bg-emerald-50" : "border-slate-300 text-slate-600 hover:bg-slate-50"}`}>
+                                  {enviandoAnexo === row.codigo_item ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                                  {row.anexo_url ? "Substituir" : "Anexar"}
+                                  <input
+                                    type="file"
+                                    className="hidden"
+                                    accept="image/*,application/pdf"
+                                    onChange={(e) => void anexarItemHomolog(row, e.target.files?.[0] || null)}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                            {row.concluido && row.conferido_em && (
+                              <p className="text-[10px] text-slate-400 mt-1">Conferido em {formatarDataHoraBR(row.conferido_em)}</p>
+                            )}
+                            <Input
+                              className="h-8 text-xs mt-1"
+                              placeholder="Observação"
+                              value={row.observacao || ""}
+                              onChange={(e) => void persistirHomologItem(row, { observacao: e.target.value || null })}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">

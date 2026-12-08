@@ -1,8 +1,11 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { format, addDays, startOfWeek, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, differenceInDays } from "date-fns";
 import { ptBR } from "date-fns/locale";
-import { Calendar as CalendarIcon, Filter, Search, Plus, MapPin, Truck, Smartphone, Check, ChevronLeft, ChevronRight, MessageCircle, FileText, Download, Wallet, Clock, DollarSign, Percent, Activity, AlertTriangle, AlertCircle, CheckCircle, History, ExternalLink, Play, Edit, Package, BarChart3, Trash2, Hash } from "lucide-react";
+import { Calendar as CalendarIcon, Filter, Search, Plus, MapPin, Truck, Smartphone, Check, ChevronLeft, ChevronRight, MessageCircle, FileText, Download, Wallet, Clock, DollarSign, Percent, Activity, AlertTriangle, AlertCircle, CheckCircle, History, ExternalLink, Play, Edit, Package, BarChart3, Trash2, Hash, ClipboardList, ShieldAlert, Loader2 } from "lucide-react";
 import { AlocacaoCancelamentoModal } from "./escala/AlocacaoCancelamentoModal";
+import ChecklistModelosModal from "./ChecklistModelosModal";
+import { buscarModeloVigente, type ChecklistModelo } from "@/services/checklists/checklistModeloService";
+import { listarItensHomologacao, avaliarHomologacao, type AvaliacaoHomologacao } from "@/services/prestadores/homologacaoAgregadoService";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -476,6 +479,12 @@ export default function EscalaLista() {
   const [alocacoesAnaliticas, setAlocacoesAnaliticas] = useState<any[]>([]);
   const [loadingAnaliticos, setLoadingAnaliticos] = useState(false);
 
+  // Checklists: construtor de modelos por cliente + autolink + trava de homologação.
+  const [modelosChecklistOpen, setModelosChecklistOpen] = useState(false);
+  const [modeloVigente, setModeloVigente] = useState<ChecklistModelo | null>(null);
+  const [homologAvaliacao, setHomologAvaliacao] = useState<AvaliacaoHomologacao | null>(null);
+  const [homologLoading, setHomologLoading] = useState(false);
+
   // D15: Realtime subscription para atualização automática da escala
   useEscalaRealtime(() => {
     loadAlocacoes();
@@ -487,7 +496,7 @@ export default function EscalaLista() {
       try {
         const { data, error } = await supabase
           .from("prestadores")
-          .select("id, nome_completo, cpf_cnpj, telefone, whatsapp, veiculos(tipo, tipo_veiculo, placa), status, regiao_principal, valor_diaria, valor_saida, fixo_mensal, franquia_km, valor_km")
+          .select("id, nome_completo, cpf_cnpj, telefone, whatsapp, tipo_parceiro, veiculos(tipo, tipo_veiculo, placa), status, regiao_principal, valor_diaria, valor_saida, fixo_mensal, franquia_km, valor_km")
           .eq("status", "ativo");
         
         if (error) throw error;
@@ -501,6 +510,7 @@ export default function EscalaLista() {
           veiculo: p.veiculos && p.veiculos.length > 0 ? (p.veiculos[0].tipo_veiculo || p.veiculos[0].tipo || '') : '',
           placa: p.veiculos && p.veiculos.length > 0 ? p.veiculos[0].placa : '',
           regiao: p.regiao_principal || "Sem região",
+          tipoParceiro: (p.tipo_parceiro || "").toLowerCase(),
           status: "disponivel",
           avatar: p.nome_completo ? p.nome_completo.substring(0,2).toUpperCase() : "PR",
           financeiro_real: {
@@ -1060,6 +1070,11 @@ export default function EscalaLista() {
     if (conflitoAgenda) {
       return toast.error("Conflito de agenda: este prestador já possui alocação ativa nesta data/turno.");
     }
+
+    // Trava de homologação do agregado: bloqueia se há documento vencido ou item pendente.
+    if (homologAvaliacao?.bloqueante) {
+      return toast.error(`Bloqueado: ${homologAvaliacao.motivo || "homologação pendente"}. Regularize na aba Homologação do prestador.`);
+    }
     
     // ESCALA-E2E-08D — FAIL-SAFE: se há cliente + veículo válido e a tabela está NULL no
     // estado, reconsulta UMA vez antes de bloquear. Usa o resultado REAL (sem ajuste
@@ -1233,6 +1248,9 @@ export default function EscalaLista() {
         tempoFimCarregamento,
         tempoSaidaRua,
         tempoFinalizacaoEntregas,
+        checklist_modelo_id: modeloVigente?.id || null,
+        checklist_modelo_nome: modeloVigente?.nome || null,
+        checklist_modelo_versao: modeloVigente?.versao || null,
         faturamento: {
           tabela_id: tabelaEfetiva?.id || null,
           nome_tabela: tabelaEfetiva?.nome || 'Sem Tabela',
@@ -1641,6 +1659,33 @@ export default function EscalaLista() {
     }) || null;
   }, [alocacoes, novoPrestadorId, dataAlocacaoModal, novoTurno, alocacaoEmEdicao]);
 
+  // Autolink do modelo de checklist VIGENTE do cliente selecionado (Cliente/Unidade/Tipo).
+  useEffect(() => {
+    if (!modalOpen || !novoClienteId) { setModeloVigente(null); return; }
+    let ativo = true;
+    buscarModeloVigente(novoClienteId, undefined, prestadorVeiculo?.tipo_veiculo || undefined)
+      .then((res) => { if (ativo) setModeloVigente(res?.modelo || null); })
+      .catch(() => { if (ativo) setModeloVigente(null); });
+    return () => { ativo = false; };
+  }, [modalOpen, novoClienteId, prestadorVeiculo?.tipo_veiculo]);
+
+  // Trava operacional: homologação do agregado (doc. vencido / itens pendentes).
+  useEffect(() => {
+    if (!modalOpen || !novoPrestadorId) { setHomologAvaliacao(null); return; }
+    let ativo = true;
+    setHomologLoading(true);
+    listarItensHomologacao(novoPrestadorId)
+      .then((rows) => {
+        if (!ativo) return;
+        const prest = prestadores.find((p) => p.id === novoPrestadorId);
+        const isAgregado = (prest?.tipoParceiro || "").toLowerCase() === "agregado";
+        setHomologAvaliacao(avaliarHomologacao(rows, isAgregado));
+      })
+      .catch(() => { if (ativo) setHomologAvaliacao(null); })
+      .finally(() => { if (ativo) setHomologLoading(false); });
+    return () => { ativo = false; };
+  }, [modalOpen, novoPrestadorId, prestadores]);
+
   return (
     <div className="flex flex-col h-[calc(100vh-80px)] bg-slate-50">
        {/* Unified Header & Filters */}
@@ -1649,8 +1694,9 @@ export default function EscalaLista() {
              <h3 className="font-bold text-slate-800 text-base flex items-center gap-2">
                <CalendarIcon className="w-5 h-5 text-primary"/> Programação Operacional
              </h3>
-             <div className="flex items-center gap-2 flex-wrap">
-                <Button variant="outline" size="sm" className="gap-1 text-xs h-8" onClick={handleGerarEscalaAutomatica}><Truck className="w-3.5 h-3.5"/> Gerar Programação</Button>
+              <div className="flex items-center gap-2 flex-wrap">
+                 <Button variant="outline" size="sm" className="gap-1 text-xs h-8" onClick={() => setModelosChecklistOpen(true)}><ClipboardList className="w-3.5 h-3.5"/> Modelos de Checklist</Button>
+                 <Button variant="outline" size="sm" className="gap-1 text-xs h-8" onClick={handleGerarEscalaAutomatica}><Truck className="w-3.5 h-3.5"/> Gerar Programação</Button>
                 <Button variant="outline" size="sm" className="gap-1 text-xs h-8" onClick={handleExportPDF}><Download className="w-3.5 h-3.5"/> Exportar PDF</Button>
                 <Button size="sm" className="gap-1 text-xs h-8 bg-orange-500 hover:bg-orange-600 text-white" onClick={handleIncluirLote}><DollarSign className="w-3.5 h-3.5"/> Incluir Lote</Button>
                 <Button size="sm" className="gap-1 text-xs h-8" onClick={() => { setDataAlocacaoModal(format(new Date(), 'yyyy-MM-dd')); handleCellClick("", new Date()); setModalOpen(true); }}><Plus className="w-3.5 h-3.5"/> Alocar</Button>
@@ -2338,6 +2384,33 @@ export default function EscalaLista() {
                            Este prestador já possui alocação ativa nesta data/turno. Escolha outra data/turno ou edite a alocação existente para evitar dupla alocação.
                          </span>
                        </div>
+                     </div>
+                   )}
+                   {homologLoading && novoPrestadorId && (
+                     <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                       <Loader2 className="w-3 h-3 animate-spin" /> Verificando homologação do prestador...
+                     </div>
+                   )}
+                   {homologAvaliacao?.bloqueante && (
+                     <div className="p-3 bg-red-50 rounded-xl border-2 border-red-300 flex gap-2 items-start">
+                       <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                       <div className="flex flex-col">
+                         <span className="font-bold text-red-800 text-xs">Homologação bloqueante</span>
+                         <span className="text-[10px] text-red-700">{homologAvaliacao.motivo}. Regularize a aba Homologação do prestador para escalar.</span>
+                         {homologAvaliacao.vencidos.length > 0 && (
+                           <ul className="mt-1 list-disc list-inside text-[10px] text-red-700">
+                             {homologAvaliacao.vencidos.map((v) => (
+                               <li key={v.codigo_item}>{v.titulo} — venceu em {v.data_validade}</li>
+                             ))}
+                           </ul>
+                         )}
+                         <span className="text-[9px] text-red-500 mt-1">Progresso: {homologAvaliacao.concluidos}/{homologAvaliacao.total}</span>
+                       </div>
+                     </div>
+                   )}
+                   {modeloVigente && (
+                     <div className="p-2.5 bg-indigo-50 rounded-lg border border-indigo-200 text-[11px] text-indigo-800 flex items-center gap-1.5">
+                       <ClipboardList className="w-3.5 h-3.5 shrink-0" /> Checklist do cliente: <strong className="truncate">{modeloVigente.nome}</strong> (v{modeloVigente.versao})
                      </div>
                    )}
                   <div className="space-y-1">
@@ -4050,6 +4123,11 @@ export default function EscalaLista() {
         alocacaoId={selectedPodAlocacao || ""}
         open={showPODModal}
         onOpenChange={(open) => { if (!open) { setShowPODModal(false); setSelectedPodAlocacao(null); } }}
+      />
+
+      <ChecklistModelosModal
+        open={modelosChecklistOpen}
+        onOpenChange={setModelosChecklistOpen}
       />
     </div>
   );
