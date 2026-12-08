@@ -96,6 +96,89 @@ const CORES_STATUS: any = {
   indisponivel: "bg-slate-100 text-slate-500 hover:bg-slate-200 border-slate-200",
 };
 
+/**
+ * Prefixos de registros técnicos de teste/homologação que NÃO devem aparecer
+ * nas listas/grade operacionais (ex.: M48_, "REC08 E2E"). Fonte única de verdade
+ * para o filtro aplicado no Controle Diário, Fila/Pátio e Indicadores/Gráficos.
+ */
+const PREFIXOS_REGISTRO_TESTE = ["M48_", "REC08 E2E", "REC08_E2E", "REC08-E2E"];
+
+/** Detecta registros técnicos de teste a partir dos campos visíveis da alocação. */
+function ehRegistroTeste(a: any): boolean {
+  if (!a) return false;
+  const campos = [
+    a.clienteNome,
+    a.prestadorNome,
+    a.os,
+    a.osNumero,
+    a.origem,
+    a.destino,
+    a.metadata?.numeroOC,
+    a.metadata?.observacaoCliente,
+    a.metadata?.instrucoesPrestador,
+    a.observacoes,
+  ];
+  const texto = campos.filter(Boolean).join(" ").toUpperCase();
+  return PREFIXOS_REGISTRO_TESTE.some((p) => texto.includes(p.toUpperCase()));
+}
+
+/**
+ * Mapeia uma linha bruta de `alocacoes_escala` para o objeto de domínio usado pela
+ * Programação Operacional. Fonte única para a carga do mês e para a carga analítica
+ * (Indicadores/Gráficos), garantindo os mesmos campos reais em ambos os fluxos.
+ */
+function mapAlocacaoRow(r: any) {
+  const prestNome = r.prestadores?.nome_completo || r.metadata?.prestadorNome || "";
+  const cliNome = r.clientes?.nome_fantasia || r.metadata?.clienteNome || "";
+  const meta = r.metadata || {};
+  const valorBase = Number(r.valor_fixo ?? meta.totals?.valorBase ?? 0);
+  const adicionais = Number(r.valor_adicional ?? meta.totals?.totalAdicionais ?? 0);
+  // A31-J1.12 — contrato oficial: valor_desconto = cliente; valor_desconto_prestador = prestador.
+  const descontoPrestador = Number(r.valor_desconto_prestador || r.valor_desconto || meta.totals?.totalDescontos || 0);
+  const descontoCliente = Number(r.valor_desconto || 0);
+  const total = Number(r.valor_total ?? (valorBase + adicionais - descontoPrestador));
+  const origem = r.origem || meta.origem || "";
+  const destino = r.destino || meta.destino || "";
+  return {
+    id: r.id,
+    prestadorId: r.prestador_id,
+    prestadorNome: prestNome,
+    clienteId: r.cliente_id,
+    clienteNome: cliNome,
+    data: (r.data_escala && r.data_escala.includes("T") ? r.data_escala.split("T")[0] : r.data_escala) + "T12:00:00",
+    turno: r.turno,
+    status: r.status,
+    statusPagamento: r.status_pagamento,
+    os: meta.os || "",
+    osNumero: r.ordens_servico?.numero || meta.os || "",
+    osId: r.ordem_servico_id || meta.ordem_servico_id || "",
+    horarioInicio: meta.horarioInicio || "",
+    horarioFim: meta.horarioFim || "",
+    kmInicial: meta.kmInicial || 0,
+    kmFinal: meta.kmFinal || 0,
+    // Rota real (origem/destino) + região do prestador para Controle Diário/Fila/Pátio.
+    origem,
+    destino,
+    regiao: r.prestadores?.regiao_principal || origem || "",
+    // Tempos operacionais REAIS persistidos no metadata (nunca inventados).
+    tempoChegadaPatio: meta.tempoChegadaPatio || "",
+    tempoInicioCarregamento: meta.tempoInicioCarregamento || "",
+    tempoFimCarregamento: meta.tempoFimCarregamento || "",
+    tempoSaidaRua: meta.tempoSaidaRua || "",
+    tempoFinalizacaoEntregas: meta.tempoFinalizacaoEntregas || "",
+    prestadorVeiculo: { tipo_veiculo: r.tipo_veiculo, placa: r.placa },
+    financeiro: meta.financeiro || {},
+    descontoPrestador,
+    descontoCliente,
+    // Valores reais para Indicadores/Gráficos (faturamento cliente × repasse prestador).
+    receitaCliente: Number(meta.totals?.cliente?.total ?? r.valor_frete ?? 0),
+    repasse: Number(meta.totals?.prestador?.total ?? r.valor_total ?? total ?? 0),
+    kmRodados: Number(r.km_realizados ?? meta.km?.rodados ?? Math.max((Number(meta.kmFinal) || 0) - (Number(meta.kmInicial) || 0), 0)),
+    totals: { valorBase, totalAdicionais: adicionais, totalDescontos: descontoPrestador, total },
+    metadata: meta,
+  };
+}
+
 export default function EscalaLista() {
   const { podeVerMargem } = usePermissaoFinanceira();
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -144,17 +227,18 @@ export default function EscalaLista() {
   const [regraEspecialAtiva, setRegraEspecialAtiva] = useState(false);
   const [loadingTabelaValores, setLoadingTabelaValores] = useState(false);
   const [novoTipo, setNovoTipo] = useState("reserva");
-  const [horarioInicio, setHorarioInicio] = useState("08:00");
-  const [horarioFim, setHorarioFim] = useState("18:00");
+  const [horarioInicio, setHorarioInicio] = useState("");
+  const [horarioFim, setHorarioFim] = useState("");
   const [kmInicial, setKmInicial] = useState<number>(0);
   const [kmFinal, setKmFinal] = useState<number>(0);
   const [statusOperacional, setStatusOperacional] = useState("planejado");
   const [observacaoOperacional, setObservacaoOperacional] = useState("");
-  const [tempoChegadaPatio, setTempoChegadaPatio] = useState("07:45");
-  const [tempoInicioCarregamento, setTempoInicioCarregamento] = useState("08:15");
-  const [tempoFimCarregamento, setTempoFimCarregamento] = useState("09:00");
-  const [tempoSaidaRua, setTempoSaidaRua] = useState("09:15");
-  const [tempoFinalizacaoEntregas, setTempoFinalizacaoEntregas] = useState("17:30");
+  // Tempos operacionais começam VAZIOS — só exibem valores reais (metadata/App).
+  const [tempoChegadaPatio, setTempoChegadaPatio] = useState("");
+  const [tempoInicioCarregamento, setTempoInicioCarregamento] = useState("");
+  const [tempoFimCarregamento, setTempoFimCarregamento] = useState("");
+  const [tempoSaidaRua, setTempoSaidaRua] = useState("");
+  const [tempoFinalizacaoEntregas, setTempoFinalizacaoEntregas] = useState("");
   // A31-H — tempos operacionais REAIS derivados dos eventos do App (eventos_oficiais)
   const [temposReais, setTemposReais] = useState<TemposOperacionaisReais | null>(null);
   const [novaOrigem, setNovaOrigem] = useState("");
@@ -387,6 +471,11 @@ export default function EscalaLista() {
   const [alocacoes, setAlocacoes] = useState<any[]>([]);
   const [listaClientes, setListaClientes] = useState<any[]>([]);
 
+  // Indicadores/Gráficos — janela analítica independente (7d/30d/90d/180d)
+  const [periodoIndicadores, setPeriodoIndicadores] = useState<7 | 30 | 90 | 180>(30);
+  const [alocacoesAnaliticas, setAlocacoesAnaliticas] = useState<any[]>([]);
+  const [loadingAnaliticos, setLoadingAnaliticos] = useState(false);
+
   // D15: Realtime subscription para atualização automática da escala
   useEscalaRealtime(() => {
     loadAlocacoes();
@@ -461,8 +550,9 @@ export default function EscalaLista() {
             id, data_escala, status, status_pagamento, turno, tipo_veiculo, placa,
             valor_fixo, valor_frete, valor_pedagio, valor_combustivel, valor_ajudante,
             valor_adicional, valor_desconto, valor_desconto_prestador, valor_total, km_realizados, metadata, observacoes,
+            origem, destino,
             prestador_id, cliente_id, ordem_servico_id,
-            prestadores!prestador_id!left(id, nome_completo),
+            prestadores!prestador_id!left(id, nome_completo, regiao_principal),
             clientes!cliente_id!left(id, nome_fantasia),
             ordens_servico!ordem_servico_id!left(id, numero)
           `)
@@ -472,41 +562,7 @@ export default function EscalaLista() {
 
         if (!error && data) {
           if (data.length > 0) {
-            const mapped = data.map((r: any) => {
-              const prestNome = r.prestadores?.nome_completo || r.metadata?.prestadorNome || '';
-              const cliNome = r.clientes?.nome_fantasia || r.metadata?.clienteNome || '';
-              const meta = r.metadata || {};
-              const valorBase = Number(r.valor_fixo ?? meta.totals?.valorBase ?? 0);
-              const adicionais = Number(r.valor_adicional ?? meta.totals?.totalAdicionais ?? 0);
-              // A31-J1.12 — contrato oficial: valor_desconto = cliente; valor_desconto_prestador = prestador.
-              const descontoPrestador = Number(r.valor_desconto_prestador || r.valor_desconto || meta.totals?.totalDescontos || 0);
-              const descontoCliente = Number(r.valor_desconto || 0);
-              const total = Number(r.valor_total ?? (valorBase + adicionais - descontoPrestador));
-              return {
-                id: r.id,
-                prestadorId: r.prestador_id,
-                prestadorNome: prestNome,
-                clienteId: r.cliente_id,
-                clienteNome: cliNome,
-                data: (r.data_escala && r.data_escala.includes('T') ? r.data_escala.split('T')[0] : r.data_escala) + 'T12:00:00',
-                turno: r.turno,
-                status: r.status,
-                statusPagamento: r.status_pagamento,
-                os: meta.os || '',
-                osNumero: r.ordens_servico?.numero || meta.os || '',
-                osId: r.ordem_servico_id || meta.ordem_servico_id || '',
-                horarioInicio: meta.horarioInicio || '',
-                horarioFim: meta.horarioFim || '',
-                kmInicial: meta.kmInicial || 0,
-                kmFinal: meta.kmFinal || 0,
-                prestadorVeiculo: { tipo_veiculo: r.tipo_veiculo, placa: r.placa },
-                financeiro: meta.financeiro || {},
-                descontoPrestador,
-                descontoCliente,
-                totals: { valorBase, totalAdicionais: adicionais, totalDescontos: descontoPrestador, total },
-                metadata: meta,
-              };
-            });
+            const mapped = data.map(mapAlocacaoRow);
             console.log("[DEBUG] loadAlocacoes retornou:", mapped.length, "registros", mapped);
             setAlocacoes(mapped);
           } else {
@@ -523,6 +579,41 @@ export default function EscalaLista() {
         try { setAlocacoes(JSON.parse(saved)); } catch (e) {}
       }
     }, []);
+
+  // Carrega dados analíticos REAIS da janela selecionada (Indicadores/Gráficos).
+  // Independente do filtro mensal da grade — respeita o período 7/30/90/180 dias.
+  const loadAlocacoesAnaliticas = useCallback(async (dias: number) => {
+    setLoadingAnaliticos(true);
+    try {
+      const inicio = format(addDays(new Date(), -dias), 'yyyy-MM-dd');
+      const { data, error } = await supabase
+        .from('alocacoes_escala')
+        .select(`
+          id, data_escala, status, status_pagamento, turno, tipo_veiculo, placa,
+          valor_fixo, valor_frete, valor_pedagio, valor_combustivel, valor_ajudante,
+          valor_adicional, valor_desconto, valor_desconto_prestador, valor_total, km_realizados, metadata, observacoes,
+          origem, destino,
+          prestador_id, cliente_id, ordem_servico_id,
+          prestadores!prestador_id!left(id, nome_completo, regiao_principal),
+          clientes!cliente_id!left(id, nome_fantasia),
+          ordens_servico!ordem_servico_id!left(id, numero)
+        `)
+        .gte('data_escala', inicio)
+        .order('data_escala', { ascending: true });
+      if (!error && data) {
+        setAlocacoesAnaliticas(data.map(mapAlocacaoRow).filter((a: any) => !ehRegistroTeste(a)));
+      }
+    } catch (e) {
+      console.warn('Erro ao carregar indicadores analíticos:', e);
+      setAlocacoesAnaliticas([]);
+    } finally {
+      setLoadingAnaliticos(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAlocacoesAnaliticas(periodoIndicadores);
+  }, [periodoIndicadores, loadAlocacoesAnaliticas]);
 
   const diasPeriodo = useMemo(() => {
     let start = currentDate;
@@ -590,6 +681,12 @@ export default function EscalaLista() {
     });
   }, [alocacoes, filtroCliente, filtroStatus]);
 
+  // Registros operacionais exibíveis — sem os dados técnicos de teste/homologação.
+  const alocacoesOperacionais = useMemo(
+    () => alocacoesFiltradas.filter(a => !ehRegistroTeste(a)),
+    [alocacoesFiltradas]
+  );
+
   const prestadoresFiltrados = useMemo(() => {
     return prestadores.filter(p => {
       const matchNome = p.nome.toLowerCase().includes(filtroNome.toLowerCase()) ||
@@ -611,8 +708,13 @@ export default function EscalaLista() {
   }, [prestadores, filtroNome, filtroVeiculo, filtroCliente, filtroStatus, alocacoesFiltradas, diasPeriodo]);
 
   const listaControleDiario = useMemo(() => {
-    return alocacoesFiltradas.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data))));
-  }, [alocacoesFiltradas, diasPeriodo]);
+    return alocacoesOperacionais.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data))));
+  }, [alocacoesOperacionais, diasPeriodo]);
+
+  // Fila e Pátio — mesma janela de dias da grade, sem registros técnicos de teste.
+  const listaFilaPatio = useMemo(() => {
+    return alocacoesOperacionais.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data))));
+  }, [alocacoesOperacionais, diasPeriodo]);
 
 
 
@@ -654,8 +756,8 @@ export default function EscalaLista() {
       setNovaOS(existing.osNumero || existing.os || "");
       setNovaOSId(existing.osId || existing.metadata?.ordem_servico_id || "");
       setNumeroOC(existing.metadata?.numeroOC || "");
-      setHorarioInicio(existing.horarioInicio || "08:00");
-      setHorarioFim(existing.horarioFim || "18:00");
+      setHorarioInicio(existing.horarioInicio || "");
+      setHorarioFim(existing.horarioFim || "");
       // A31-J1.12 — reabertura sob o contrato oficial: campo Cliente carrega
       // valor_desconto (como ajuste negativo); campo Prestador carrega
       // valor_desconto_prestador (fallback legado para valor_desconto).
@@ -678,15 +780,12 @@ export default function EscalaLista() {
       else setKmInicial(0);
       if (existing.kmFinal !== undefined) setKmFinal(existing.kmFinal);
       else setKmFinal(0);
-      if (existing.tempoChegadaPatio !== undefined) setTempoChegadaPatio(existing.tempoChegadaPatio);
-      else setTempoChegadaPatio("07:45");
-      if (existing.tempoInicioCarregamento !== undefined) setTempoInicioCarregamento(existing.tempoInicioCarregamento);
-      else setTempoInicioCarregamento("08:15");
-      if (existing.tempoFimCarregamento !== undefined) setTempoFimCarregamento(existing.tempoFimCarregamento);
-      else setTempoFimCarregamento("09:00");
-      if (existing.tempoSaidaRua !== undefined) setTempoSaidaRua(existing.tempoSaidaRua);
-      else setTempoSaidaRua("09:15");
-      setTempoFinalizacaoEntregas(existing.tempoFinalizacaoEntregas || "17:30");
+      // Tempos operacionais: SOMENTE valores reais já persistidos (metadata). Sem defaults inventados.
+      setTempoChegadaPatio(existing.tempoChegadaPatio || existing.metadata?.tempoChegadaPatio || "");
+      setTempoInicioCarregamento(existing.tempoInicioCarregamento || existing.metadata?.tempoInicioCarregamento || "");
+      setTempoFimCarregamento(existing.tempoFimCarregamento || existing.metadata?.tempoFimCarregamento || "");
+      setTempoSaidaRua(existing.tempoSaidaRua || existing.metadata?.tempoSaidaRua || "");
+      setTempoFinalizacaoEntregas(existing.tempoFinalizacaoEntregas || existing.metadata?.tempoFinalizacaoEntregas || "");
       
       setStatusOperacional(existing.metadata?.statusOperacional || "planejado");
       setObservacaoOperacional(existing.metadata?.observacaoOperacional || "");
@@ -724,8 +823,9 @@ export default function EscalaLista() {
       const dtStr = format(data, 'yyyyMMdd');
       const randomSuffix = Math.floor(1000 + Math.random() * 9000);
       setNumeroOC(`OC-${dtStr}-${randomSuffix}`);
-      setHorarioInicio("08:00");
-      setHorarioFim("18:00");
+      // Horários e tempos começam VAZIOS — nada é inventado até o operador/App registrar.
+      setHorarioInicio("");
+      setHorarioFim("");
       setKmExcedentePrestador(0);
       setMinutosEspera(0);
       
@@ -756,11 +856,11 @@ export default function EscalaLista() {
       });
       setKmInicial(0);
       setKmFinal(0);
-      setTempoChegadaPatio("07:45");
-      setTempoInicioCarregamento("08:15");
-      setTempoFimCarregamento("09:00");
-      setTempoSaidaRua("09:15");
-      setTempoFinalizacaoEntregas("17:30");
+      setTempoChegadaPatio("");
+      setTempoInicioCarregamento("");
+      setTempoFimCarregamento("");
+      setTempoSaidaRua("");
+      setTempoFinalizacaoEntregas("");
       setTabelaValores(null);
       setTabelaRascunhoEncontrada(null);
       setRegraEspecialAtiva(false);
@@ -954,6 +1054,11 @@ export default function EscalaLista() {
     
     if (!dataAlocacaoModal) {
       return toast.error("Informe a data da alocação.");
+    }
+
+    // Evita dupla alocação: mesmo prestador + data + turno em alocação ativa distinta.
+    if (conflitoAgenda) {
+      return toast.error("Conflito de agenda: este prestador já possui alocação ativa nesta data/turno.");
     }
     
     // ESCALA-E2E-08D — FAIL-SAFE: se há cliente + veículo válido e a tabela está NULL no
@@ -1512,6 +1617,30 @@ export default function EscalaLista() {
 
   const prestadorAtivo = selectedCell ? prestadores.find(p => p.id === selectedCell.prestadorId) : null;
 
+  // Alocação real em edição (mesma célula prestador+dia) — usada no WhatsApp e na
+  // detecção de conflito (para não tratar a própria alocação como duplicidade).
+  const alocacaoEmEdicao = useMemo(() => {
+    if (!selectedCell) return null;
+    return alocacoes.find(a => a.prestadorId === selectedCell.prestadorId && isSameDay(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), selectedCell.data)) || null;
+  }, [alocacoes, selectedCell]);
+
+  // Detecção de conflito de agenda: prestador + data + turno já ocupados por OUTRA alocação ativa.
+  const conflitoAgenda = useMemo(() => {
+    if (!novoPrestadorId || !dataAlocacaoModal) return null;
+    const alvo = new Date(dataAlocacaoModal + 'T12:00:00');
+    const turnoNovo = (novoTurno || '').toLowerCase();
+    return alocacoes.find(a => {
+      const s = (a.status || '').toLowerCase();
+      if (['cancelada', 'cancelado', 'recusada'].includes(s)) return false;
+      if (alocacaoEmEdicao && a.id === alocacaoEmEdicao.id) return false;
+      if (a.prestadorId !== novoPrestadorId) return false;
+      if (!isSameDay(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), alvo)) return false;
+      const turnoExist = (a.turno || '').toLowerCase();
+      // Conflita se mesmo turno, ou se qualquer um dos dois for integral (cobre o dia todo).
+      return turnoExist === turnoNovo || turnoExist === 'integral' || turnoNovo === 'integral';
+    }) || null;
+  }, [alocacoes, novoPrestadorId, dataAlocacaoModal, novoTurno, alocacaoEmEdicao]);
+
   return (
     <div className="flex flex-col h-[calc(100vh-80px)] bg-slate-50">
        {/* Unified Header & Filters */}
@@ -1589,7 +1718,7 @@ export default function EscalaLista() {
        <div className="flex items-center gap-2 shrink-0 px-4 py-1.5 bg-slate-100 border-b border-slate-200 overflow-x-auto custom-scrollbar">
           <Badge variant="outline" className="bg-blue-50/80 text-blue-700 border-blue-200 flex items-center gap-1.5 px-2 py-0.5"><Truck className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{listaControleDiario.length}</span> <span className="text-[9px] uppercase font-semibold">Alocações</span></Badge>
           <Badge variant="outline" className="bg-emerald-50/80 text-emerald-700 border-emerald-200 flex items-center gap-1.5 px-2 py-0.5"><CheckCircle className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{listaControleDiario.filter(a => a.status === 'operacao' || a.status === 'confirmado' || a.statusPagamento === 'a pagar').length}</span> <span className="text-[9px] uppercase font-semibold">Em Rota/Conf.</span></Badge>
-          <Badge variant="outline" className="bg-amber-50/80 text-amber-700 border-amber-200 flex items-center gap-1.5 px-2 py-0.5"><Clock className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{listaControleDiario.filter(a => a.tipo === 'reserva' || a.status === 'aguardando').length}</span> <span className="text-[9px] uppercase font-semibold">Aguardando</span></Badge>
+           <Badge variant="outline" className="bg-amber-50/80 text-amber-700 border-amber-200 flex items-center gap-1.5 px-2 py-0.5"><Clock className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{listaControleDiario.filter(a => ['aguardando_aceite', 'planejado', 'aguardando'].includes((a.status || '').toLowerCase())).length}</span> <span className="text-[9px] uppercase font-semibold">Aguardando</span></Badge>
           <Badge variant="outline" className="bg-orange-50/80 text-orange-700 border-orange-200 flex items-center gap-1.5 px-2 py-0.5"><DollarSign className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">R$ {listaControleDiario.reduce((acc, a) => acc + (a.totals?.total ?? a.metadata?.totals?.prestador?.total ?? 0), 0).toLocaleString('pt-BR', {minimumFractionDigits: 2})}</span> <span className="text-[9px] uppercase font-semibold">Repasse</span></Badge>
        </div>
 
@@ -1718,7 +1847,8 @@ export default function EscalaLista() {
                     prestadoresFiltrados.map(p => (
                     <div key={p.id} className="hover:bg-slate-50/50 transition" style={{display:'grid', gridTemplateColumns:`repeat(${diasPeriodo.length}, minmax(100px, 1fr))`}}>
                       {diasPeriodo.map((d, i) => {
-                        const res = alocacoesFiltradas.find(r => r.prestadorId === p.id && isSameDay(new Date(r.data.includes('T') ? r.data : r.data + 'T12:00:00'), d));
+                        // Vínculo canônico: card na linha do motorista correto (prestador.id === alocacao.prestador_id).
+                        const res = alocacoesOperacionais.find(r => r.prestadorId === p.id && isSameDay(new Date(r.data.includes('T') ? r.data : r.data + 'T12:00:00'), d));
                         let slotStyle = "bg-white text-slate-400";
                         if (p.status === "inativo") slotStyle = "bg-slate-50 text-slate-300";
                         let slotLabel = "Livre";
@@ -1728,45 +1858,54 @@ export default function EscalaLista() {
                         let minAtraso = 0;
 
                         if (res) {
+                           // Badge legível por status REAL do banco (nunca "AGUARDANDO_ACEITE" cru).
                            const st = res.status?.toLowerCase() || "";
-                           if (st === "confirmado") {
+                           if (["confirmado", "liberado"].includes(st)) {
                               slotStyle = "bg-emerald-50 text-emerald-700 border-b-2 border-b-emerald-500";
                               slotLabel = "Liberado";
                               icon = <CheckCircle className="w-3 h-3 text-emerald-600" />;
-                           } else if (st === "operacao") {
+                           } else if (["operacao", "em_rota"].includes(st)) {
                               slotStyle = "bg-blue-50 text-blue-700 border-b-2 border-b-blue-600";
                               slotLabel = "Em Rota";
                               icon = <Truck className="w-3 h-3 text-blue-600" />;
-                           } else if (st === "aguardando") {
+                           } else if (["aceita", "aceite"].includes(st)) {
+                              slotStyle = "bg-indigo-50 text-indigo-700 border-b-2 border-b-indigo-500";
+                              slotLabel = "Aceita";
+                              icon = <CheckCircle className="w-3 h-3 text-indigo-600" />;
+                           } else if (["aguardando", "aguardando_aceite", "planejado", "planejada"].includes(st)) {
                               slotStyle = "bg-orange-50 text-orange-700 border-b-2 border-b-orange-500";
-                              slotLabel = "Aguardando";
+                              slotLabel = "Aguardando Aceite";
                               icon = <Clock className="w-3 h-3 text-orange-600" />;
                            } else if (["divergencia", "ocorrencia", "bloqueado"].includes(st)) {
                               slotStyle = "bg-rose-50 text-rose-700 border-b-2 border-b-rose-600";
                               slotLabel = "Ocorrência";
                               icon = <AlertTriangle className="w-3 h-3 text-rose-600" />;
-                           } else if (["concluido", "finalizado"].includes(st)) {
+                           } else if (["cancelada", "cancelado", "recusada"].includes(st)) {
+                              slotStyle = "bg-rose-50 text-rose-700 border-b-2 border-b-rose-600";
+                              slotLabel = "Cancelada";
+                              icon = <AlertTriangle className="w-3 h-3 text-rose-600" />;
+                           } else if (["concluido", "concluida", "finalizado", "finalizada", "entregue"].includes(st)) {
                               slotStyle = "bg-slate-100 text-slate-700 border-b-2 border-b-slate-600";
-                              slotLabel = "Concluído";
+                              slotLabel = "Concluída";
                               icon = <Check className="w-3 h-3 text-slate-600" />;
                            } else {
                               slotStyle = "bg-slate-100 text-slate-600 border-b-2 border-b-slate-400";
-                              slotLabel = st.toUpperCase();
+                              slotLabel = st ? st.replace(/_/g, " ") : "Alocado";
                            }
 
-                           if (res.horarioInicio && ["aguardando", "confirmado"].includes(st)) {
-                             const [hStr, mStr] = res.horarioInicio.split(':');
-                             if (hStr && mStr && res.data) {
-                                const dataAlocacao = new Date(res.data);
-                                dataAlocacao.setHours(Number(hStr), Number(mStr), 0, 0);
-                                if (isSameDay(dataAlocacao, new Date())) {
-                                   const diffMinutos = Math.floor((new Date().getTime() - dataAlocacao.getTime()) / 60000);
-                                   if (diffMinutos > 0) {
-                                      isAtrasado = true;
-                                      minAtraso = diffMinutos;
-                                   }
-                                }
-                             }
+                           if (res.horarioInicio && ["aguardando", "aguardando_aceite", "planejado", "planejada", "confirmado", "aceita"].includes(st)) {
+                              const [hStr, mStr] = res.horarioInicio.split(':');
+                              if (hStr && mStr && res.data) {
+                                 const dataAlocacao = new Date(res.data);
+                                 dataAlocacao.setHours(Number(hStr), Number(mStr), 0, 0);
+                                 if (isSameDay(dataAlocacao, new Date())) {
+                                    const diffMinutos = Math.floor((new Date().getTime() - dataAlocacao.getTime()) / 60000);
+                                    if (diffMinutos > 0) {
+                                       isAtrasado = true;
+                                       minAtraso = diffMinutos;
+                                    }
+                                 }
+                              }
                            }
                         }
 
@@ -1775,13 +1914,13 @@ export default function EscalaLista() {
                             {res ? (
                                <div className="flex flex-col w-full h-full gap-0.5">
                                  <div className="flex items-center justify-between w-full">
-                                   <div className="flex items-center gap-1 font-black text-[10px] uppercase tracking-tighter">
-                                     {icon}
-                                     <span>{slotLabel}</span>
-                                   </div>
-                                   <span className="font-bold text-[9px] bg-white/60 px-1 rounded shadow-sm">{res.horarioInicio || "08:00"}</span>
-                                 </div>
-                                 <div className="text-[10px] font-semibold truncate leading-tight mt-1 w-full" title={res.clienteNome}>{res.clienteNome || "Cliente"}</div>
+                                    <div className="flex items-center gap-1 font-bold text-[10px] tracking-tight">
+                                      {icon}
+                                      <span>{slotLabel}</span>
+                                    </div>
+                                    <span className="font-bold text-[9px] bg-white/60 px-1 rounded shadow-sm">{res.horarioInicio || "—"}</span>
+                                  </div>
+                                  <div className="text-[10px] font-semibold truncate leading-tight mt-1 w-full" title={res.clienteNome || undefined}>{res.clienteNome || "—"}</div>
                                  {isAtrasado && (
                                    <div className="absolute -bottom-1.5 right-1 bg-rose-600 text-white text-[8px] font-bold px-1 rounded shadow-md z-10 flex items-center gap-0.5">
                                       +{minAtraso}m
@@ -1917,7 +2056,7 @@ export default function EscalaLista() {
                                       <TableCell className="text-xs text-emerald-600 font-bold text-right">{repasse > 0 ? `R$ ${Number(repasse).toLocaleString('pt-BR', {minimumFractionDigits: 2})}` : "—"}</TableCell>
                                       <TableCell className="text-xs text-orange-600 font-bold text-right">{acrescimos > 0 ? `R$ ${Number(acrescimos).toLocaleString('pt-BR', {minimumFractionDigits: 2})}` : "—"}</TableCell>
                                       <TableCell className="text-xs text-amber-600 font-bold text-right">{espera > 0 ? `R$ ${Number(espera).toLocaleString('pt-BR', {minimumFractionDigits: 2})}` : "—"}</TableCell>
-                                      <TableCell className="text-[10px] font-semibold text-center text-slate-500">{a.regiao || "—"}</TableCell>
+                                      <TableCell className="text-[10px] font-semibold text-center text-slate-500" title={a.origem || undefined}>{a.regiao || a.origem || "—"}</TableCell>
                                       <TableCell className="text-[10px] font-semibold text-center text-slate-500">
                                         <div className="flex flex-col items-center justify-center gap-1">
                                            <span>{a.horarioInicio || "—"}</span>
@@ -1982,28 +2121,31 @@ export default function EscalaLista() {
                               </TableRow>
                             </TableHeader>
                             <TableBody className="divide-y divide-slate-100">
-                              {alocacoesFiltradas.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data)))).length === 0 ? (
+                              {listaFilaPatio.length === 0 ? (
                                 <TableRow>
                                   <TableCell colSpan={8} className="h-32 text-center text-slate-500 font-medium">
                                     Nenhuma confirmação pendente para os filtros selecionados.
                                   </TableCell>
                                 </TableRow>
                               ) : (
-                                alocacoesFiltradas.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data)))).map((c, i) => {
+                                listaFilaPatio.map((c, i) => {
                                   const prest = prestadores.find(p => p.id === c.prestadorId);
                                   const veiculoLabel = prest ? (TIPO_VEICULO_LABEL[prest.veiculo as keyof typeof TIPO_VEICULO_LABEL] || prest.veiculo || "Sem veículo") : (c.prestadorVeiculo?.tipo_veiculo || "—");
                                   const placaLabel = prest?.placa || c.prestadorVeiculo?.placa || "—";
                                   const statusAtual = c.status || "—";
-                                  let statusStyle = { label: statusAtual, color: "bg-slate-100 text-slate-600 border-slate-200", icon: null as React.ReactNode };
-                                  if (statusAtual.toLowerCase() === "confirmado") statusStyle = { label: 'Liberado Rota', color: "bg-emerald-500 text-white border-emerald-600", icon: <CheckCircle className="w-2.5 h-2.5" /> };
-                                  else if (statusAtual.toLowerCase() === "operacao") statusStyle = { label: 'Em Rota', color: "bg-blue-600 text-white border-blue-700", icon: <Truck className="w-2.5 h-2.5" /> };
-                                  else if (statusAtual.toLowerCase() === "aguardando") statusStyle = { label: 'Aguard. Chegada', color: "bg-orange-500 text-white border-orange-600", icon: <Clock className="w-2.5 h-2.5" /> };
-                                  else if (["divergencia", "ocorrencia", "bloqueado"].includes(statusAtual.toLowerCase())) statusStyle = { label: 'Divergência', color: "bg-rose-500 text-white border-rose-600", icon: <AlertTriangle className="w-2.5 h-2.5" /> };
-                                  else if (["cancelado"].includes(statusAtual.toLowerCase())) statusStyle = { label: 'Cancelado', color: "bg-rose-500 text-white border-rose-600", icon: <AlertTriangle className="w-2.5 h-2.5" /> };
+                                  // Badge legível também para os status REAIS do banco (sem underscores).
+                                  const stKey = statusAtual.toLowerCase();
+                                  let statusStyle = { label: obterLabelStatus(statusAtual), color: "bg-slate-100 text-slate-600 border-slate-200", icon: null as React.ReactNode };
+                                  if (["confirmado", "liberado", "planejada", "aceita", "aceite"].includes(stKey)) statusStyle = { label: 'Liberado Rota', color: "bg-emerald-500 text-white border-emerald-600", icon: <CheckCircle className="w-2.5 h-2.5" /> };
+                                  else if (["operacao", "em_rota"].includes(stKey)) statusStyle = { label: 'Em Rota', color: "bg-blue-600 text-white border-blue-700", icon: <Truck className="w-2.5 h-2.5" /> };
+                                  else if (["aguardando", "aguardando_aceite", "planejado"].includes(stKey)) statusStyle = { label: 'Aguardando Aceite', color: "bg-orange-500 text-white border-orange-600", icon: <Clock className="w-2.5 h-2.5" /> };
+                                  else if (["divergencia", "ocorrencia", "bloqueado", "em_devolucao", "devolvida"].includes(stKey)) statusStyle = { label: 'Divergência', color: "bg-rose-500 text-white border-rose-600", icon: <AlertTriangle className="w-2.5 h-2.5" /> };
+                                  else if (["cancelado", "cancelada", "recusada"].includes(stKey)) statusStyle = { label: 'Cancelado', color: "bg-rose-500 text-white border-rose-600", icon: <AlertTriangle className="w-2.5 h-2.5" /> };
+                                  else if (["concluida", "concluido", "finalizado", "finalizada", "entregue"].includes(stKey)) statusStyle = { label: 'Concluída', color: "bg-slate-700 text-white border-slate-800", icon: <Check className="w-2.5 h-2.5" /> };
 
                                   let isAtrasado = false;
                                   let minutosAtraso = 0;
-                                  if (c.horarioInicio && ["aguardando"].includes(c.status?.toLowerCase() || "")) {
+                                  if (c.horarioInicio && ["aguardando", "aguardando_aceite", "planejado", "planejada"].includes(c.status?.toLowerCase() || "")) {
                                     const [hStr, mStr] = c.horarioInicio.split(':');
                                     if (hStr && mStr && c.data) {
                                        const dataAlocacao = new Date(c.data);
@@ -2040,11 +2182,12 @@ export default function EscalaLista() {
                                         <div className="mt-1"><span className="font-mono font-bold text-slate-800 bg-slate-100 border-t-2 border-t-blue-600 border-x border-b border-slate-300 px-1.5 py-0.5 rounded shadow-[0_1px_2px_rgba(0,0,0,0.1)] text-[10px] uppercase tracking-wider">{placaLabel}</span></div>
                                       </TableCell>
                                       <TableCell>
-                                        <div className="font-bold text-slate-700 text-xs">Região Principal</div>
+                                        <div className="font-bold text-slate-700 text-xs truncate" title={c.origem || c.destino || undefined}>{c.origem || c.regiao || "—"}</div>
+                                        {c.destino && <div className="text-[10px] font-semibold text-slate-400 truncate" title={c.destino}>→ {c.destino}</div>}
                                       </TableCell>
                                       <TableCell className="text-xs text-slate-600 font-medium">
                                         <div className="flex flex-col items-start gap-1">
-                                           <span>{c.horarioInicio || "08:00"}</span>
+                                           <span>{c.horarioInicio || "—"}</span>
                                            {isAtrasado && (
                                              <span className="text-[8px] font-bold bg-rose-100 text-rose-700 px-1 rounded-sm flex items-center w-max gap-0.5"><AlertTriangle className="w-2 h-2"/> +{minutosAtraso}min</span>
                                            )}
@@ -2092,7 +2235,7 @@ export default function EscalaLista() {
 
         {/* Modal de Reserva */}
         <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-          <DialogContent className="w-[90vw] max-w-[1200px] xl:max-w-[1400px] bg-slate-50/90 backdrop-blur-xl border-slate-200/60 shadow-2xl h-[90vh] flex flex-col overflow-hidden rounded-3xl p-0">
+          <DialogContent className="w-[95vw] max-w-[1440px] bg-slate-50/90 backdrop-blur-xl border-slate-200/60 shadow-2xl h-[90vh] flex flex-col overflow-hidden rounded-3xl p-0">
             <div className="flex-none bg-white px-6 py-4 border-b border-slate-200 flex items-center justify-between z-20 shadow-sm"><DialogHeader>
               <DialogTitle>Gerenciar Alocação de Recurso</DialogTitle>
               <DialogDescription className="flex items-center flex-wrap gap-1 mt-1">
@@ -2180,14 +2323,25 @@ export default function EscalaLista() {
                       </div>
                     </div>
                   )}
-                  {prestadorVeiculo && !prestadorVeiculo.tipo_veiculo && (
-                    <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 flex gap-2 items-center">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                      <span className="text-xs font-medium text-amber-800">Este prestador não possui veículo vinculado. Vincule um veículo para localizar a tabela de preço.</span>
-                    </div>
-                  )}
-                 <div className="space-y-1">
-                   <Label className="text-xs font-bold text-primary">Cliente Vinculado</Label>
+                   {prestadorVeiculo && !prestadorVeiculo.tipo_veiculo && (
+                     <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 flex gap-2 items-center">
+                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                       <span className="text-xs font-medium text-amber-800">Este prestador não possui veículo vinculado. Vincule um veículo para localizar a tabela de preço.</span>
+                     </div>
+                   )}
+                   {conflitoAgenda && (
+                     <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 flex gap-2 items-start">
+                       <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                       <div className="flex flex-col">
+                         <span className="font-bold text-rose-800 text-xs">Conflito de agenda</span>
+                         <span className="text-[10px] text-rose-600">
+                           Este prestador já possui alocação ativa nesta data/turno. Escolha outra data/turno ou edite a alocação existente para evitar dupla alocação.
+                         </span>
+                       </div>
+                     </div>
+                   )}
+                  <div className="space-y-1">
+                    <Label className="text-xs font-bold text-primary">Cliente Vinculado</Label>
                    <SearchableSelect 
                      table="clientes" 
                      labelField="nome_fantasia" 
@@ -2762,7 +2916,8 @@ export default function EscalaLista() {
                   
                   {(() => {
                     const calcularDiferencaTempo = (t1: string, t2: string) => {
-                      if (!t1 || !t2) return "0 min";
+                      // Sem registro real de ambos os horários → exibe "—" (nunca "0 min" inventado).
+                      if (!t1 || !t2) return "—";
                       const [h1, m1] = t1.split(":").map(Number);
                       const [h2, m2] = t2.split(":").map(Number);
                       let diffMin = (h2 * 60 + m2) - (h1 * 60 + m1);
@@ -2896,7 +3051,8 @@ export default function EscalaLista() {
                     const totals = calcularTotalAlocacao();
                     const horaSaida = tempoSaidaRua ? parseInt(tempoSaidaRua.split(":")[0]) : 8;
                      const prestadorSelecionado = prestadores.find(p => p.id === (novoPrestadorId || prestadorAtivo?.id));
-                      const diariaBase = prestadorSelecionado?.financeiro_real?.valor_diaria || 350;
+                      // Sem valor cadastrado = 0 (nunca inventar R$ 350 fixo).
+                      const diariaBase = prestadorSelecionado?.financeiro_real?.valor_diaria || 0;
                      const kmFranquia = prestadorSelecionado?.financeiro_real?.franquia_km || 0;
                      const valorKm = prestadorSelecionado?.financeiro_real?.valor_km || 0;
                     const kmRodados = Math.max(kmFinal - kmInicial, 0);
@@ -3172,27 +3328,34 @@ export default function EscalaLista() {
                    {/* Cronograma Visual */}
                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4">
                      <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-4 border-b pb-2">Timeline Operacional</h4>
-                     <div className="space-y-4">
-                       {[
-                         { label: "Alocado", time: horarioInicio || "--:--", done: !!horarioInicio },
-                         { label: "Chegada no Pátio", time: tempoChegadaPatio || "--:--", done: !!tempoChegadaPatio },
-                         { label: "Início Carregamento", time: tempoInicioCarregamento || "--:--", done: !!tempoInicioCarregamento },
-                         { label: "Fim Carregamento", time: tempoFimCarregamento || "--:--", done: !!tempoFimCarregamento },
-                         { label: "Saída (Em Rota)", time: tempoSaidaRua || "--:--", done: !!tempoSaidaRua },
-                         { label: "Entregas Finalizadas", time: tempoFinalizacaoEntregas || "--:--", done: !!tempoFinalizacaoEntregas }
-                       ].map((step, idx, arr) => (
-                         <div key={idx} className="flex items-start gap-4 relative">
-                           {idx !== arr.length - 1 && <div className={`absolute left-[11px] top-6 w-0.5 h-6 ${step.done ? 'bg-indigo-500' : 'bg-slate-200'}`}></div>}
-                           <div className={`w-6 h-6 rounded-full flex items-center justify-center border-2 z-10 bg-white ${step.done ? 'border-indigo-500 text-indigo-500' : 'border-slate-300 text-slate-300'}`}>
-                             {step.done ? <Check className="w-3 h-3 font-bold"/> : <div className="w-1.5 h-1.5 rounded-full bg-slate-300"/>}
-                           </div>
-                           <div className="flex-1 flex justify-between items-center pt-1">
-                             <span className={`text-xs font-bold ${step.done ? 'text-slate-800' : 'text-slate-400'}`}>{step.label}</span>
-                             <span className={`text-xs font-mono ${step.done ? 'text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-md' : 'text-slate-400'}`}>{step.time}</span>
-                           </div>
-                         </div>
-                       ))}
-                     </div>
+                      <div className="space-y-4">
+                        {(() => {
+                          // Marcos derivados do status REAL + horários REAIS (sem inventar horários).
+                          const st = (statusOperacional || "").toLowerCase();
+                          const concluido = ["finalizado", "finalizada", "concluido", "concluida", "entregue"].includes(st);
+                          const emRota = concluido || ["em_rota", "operacao", "carregando"].includes(st);
+                          const steps = [
+                            { label: "Alocado", time: horarioInicio, done: true },
+                            { label: "Chegada no Pátio", time: tempoChegadaPatio, done: !!tempoChegadaPatio },
+                            { label: "Início Carregamento", time: tempoInicioCarregamento, done: !!tempoInicioCarregamento },
+                            { label: "Fim Carregamento", time: tempoFimCarregamento, done: !!tempoFimCarregamento },
+                            { label: "Saída (Em Rota)", time: tempoSaidaRua, done: !!tempoSaidaRua || emRota },
+                            { label: "Entregas Finalizadas", time: tempoFinalizacaoEntregas, done: !!tempoFinalizacaoEntregas || concluido },
+                          ];
+                          return steps.map((step, idx, arr) => (
+                            <div key={idx} className="flex items-start gap-4 relative">
+                              {idx !== arr.length - 1 && <div className={`absolute left-[11px] top-6 w-0.5 h-6 ${step.done ? 'bg-indigo-500' : 'bg-slate-200'}`}></div>}
+                              <div className={`w-6 h-6 rounded-full flex items-center justify-center border-2 z-10 bg-white ${step.done ? 'border-indigo-500 text-indigo-500' : 'border-slate-300 text-slate-300'}`}>
+                                {step.done ? <Check className="w-3 h-3 font-bold"/> : <div className="w-1.5 h-1.5 rounded-full bg-slate-300"/>}
+                              </div>
+                              <div className="flex-1 flex justify-between items-center pt-1">
+                                <span className={`text-xs font-bold ${step.done ? 'text-slate-800' : 'text-slate-400'}`}>{step.label}</span>
+                                <span className={`text-xs font-mono ${step.done && step.time ? 'text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-md' : 'text-slate-400'}`}>{step.time || (step.done ? "—" : "")}</span>
+                              </div>
+                            </div>
+                          ));
+                        })()}
+                      </div>
                    </div>
 
                    {/* Observação */}
@@ -3397,95 +3560,156 @@ export default function EscalaLista() {
                   )}
                    </TabsContent>
 
-                   <TabsContent value="indicadores" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-white custom-scrollbar h-full">
+                   <TabsContent value="indicadores" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-slate-50 custom-scrollbar h-full">
                     {(() => {
-                      const dados = listaControleDiario;
-                      const totalOps = dados.length;
-                      const totalValorCliente = dados.reduce(function(s, a) { return s + (Number(a.valorTotal) || 0); }, 0);
-                      const totalRepasse = dados.reduce(function(s, a) { return s + (Number(a.valorFrete) || 0) + (Number(a.valorPedagio) || 0) + (Number(a.valorAjudante) || 0) + (Number(a.valorAdicional) || 0) - (Number(a.valorDesconto) || 0); }, 0);
-                      const margemTotal = totalValorCliente - totalRepasse;
-                      const margemPct = totalValorCliente > 0 ? (margemTotal / totalValorCliente * 100) : 0;
-                      const kmTotal = dados.reduce(function(s, a) { return s + (Number(a.kmRealizados) || 0); }, 0);
-                      const ticketMedio = totalOps > 0 ? totalValorCliente / totalOps : 0;
-                      const prestadoresUnicos = new Set(dados.map(function(a) { return a.prestadorId; }).filter(Boolean));
-                      const opsPorStatus: Record<string, number> = {};
-                      dados.forEach(function(a) {
-                        const st = a.status || 'indefinido';
-                        opsPorStatus[st] = (opsPorStatus[st] || 0) + 1;
+                      // Base REAL da janela analítica (7/30/90/180 dias) — sem dados simulados.
+                      const dados = alocacoesAnaliticas;
+                      const norm = (s?: string) => String(s || "").toLowerCase();
+                      const CONCL = ["concluida", "concluido", "finalizado", "finalizada", "entregue"];
+                      const CANC = ["cancelada", "cancelado", "recusada"];
+                      const EXEC = ["em_rota", "operacao", "aceita", "aceite", "carregando"];
+                      const total = dados.length;
+                      const ativas = dados.filter((a: any) => !CANC.includes(norm(a.status)));
+                      const concluidas = dados.filter((a: any) => CONCL.includes(norm(a.status))).length;
+                      const executando = dados.filter((a: any) => EXEC.includes(norm(a.status))).length;
+                      const canceladas = dados.filter((a: any) => CANC.includes(norm(a.status))).length;
+                      const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
+                      const atrasadas = ativas.filter((a: any) => {
+                        const st = norm(a.status);
+                        if (CONCL.includes(st) || EXEC.includes(st)) return false;
+                        const d = a.data ? new Date(a.data) : null;
+                        return d ? d.getTime() < inicioHoje.getTime() : false;
+                      }).length;
+                      const pontualidade = ativas.length > 0 ? ((ativas.length - atrasadas) / ativas.length) * 100 : 0;
+                      const checklistsPct = ativas.length > 0 ? (concluidas / ativas.length) * 100 : 0;
+                      const rotinasExecutadas = executando + concluidas;
+                      const taxaFaltas = total > 0 ? ((atrasadas + canceladas) / total) * 100 : 0;
+                      const ocorrencias = dados.filter((a: any) => ["ocorrencia", "divergencia", "devolucao", "em_devolucao", "devolvida"].includes(norm(a.status)) || (a.metadata?.tipo_reversa && a.metadata.tipo_reversa !== "sem_reversa")).length;
+                      const toMin = (t?: string) => { if (!t || !/^\d{1,2}:\d{2}/.test(t)) return null; const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+                      const permanencias = dados.map((a: any) => {
+                        const c = toMin(a.tempoChegadaPatio);
+                        const s = toMin(a.tempoSaidaRua);
+                        if (c == null || s == null) return null;
+                        let df = s - c; if (df < 0) df += 24 * 60; return df;
+                      }).filter((v: any) => v != null) as number[];
+                      const tempoMedioMin = permanencias.length ? Math.round(permanencias.reduce((x, y) => x + y, 0) / permanencias.length) : null;
+                      const fmtTempo = (min: number | null) => min == null ? "—" : (min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min} min`);
+                      const receitaTotal = dados.reduce((s: number, a: any) => s + (Number(a.receitaCliente) || 0), 0);
+                      const custoTotal = dados.reduce((s: number, a: any) => s + (Number(a.repasse) || 0), 0);
+                      const fmtBRL = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                      const rankMap: Record<string, { nome: string; total: number; concluidas: number; atrasadas: number; receita: number }> = {};
+                      dados.forEach((a: any) => {
+                        const key = a.prestadorId || a.prestadorNome || "—";
+                        if (!rankMap[key]) rankMap[key] = { nome: a.prestadorNome || "—", total: 0, concluidas: 0, atrasadas: 0, receita: 0 };
+                        const r = rankMap[key]; r.total++; r.receita += Number(a.receitaCliente) || 0;
+                        const st = norm(a.status);
+                        if (CONCL.includes(st)) r.concluidas++;
+                        else if (!EXEC.includes(st) && !CANC.includes(st)) { const d = a.data ? new Date(a.data) : null; if (d && d.getTime() < inicioHoje.getTime()) r.atrasadas++; }
                       });
-                      const formatar = function(v: number) { return v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+                      const ranking = Object.values(rankMap).sort((a, b) => b.concluidas - a.concluidas || b.total - a.total).slice(0, 10);
+                      const seletorPeriodo = (
+                        <div className="flex items-center gap-1.5">
+                          {[7, 30, 90, 180].map((d) => (
+                            <Button key={d} type="button" size="sm" variant={periodoIndicadores === d ? "default" : "outline"} className={`h-8 text-xs ${periodoIndicadores === d ? "" : "border-slate-200 text-slate-600"}`} onClick={() => setPeriodoIndicadores(d as 7 | 30 | 90 | 180)}>{d}d</Button>
+                          ))}
+                        </div>
+                      );
+                      if (loadingAnaliticos) {
+                        return <div className="flex items-center justify-center h-full text-slate-400 text-sm">Carregando indicadores...</div>;
+                      }
                       return (
-                        <div className="p-8 space-y-8 overflow-y-auto h-full">
-                          <div>
-                            <h3 className="text-lg font-black text-slate-800 mb-6 flex items-center gap-2"><Activity className="w-5 h-5 text-primary" /> Indicadores da Programação</h3>
-                            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-                              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Operacoes</span>
-                                <p className="text-3xl font-black text-slate-800 mt-1">{totalOps || '—'}</p>
-                              </div>
-                              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Valor Cliente</span>
-                                <p className="text-3xl font-black text-blue-600 mt-1">{totalValorCliente > 0 ? 'R$ ' + formatar(totalValorCliente) : '—'}</p>
-                              </div>
-                              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Repasse Prestador</span>
-                                <p className="text-3xl font-black text-orange-600 mt-1">{totalRepasse > 0 ? 'R$ ' + formatar(totalRepasse) : '—'}</p>
-                              </div>
-                              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Margem</span>
-                                <p className={`text-3xl font-black mt-1 ${margemTotal >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
-                                  {margemTotal !== 0 ? 'R$ ' + (podeVerMargem ? formatar(margemTotal) : "---") : '—'}
-                                </p>
-                                <span className={`text-xs font-semibold ${margemPct >= 20 ? 'text-emerald-500' : margemPct >= 0 ? 'text-amber-500' : 'text-red-500'}`}>
-                                  {podeVerMargem ? margemPct.toFixed(1) : "---"}%
-                                </span>
-                              </div>
-                              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">KM Rodado</span>
-                                <p className="text-3xl font-black text-slate-800 mt-1">{kmTotal > 0 ? kmTotal.toLocaleString('pt-BR') + ' km' : '—'}</p>
-                              </div>
+                        <div className="p-6 space-y-6 overflow-y-auto h-full">
+                          <div className="flex items-center justify-between flex-wrap gap-3">
+                            <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Activity className="w-5 h-5 text-primary" /> Indicadores da Programação</h3>
+                            {seletorPeriodo}
+                          </div>
+
+                          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Pontualidade</span>
+                              <p className={`text-3xl font-black mt-1 ${pontualidade >= 90 ? 'text-emerald-600' : pontualidade >= 70 ? 'text-amber-600' : 'text-rose-600'}`}>{ativas.length > 0 ? `${pontualidade.toFixed(1)}%` : '—'}</p>
+                              <span className="text-[10px] text-slate-400">alocações no prazo</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Checklists Concluídos</span>
+                              <p className="text-3xl font-black text-emerald-600 mt-1">{ativas.length > 0 ? `${checklistsPct.toFixed(1)}%` : '—'}</p>
+                              <span className="text-[10px] text-slate-400">{concluidas} de {ativas.length} ativas</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Rotinas Executadas</span>
+                              <p className="text-3xl font-black text-indigo-600 mt-1">{total > 0 ? rotinasExecutadas : '—'}</p>
+                              <span className="text-[10px] text-slate-400">em rota + concluídas</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Faltas / Atrasos</span>
+                              <p className={`text-3xl font-black mt-1 ${taxaFaltas <= 10 ? 'text-emerald-600' : taxaFaltas <= 25 ? 'text-amber-600' : 'text-rose-600'}`}>{total > 0 ? `${taxaFaltas.toFixed(1)}%` : '—'}</p>
+                              <span className="text-[10px] text-slate-400">{atrasadas} atrasadas · {canceladas} canceladas</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Devoluções / Ocorrências</span>
+                              <p className={`text-3xl font-black mt-1 ${ocorrencias > 0 ? 'text-rose-600' : 'text-slate-700'}`}>{total > 0 ? ocorrencias : '—'}</p>
+                              <span className="text-[10px] text-slate-400">divergências e reversas</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Tempo Médio no Cliente</span>
+                              <p className="text-3xl font-black text-cyan-600 mt-1">{fmtTempo(tempoMedioMin)}</p>
+                              <span className="text-[10px] text-slate-400">chegada → saída (real)</span>
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Ticket Medio</span>
-                              <p className="text-2xl font-black text-slate-800 mt-1">{ticketMedio > 0 ? 'R$ ' + formatar(ticketMedio) : '—'}</p>
+                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">Custo Agregado × Receita Cliente</h4>
+                            <div className="grid grid-cols-2 gap-6">
+                              <div>
+                                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Receita Cliente</span>
+                                <p className="text-2xl font-black text-blue-600 mt-1">{receitaTotal > 0 ? `R$ ${fmtBRL(receitaTotal)}` : '—'}</p>
+                              </div>
+                              <div>
+                                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Custo Agregado</span>
+                                <p className="text-2xl font-black text-orange-600 mt-1">{custoTotal > 0 ? `R$ ${fmtBRL(custoTotal)}` : '—'}</p>
+                              </div>
                             </div>
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Prestadores Ativos</span>
-                              <p className="text-2xl font-black text-slate-800 mt-1">{prestadoresUnicos.size || '—'}</p>
-                            </div>
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Margem %</span>
-                              <p className={`text-2xl font-black mt-1 ${margemPct >= 20 ? 'text-emerald-600' : margemPct >= 0 ? 'text-amber-600' : 'text-red-600'}`}>
-                                {podeVerMargem ? margemPct.toFixed(1) : "---"}%
-                              </p>
+                            <div className="mt-3 pt-3 border-t flex justify-between items-center text-xs">
+                              <span className="font-semibold text-slate-500">Margem no período</span>
+                              <span className={`font-black ${receitaTotal - custoTotal >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                {receitaTotal > 0 ? (podeVerMargem ? `R$ ${fmtBRL(receitaTotal - custoTotal)}` : "---") : '—'}
+                              </span>
                             </div>
                           </div>
 
-                          {Object.keys(opsPorStatus).length > 0 && (
-                            <div>
-                              <h4 className="text-sm font-bold text-slate-700 mb-3">Operacoes por Status</h4>
-                              <div className="space-y-2">
-                                {Object.entries(opsPorStatus).map(function(_a) {
-                                  const status = _a[0];
-                                  const qtd = _a[1];
-                                  const pct = totalOps > 0 ? (qtd / totalOps * 100) : 0;
-                                  return (
-                                    <div key={status} className="flex items-center gap-3">
-                                      <span className="text-xs font-medium text-slate-600 w-28 capitalize">{status.replace(/_/g, ' ')}</span>
-                                      <div className="flex-1 bg-slate-100 rounded-full h-6 overflow-hidden">
-                                        <div className="bg-primary h-full rounded-full transition-all" style={{width: pct + '%'}} />
-                                      </div>
-                                      <span className="text-xs font-bold text-slate-700 w-12 text-right">{qtd}</span>
-                                      <span className="text-xs text-slate-400 w-12 text-right">{pct.toFixed(1)}%</span>
-                                    </div>
-                                  );
-                                })}
+                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">Ranking de Desempenho por Agregado</h4>
+                            {ranking.length === 0 ? (
+                              <p className="text-xs text-slate-400 italic py-4 text-center">Sem dados no período selecionado.</p>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-xs">
+                                  <thead>
+                                    <tr className="text-left text-slate-400 uppercase text-[10px] border-b">
+                                      <th className="py-2 pr-2">#</th>
+                                      <th className="py-2 pr-2">Prestador</th>
+                                      <th className="py-2 pr-2 text-right">Ops</th>
+                                      <th className="py-2 pr-2 text-right">Concluídas</th>
+                                      <th className="py-2 pr-2 text-right">Atrasadas</th>
+                                      <th className="py-2 text-right">Receita</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {ranking.map((r, idx) => (
+                                      <tr key={idx} className="hover:bg-slate-50/70">
+                                        <td className="py-2 pr-2 font-black text-slate-400">{idx + 1}</td>
+                                        <td className="py-2 pr-2 font-bold text-slate-800 truncate max-w-[180px]" title={r.nome}>{r.nome}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-slate-700">{r.total}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-emerald-600">{r.concluidas}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-rose-600">{r.atrasadas}</td>
+                                        <td className="py-2 text-right font-semibold text-blue-600">{r.receita > 0 ? `R$ ${fmtBRL(r.receita)}` : '—'}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
                               </div>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </div>
                       );
                     })()}
@@ -3493,100 +3717,122 @@ export default function EscalaLista() {
 
                   <TabsContent value="graficos" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-slate-50 custom-scrollbar h-full">
                     {(() => {
-                      const dados = listaControleDiario;
+                      // Base REAL da janela analítica (7/30/90/180 dias).
+                      const dados = alocacoesAnaliticas;
+                      const norm = (s?: string) => String(s || "").toLowerCase();
+                      const CONCL = ["concluida", "concluido", "finalizado", "finalizada", "entregue"];
+                      const PEND = ["planejado", "planejada", "aguardando_aceite", "aguardando"];
+                      const CANC = ["cancelada", "cancelado", "recusada"];
+                      const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
+                      const seletorPeriodo = (
+                        <div className="flex items-center gap-1.5">
+                          {[7, 30, 90, 180].map((d) => (
+                            <Button key={d} type="button" size="sm" variant={periodoIndicadores === d ? "default" : "outline"} className={`h-8 text-xs ${periodoIndicadores === d ? "" : "border-slate-200 text-slate-600"}`} onClick={() => setPeriodoIndicadores(d as 7 | 30 | 90 | 180)}>{d}d</Button>
+                          ))}
+                        </div>
+                      );
+                      if (loadingAnaliticos) {
+                        return <div className="flex items-center justify-center h-full text-slate-400 text-sm">Carregando gráficos...</div>;
+                      }
                       if (dados.length === 0) {
                         return (
-                          <div className="flex items-center justify-center h-full">
-                            <div className="text-center text-slate-400">
-                              <BarChart3 className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                              <p className="text-sm font-semibold">Nenhum dado disponivel</p>
-                              <p className="text-xs mt-1">Ajuste os filtros ou periodo para visualizar os graficos.</p>
+                          <div className="flex flex-col h-full">
+                            <div className="p-6 pb-0 flex items-center justify-between flex-wrap gap-3">
+                              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Gráficos da Programação</h3>
+                              {seletorPeriodo}
+                            </div>
+                            <div className="flex-1 flex items-center justify-center">
+                              <div className="text-center text-slate-400">
+                                <BarChart3 className="w-12 h-12 mx-auto mb-3 opacity-30" />
+                                <p className="text-sm font-semibold">Nenhum dado no período</p>
+                                <p className="text-xs mt-1">Ajuste o período (7/30/90/180 dias) para visualizar os gráficos.</p>
+                              </div>
                             </div>
                           </div>
                         );
                       }
-                      const diasMap: Record<string, { cliente: number; repasse: number; margem: number; }> = {};
-                      dados.forEach(function(a) {
-                        try { const d = format(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), 'dd/MM'); const vc = Number(a.valorTotal) || 0; const rp = (Number(a.valorFrete)||0) + (Number(a.valorPedagio)||0) + (Number(a.valorAjudante)||0) + (Number(a.valorAdicional)||0) - (Number(a.valorDesconto)||0); const m = vc - rp; if (!diasMap[d]) diasMap[d] = { cliente: 0, repasse: 0, margem: 0 }; diasMap[d].cliente += vc; diasMap[d].repasse += rp; diasMap[d].margem += m; } catch(_e){}
+
+                      const diaMap: Record<string, { dia: string; _ts: number; concluidas: number; pendentes: number; atrasadas: number }> = {};
+                      const receitaDia: Record<string, { dia: string; _ts: number; receita: number; repasse: number }> = {};
+                      dados.forEach((a: any) => {
+                        const dObj = a.data ? new Date(a.data) : null;
+                        const key = dObj ? format(dObj, "dd/MM") : "—";
+                        const ts = dObj ? dObj.getTime() : 0;
+                        if (!diaMap[key]) diaMap[key] = { dia: key, _ts: ts, concluidas: 0, pendentes: 0, atrasadas: 0 };
+                        if (!receitaDia[key]) receitaDia[key] = { dia: key, _ts: ts, receita: 0, repasse: 0 };
+                        const st = norm(a.status);
+                        const isConcl = CONCL.includes(st);
+                        const isPend = PEND.includes(st);
+                        const isPast = dObj ? dObj.getTime() < inicioHoje.getTime() : false;
+                        if (isConcl) diaMap[key].concluidas++;
+                        else if (isPend && isPast) diaMap[key].atrasadas++;
+                        else if (!CANC.includes(st)) diaMap[key].pendentes++;
+                        receitaDia[key].receita += Number(a.receitaCliente) || 0;
+                        receitaDia[key].repasse += Number(a.repasse) || 0;
                       });
-                      const evolucaoDiaria = Object.entries(diasMap).map(function(_a) { return { dia: _a[0], ..._a[1] }; }).sort(function(a,b) { return a.dia.localeCompare(b.dia); });
+                      const evolucao = Object.values(diaMap).sort((a, b) => a._ts - b._ts);
+                      const receitaSerie = Object.values(receitaDia).sort((a, b) => a._ts - b._ts);
 
-                      const statusCount: Record<string, number> = {};
-                      dados.forEach(function(a) { const s = a.status || 'indefinido'; statusCount[s] = (statusCount[s] || 0) + 1; });
-                      const statusData = Object.entries(statusCount).map(function(_a) { return { name: _a[0].replace(/_/g, ' '), value: _a[1] }; });
-
-                      const clienteMap: Record<string, { qtd: number; valor: number }> = {};
-                      dados.forEach(function(a) { const k = a.clienteNome || '—'; if (!clienteMap[k]) clienteMap[k] = { qtd: 0, valor: 0 }; clienteMap[k].qtd++; clienteMap[k].valor += Number(a.valorTotal) || 0; });
-                      const clienteData = Object.entries(clienteMap).sort(function(a,b) { return b[1].valor - a[1].valor; }).slice(0, 10);
-
-                      const prestMap: Record<string, { qtd: number; valor: number }> = {};
-                      dados.forEach(function(a) { const k = a.prestadorNome || '—'; if (!prestMap[k]) prestMap[k] = { qtd: 0, valor: 0 }; prestMap[k].qtd++; const rp = (Number(a.valorFrete)||0) + (Number(a.valorPedagio)||0) + (Number(a.valorAjudante)||0) + (Number(a.valorAdicional)||0) - (Number(a.valorDesconto)||0); prestMap[k].valor += rp; });
-                      const prestData = Object.entries(prestMap).sort(function(a,b) { return b[1].qtd - a[1].qtd; }).slice(0, 10);
+                      const cliMap: Record<string, number> = {};
+                      dados.forEach((a: any) => { const k = a.clienteNome || "—"; cliMap[k] = (cliMap[k] || 0) + 1; });
+                      const clienteData = Object.entries(cliMap)
+                        .map(([name, qtd]) => ({ name: name.length > 18 ? name.slice(0, 15) + "..." : name, qtd }))
+                        .sort((a, b) => b.qtd - a.qtd)
+                        .slice(0, 10);
 
                       return (
-                        <div className="p-6 space-y-8 overflow-y-auto h-full">
-                          <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Gráficos da Programação</h3>
+                        <div className="p-6 space-y-6 overflow-y-auto h-full">
+                          <div className="flex items-center justify-between flex-wrap gap-3">
+                            <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Gráficos da Programação</h3>
+                            {seletorPeriodo}
+                          </div>
 
                           <Card>
-                            <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Evolucao Financeira por Dia</CardTitle></CardHeader>
+                            <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Evolução Diária de Alocações (Concluídas × Pendentes × Atrasadas)</CardTitle></CardHeader>
                             <CardContent>
-                              <ResponsiveContainer width="100%" height={260}>
-                                <LineChart data={evolucaoDiaria}>
+                              <ResponsiveContainer width="100%" height={280}>
+                                <BarChart data={evolucao}>
                                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                                   <XAxis dataKey="dia" tick={{ fontSize: 11 }} />
-                                  <YAxis tick={{ fontSize: 11 }} />
-                                  <Tooltip formatter={function(v: number) { return 'R$ ' + v.toLocaleString('pt-BR', { minimumFractionDigits: 2 }); }} />
+                                  <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                                  <Tooltip />
                                   <Legend />
-                                  <Line type="monotone" dataKey="cliente" name="Valor Cliente" stroke="#3b82f6" strokeWidth={2} dot={false} />
-                                  <Line type="monotone" dataKey="repasse" name="Repasse" stroke="#f97316" strokeWidth={2} dot={false} />
-                                  {podeVerMargem && (
-                                    <Line type="monotone" dataKey="margem" name="Margem" stroke="#10b981" strokeWidth={2} dot={false} />
-                                  )}
-                                </LineChart>
+                                  <Bar dataKey="concluidas" name="Concluídas" stackId="a" fill="#10b981" />
+                                  <Bar dataKey="pendentes" name="Pendentes" stackId="a" fill="#f59e0b" />
+                                  <Bar dataKey="atrasadas" name="Atrasadas" stackId="a" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                                </BarChart>
                               </ResponsiveContainer>
                             </CardContent>
                           </Card>
 
-                          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                            <Card className="lg:col-span-1">
-                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Operacoes por Status</CardTitle></CardHeader>
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                            <Card>
+                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Distribuição de Alocações por Cliente</CardTitle></CardHeader>
                               <CardContent>
-                                <ResponsiveContainer width="100%" height={240}>
-                                  <BarChart data={statusData} layout="vertical">
+                                <ResponsiveContainer width="100%" height={280}>
+                                  <BarChart data={clienteData} layout="vertical">
                                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                                    <XAxis type="number" tick={{ fontSize: 10 }} />
-                                    <YAxis type="category" dataKey="name" width={100} tick={{ fontSize: 10 }} />
+                                    <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
+                                    <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 10 }} />
                                     <Tooltip />
-                                    <Bar dataKey="value" fill="#6366f1" radius={[0, 4, 4, 0]} />
+                                    <Bar dataKey="qtd" name="Alocações" fill="#6366f1" radius={[0, 4, 4, 0]} />
                                   </BarChart>
                                 </ResponsiveContainer>
                               </CardContent>
                             </Card>
-                            <Card className="lg:col-span-1">
-                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Top Clientes (valor)</CardTitle></CardHeader>
+                            <Card>
+                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Receita × Repasse por Período</CardTitle></CardHeader>
                               <CardContent>
-                                <ResponsiveContainer width="100%" height={240}>
-                                  <BarChart data={clienteData.map(function(c) { return { name: c[0].length > 18 ? c[0].slice(0, 15) + '...' : c[0], valor: c[1].valor }; })} layout="vertical">
+                                <ResponsiveContainer width="100%" height={280}>
+                                  <LineChart data={receitaSerie}>
                                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                                    <XAxis type="number" tick={{ fontSize: 10 }} />
-                                    <YAxis type="category" dataKey="name" width={110} tick={{ fontSize: 10 }} />
+                                    <XAxis dataKey="dia" tick={{ fontSize: 11 }} />
+                                    <YAxis tick={{ fontSize: 11 }} />
                                     <Tooltip formatter={function(v: number) { return 'R$ ' + v.toLocaleString('pt-BR', { minimumFractionDigits: 2 }); }} />
-                                    <Bar dataKey="valor" fill="#06b6d4" radius={[0, 4, 4, 0]} />
-                                  </BarChart>
-                                </ResponsiveContainer>
-                              </CardContent>
-                            </Card>
-                            <Card className="lg:col-span-1">
-                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Top Prestadores (ops)</CardTitle></CardHeader>
-                              <CardContent>
-                                <ResponsiveContainer width="100%" height={240}>
-                                  <BarChart data={prestData.map(function(p) { return { name: p[0].length > 18 ? p[0].slice(0, 15) + '...' : p[0], qtd: p[1].qtd }; })} layout="vertical">
-                                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                                    <XAxis type="number" tick={{ fontSize: 10 }} />
-                                    <YAxis type="category" dataKey="name" width={110} tick={{ fontSize: 10 }} />
-                                    <Tooltip />
-                                    <Bar dataKey="qtd" fill="#8b5cf6" radius={[0, 4, 4, 0]} />
-                                  </BarChart>
+                                    <Legend />
+                                    <Line type="monotone" dataKey="receita" name="Receita Cliente" stroke="#3b82f6" strokeWidth={2} dot={false} />
+                                    <Line type="monotone" dataKey="repasse" name="Repasse" stroke="#f97316" strokeWidth={2} dot={false} />
+                                  </LineChart>
                                 </ResponsiveContainer>
                               </CardContent>
                             </Card>
@@ -3598,7 +3844,7 @@ export default function EscalaLista() {
 
                 </Tabs>
 </div></div><div className="flex-none bg-white border-t border-slate-200 p-4 z-20 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]"><DialogFooter className="flex justify-between items-center sm:justify-between w-full">
-              <Button variant="outline" className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-emerald-50/50 gap-2 font-bold text-xs" onClick={() => handleShareWhatsApp(alocacaoEmEdicao)}>
+              <Button variant="outline" className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-emerald-50/50 gap-2 font-bold text-xs" disabled={!alocacaoEmEdicao} onClick={() => { if (alocacaoEmEdicao) handleShareWhatsApp(alocacaoEmEdicao); }}>
                 <MessageCircle className="w-4 h-4"/> Confirmar via WA
               </Button>
               <Button onClick={handleCreateReserva} disabled={isSaving}>
@@ -3617,8 +3863,8 @@ export default function EscalaLista() {
                 <Truck className="w-6 h-6" />
               </div>
               <div className="flex flex-col">
-                <span className="text-xl font-extrabold tracking-tight">{selectedCarregamentoDetail?.os}</span>
-                <span className="text-xs font-semibold text-slate-400 uppercase tracking-widest">{selectedCarregamentoDetail?.cliente}</span>
+                <span className="text-xl font-extrabold tracking-tight">{selectedCarregamentoDetail?.osNumero || selectedCarregamentoDetail?.os || "—"}</span>
+                <span className="text-xs font-semibold text-slate-400 uppercase tracking-widest">{selectedCarregamentoDetail?.clienteNome || "—"}</span>
               </div>
             </DialogTitle>
           </DialogHeader>
@@ -3629,13 +3875,18 @@ export default function EscalaLista() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Origem / Destino</p>
-                  <p className="text-xs font-bold text-slate-700 mt-1">{selectedCarregamentoDetail?.cliente} (Origem)</p>
-                  <p className="text-xs font-bold text-orange-600 mt-0.5">{selectedCarregamentoDetail?.destino} (Destino)</p>
+                  <p className="text-xs font-bold text-slate-700 mt-1 truncate" title={selectedCarregamentoDetail?.origem || undefined}>{selectedCarregamentoDetail?.origem || "—"}</p>
+                  <p className="text-xs font-bold text-orange-600 mt-0.5 truncate" title={selectedCarregamentoDetail?.destino || undefined}>{selectedCarregamentoDetail?.destino || "—"}</p>
                 </div>
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Prestador / Veículo</p>
-                  <p className="text-xs font-bold text-slate-700 mt-1">{selectedCarregamentoDetail?.prestador}</p>
-                  <p className="text-[10px] font-semibold text-slate-500 mt-0.5">{selectedCarregamentoDetail?.veiculo} • {selectedCarregamentoDetail?.placa}</p>
+                  <p className="text-xs font-bold text-slate-700 mt-1 truncate">{selectedCarregamentoDetail?.prestadorNome || "—"}</p>
+                  <p className="text-[10px] font-semibold text-slate-500 mt-0.5">
+                    {[
+                      TIPO_VEICULO_LABEL[selectedCarregamentoDetail?.prestadorVeiculo?.tipo_veiculo as keyof typeof TIPO_VEICULO_LABEL] || selectedCarregamentoDetail?.prestadorVeiculo?.tipo_veiculo,
+                      selectedCarregamentoDetail?.prestadorVeiculo?.placa,
+                    ].filter(Boolean).join(" • ") || "—"}
+                  </p>
                 </div>
               </div>
 
@@ -3689,7 +3940,7 @@ export default function EscalaLista() {
                     <div>
                       <p className="text-xs font-black">Temperatura Baú</p>
                       <p className="text-[9px] font-semibold opacity-75">
-                        {selectedCarregamentoDetail?.checklist?.temperaturaConferida ? "Monitorado: 4°C" : "Não aplicável / Não verificado"}
+                        {selectedCarregamentoDetail?.checklist?.temperaturaConferida ? "Temperatura conferida" : "Não aplicável / Não verificado"}
                       </p>
                     </div>
                   </div>
@@ -3703,7 +3954,11 @@ export default function EscalaLista() {
                     <div>
                       <p className="text-xs font-black">Status de Avarias</p>
                       <p className="text-[9px] font-semibold opacity-75">
-                        {selectedCarregamentoDetail?.checklist?.semAvarias ? "Sem avarias declaradas" : "Registrado com avarias"}
+                        {selectedCarregamentoDetail?.checklist == null
+                          ? "Não informado"
+                          : selectedCarregamentoDetail?.checklist?.semAvarias
+                            ? "Sem avarias declaradas"
+                            : "Registrado com avarias"}
                       </p>
                     </div>
                   </div>
@@ -3730,28 +3985,21 @@ export default function EscalaLista() {
 
               <div className="relative pl-5 border-l-2 border-slate-200 space-y-4">
                 {(() => {
-                  const isAgregado = selectedCarregamentoDetail?.tipo === "agregado";
-                  const timelineSteps = isAgregado ? [
-                    { label: "Chegada no pátio", done: selectedCarregamentoDetail?.status !== "aguardando_prestador", hora: selectedCarregamentoDetail?.horarioCarregamento },
-                    { label: "Entrada na fila", done: selectedCarregamentoDetail?.status !== "aguardando_prestador", hora: selectedCarregamentoDetail?.horarioCarregamento },
-                    { label: "Chamado para doca", done: selectedCarregamentoDetail?.status === "carregamento_iniciado" || selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Início do carregamento", done: selectedCarregamentoDetail?.status === "carregamento_iniciado" || selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Conferência de carga", done: selectedCarregamentoDetail?.status === "liberado_para_rota" || (selectedCarregamentoDetail?.status === "carregamento_iniciado" && selectedCarregamentoDetail?.checklist?.volumesConferidos) },
-                    { label: "Carregamento finalizado", done: selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Documentos liberados", done: selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Liberado para rota", done: selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Em trânsito", done: false }
-                  ] : [
-                    { label: "Prestador selecionado", done: true, hora: "19/05/2026 07:00" },
-                    { label: "Prestador aceitou", done: true, hora: "19/05/2026 07:15" },
-                    { label: "Motorista a caminho", done: true, hora: "19/05/2026 07:30" },
-                    { label: "Chegou na origem", done: selectedCarregamentoDetail?.status !== "aguardando_prestador" },
-                    { label: "Entrada na fila", done: selectedCarregamentoDetail?.status !== "aguardando_prestador" },
-                    { label: "Início do carregamento", done: selectedCarregamentoDetail?.status === "carregamento_iniciado" || selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Conferência de carga", done: selectedCarregamentoDetail?.status === "liberado_para_rota" || (selectedCarregamentoDetail?.status === "carregamento_iniciado" && selectedCarregamentoDetail?.checklist?.volumesConferidos) },
-                    { label: "Carregamento finalizado", done: selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Liberado para rota", done: selectedCarregamentoDetail?.status === "liberado_para_rota" },
-                    { label: "Em trânsito", done: false }
+                  // Timeline de Pátio 100% a partir dos timestamps REAIS do banco/App.
+                  // Nenhum horário/etapa é inventado: marcos pendentes ficam sem hora.
+                  const d = selectedCarregamentoDetail;
+                  const st = String(d?.status || "").toLowerCase();
+                  const concluido = ["concluida", "concluido", "finalizado", "finalizada", "entregue"].includes(st);
+                  const emRota = concluido || ["em_rota", "operacao"].includes(st);
+                  const aceito = emRota || ["aceita", "aceite"].includes(st);
+                  const timelineSteps = [
+                    { label: "Alocado", done: true, hora: d?.horarioInicio },
+                    { label: "Aceite do prestador", done: aceito, hora: "" },
+                    { label: "Chegada no pátio", done: !!d?.tempoChegadaPatio, hora: d?.tempoChegadaPatio },
+                    { label: "Início do carregamento", done: !!d?.tempoInicioCarregamento, hora: d?.tempoInicioCarregamento },
+                    { label: "Fim do carregamento", done: !!d?.tempoFimCarregamento, hora: d?.tempoFimCarregamento },
+                    { label: "Saída para rota", done: !!d?.tempoSaidaRua || emRota, hora: d?.tempoSaidaRua },
+                    { label: "Entregas finalizadas", done: !!d?.tempoFinalizacaoEntregas || concluido, hora: d?.tempoFinalizacaoEntregas },
                   ];
 
                   return timelineSteps.map((step, idx) => (
@@ -3762,9 +4010,7 @@ export default function EscalaLista() {
                       <div className="flex justify-between items-start text-[11px]">
                         <span className={`font-bold ${step.done ? "text-slate-800" : "text-slate-400"}`}>{step.label}</span>
                         {step.done && step.hora && (
-                          <span className="text-[9px] font-semibold text-slate-400 whitespace-nowrap ml-2">
-                            {step.hora.split(" ")[1] || "OK"}
-                          </span>
+                          <span className="text-[9px] font-semibold text-slate-400 whitespace-nowrap ml-2">{step.hora}</span>
                         )}
                       </div>
                     </div>
