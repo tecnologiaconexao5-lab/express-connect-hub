@@ -680,7 +680,10 @@ export interface EntregaOS {
   foto_entrega_url: string | null;
   foto_canhoto_url: string | null;
   assinatura_url: string | null;
-  /** Evidências das etapas de coleta do App (metadata.app_motorista), já resolvidas. */
+  /** Canhoto físico da NF — frente/verso e tipo de comprovação (fonte: delivery_proofs). */
+  tipo_comprovante: string | null;
+  canhoto_frente_url: string | null;
+  canhoto_verso_url: string | null;
   foto_chegada_url: string | null;
   foto_coleta_url: string | null;
   /** Evidência de chegada no destino (entrega), quando o App enviar. */
@@ -722,6 +725,9 @@ export function montarEntregaOS(raw: {
     foto_entrega_url?: string | null;
     foto_canhoto_url?: string | null;
     assinatura_url?: string | null;
+    tipo_comprovante?: string | null;
+    canhoto_frente_url?: string | null;
+    canhoto_verso_url?: string | null;
     data_hora_entrega?: string | null;
     status?: string | null;
   } | null;
@@ -740,6 +746,10 @@ export function montarEntregaOS(raw: {
   const temPod = !!pod;
   const situacao = pod?.status || null;
   const destinatario = parada?.destinatario || aloc.destino || pod?.nome_recebedor || null;
+  // Canhoto físico NF — frente com fallback para foto_canhoto_url; verso opcional.
+  const canhotoFrente = pod?.canhoto_frente_url || pod?.foto_canhoto_url || null;
+  const canhotoVerso = pod?.canhoto_verso_url || null;
+  const canhotoPrincipal = pod?.foto_canhoto_url || canhotoFrente || null;
 
   return {
     alocacao_id: aloc.id,
@@ -758,16 +768,19 @@ export function montarEntregaOS(raw: {
     documento_recebedor: pod?.documento_recebedor || null,
     situacao_pod: situacao,
     situacao_label: rotularSituacao(situacao),
-    tem_foto: !!(pod?.foto_entrega_url || pod?.foto_canhoto_url),
-    tem_canhoto: !!pod?.foto_canhoto_url,
+    tem_foto: !!(pod?.foto_entrega_url || pod?.foto_canhoto_url || pod?.canhoto_frente_url || pod?.canhoto_verso_url),
+    tem_canhoto: !!(pod?.foto_canhoto_url || pod?.canhoto_frente_url || pod?.canhoto_verso_url),
     tem_assinatura: !!pod?.assinatura_url,
     volume_previsto: parada?.volumes ?? null,
     volume_entregue: parada?.volumes_entregues ?? null,
     observacao: pod?.observacao || null,
     sequencia: parada?.sequencia ?? null,
     foto_entrega_url: pod?.foto_entrega_url || null,
-    foto_canhoto_url: pod?.foto_canhoto_url || null,
+    foto_canhoto_url: canhotoPrincipal,
     assinatura_url: pod?.assinatura_url || null,
+    tipo_comprovante: pod?.tipo_comprovante || null,
+    canhoto_frente_url: canhotoFrente,
+    canhoto_verso_url: canhotoVerso,
     foto_chegada_url: raw.foto_chegada_url || null,
     foto_coleta_url: raw.foto_coleta_url || null,
     foto_chegada_entrega_url: raw.foto_chegada_entrega_url || null,
@@ -800,7 +813,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
     const alocacaoIds = alocacoes.map((a: any) => a.id);
     const prestadorIds = [...new Set((alocacoes as any[]).map((a: any) => a.prestador_id).filter(Boolean))];
 
-    const [podsRes, prestadoresRes, paradasRes] = await Promise.all([
+    const [podsRes, prestadoresRes, paradasRes, deliveryProofsRes] = await Promise.all([
       supabase
         .from("entregas_protocolo")
         .select("id, alocacao_id, nome_recebedor, documento_recebedor, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, data_hora_entrega, status")
@@ -812,6 +825,11 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
         .from("rota_paradas")
         .select("alocacao_id, destinatario, endereco, volumes, volumes_entregues, sequencia")
         .in("alocacao_id", alocacaoIds),
+      // Canhoto físico NF (frente/verso) + tipo de comprovação — fonte: delivery_proofs.
+      supabase
+        .from("delivery_proofs")
+        .select("operation_id, os_id, tipo_comprovante, canhoto_frente_url, canhoto_verso_url")
+        .in("operation_id", alocacaoIds),
     ]);
 
     // Resolve as mídias (bucket privado → signed URL; público → mantém).
@@ -835,6 +853,33 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
     (paradasRes.data || []).forEach((pa: any) => {
       if (pa.alocacao_id && !paradasMap.has(pa.alocacao_id)) paradasMap.set(pa.alocacao_id, pa);
     });
+
+    // Canhoto físico NF (delivery_proofs) por alocação — operation_id = alocacao.id.
+    // Resolve as URLs privadas (driver-evidence) para signed URL.
+    const canhotoMap = new Map<
+      string,
+      { tipo_comprovante: string | null; canhoto_frente_url: string | null; canhoto_verso_url: string | null }
+    >();
+    if (!deliveryProofsRes || !("data" in deliveryProofsRes)) {
+      // sem dados — segue com entregas_protocolo apenas
+    } else {
+      const dpRows = (deliveryProofsRes.data || []) as any[];
+      await Promise.all(
+        dpRows.map(async (dp: any) => {
+          const key = typeof dp.operation_id === "string" ? dp.operation_id : "";
+          if (!key || canhotoMap.has(key)) return;
+          const [frente, verso] = await Promise.all([
+            resolverMidiaPod(dp.canhoto_frente_url),
+            resolverMidiaPod(dp.canhoto_verso_url),
+          ]);
+          canhotoMap.set(key, {
+            tipo_comprovante: dp.tipo_comprovante || null,
+            canhoto_frente_url: frente,
+            canhoto_verso_url: verso,
+          });
+        }),
+      );
+    }
 
     // Evidências das etapas de coleta (foto_chegada/foto_coleta) vivem em
     // `alocacoes_escala.metadata.app_motorista` — resolver para signed URL.
@@ -868,9 +913,19 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
 
     return (alocacoes as any[]).map((aloc: any) => {
       const extras = midiasColetaMap.get(aloc.id);
+      const podBase = podMap.get(aloc.id) || null;
+      const canhotoInfo = canhotoMap.get(aloc.id) || null;
+      const pod = podBase && canhotoInfo
+        ? {
+            ...podBase,
+            tipo_comprovante: canhotoInfo.tipo_comprovante ?? podBase.tipo_comprovante ?? null,
+            canhoto_frente_url: canhotoInfo.canhoto_frente_url ?? podBase.canhoto_frente_url ?? null,
+            canhoto_verso_url: canhotoInfo.canhoto_verso_url ?? podBase.canhoto_verso_url ?? null,
+          }
+        : podBase;
       return montarEntregaOS({
         alocacao: aloc,
-        pod: podMap.get(aloc.id) || null,
+        pod,
         prestador_nome: aloc.prestador_id ? prestadoresMap.get(aloc.prestador_id)?.nome_completo || null : null,
         parada: paradasMap.get(aloc.id) || null,
         foto_chegada_url: extras?.chegada || null,
@@ -914,6 +969,10 @@ export interface PontoComprovanteOS {
   evidencia: { url: string; label: string }[];
   /** ID do POD (entregas_protocolo) vinculado a este ponto, quando existir. */
   podId: string | null;
+  /** Canhoto físico da NF — tipo de comprovação e fotos frente/verso. */
+  tipoComprovante: string | null;
+  canhotoFrenteUrl: string | null;
+  canhotoVersoUrl: string | null;
 }
 
 export interface ComprovanteOSResumo {
@@ -1048,6 +1107,9 @@ function pontoDeEnderecoJson(
     observacao: texto(e.observacaoPonto) || texto(e.observacao) || null,
     evidencia: [],
     podId: null,
+    tipoComprovante: null,
+    canhotoFrenteUrl: null,
+    canhotoVersoUrl: null,
   };
 }
 
@@ -1206,7 +1268,13 @@ export async function buscarComprovanteOS(
     if (pontosEntrega.length > 0) {
       for (const ent of execucaoReal) {
         const temEvidencia =
-          ent.tem_pod || ent.foto_entrega_url || ent.foto_canhoto_url || ent.assinatura_url || ent.recebedor;
+          ent.tem_pod ||
+          ent.foto_entrega_url ||
+          ent.foto_canhoto_url ||
+          ent.canhoto_frente_url ||
+          ent.canhoto_verso_url ||
+          ent.assinatura_url ||
+          ent.recebedor;
         if (!temEvidencia) continue;
         const alvoTexto = texto(ent.endereco) || texto(ent.destino) || texto(ent.destinatario);
         const chave = normalizarEndereco(alvoTexto);
@@ -1231,11 +1299,19 @@ export async function buscarComprovanteOS(
         alvoPonto.dataHora = ent.data_hora_entrega || alvoPonto.dataHora;
         alvoPonto.observacao = ent.observacao || alvoPonto.observacao;
         alvoPonto.podId = ent.pod_id || alvoPonto.podId;
-        // Ordem obrigatória: chegada → entrega → canhoto → assinatura.
+        alvoPonto.tipoComprovante = ent.tipo_comprovante || alvoPonto.tipoComprovante || null;
+        alvoPonto.canhotoFrenteUrl = ent.canhoto_frente_url || alvoPonto.canhotoFrenteUrl || null;
+        alvoPonto.canhotoVersoUrl = ent.canhoto_verso_url || alvoPonto.canhotoVersoUrl || null;
+        // Ordem obrigatória: chegada → entrega → canhoto (frente/verso) → assinatura.
         const novasEvidencias: { url: string; label: string }[] = [];
         if (ent.foto_chegada_entrega_url) novasEvidencias.push({ url: ent.foto_chegada_entrega_url, label: "Foto de chegada" });
         if (ent.foto_entrega_url) novasEvidencias.push({ url: ent.foto_entrega_url, label: "Foto da entrega" });
-        if (ent.foto_canhoto_url) novasEvidencias.push({ url: ent.foto_canhoto_url, label: "Canhoto" });
+        if (ent.canhoto_frente_url) {
+          novasEvidencias.push({ url: ent.canhoto_frente_url, label: "Canhoto NF (Frente)" });
+        } else if (ent.foto_canhoto_url) {
+          novasEvidencias.push({ url: ent.foto_canhoto_url, label: "Canhoto" });
+        }
+        if (ent.canhoto_verso_url) novasEvidencias.push({ url: ent.canhoto_verso_url, label: "Canhoto NF (Verso)" });
         if (ent.assinatura_url) novasEvidencias.push({ url: ent.assinatura_url, label: "Assinatura" });
         for (const ev of novasEvidencias) {
           if (!alvoPonto.evidencia.some((x) => x.url === ev.url)) alvoPonto.evidencia.push(ev);

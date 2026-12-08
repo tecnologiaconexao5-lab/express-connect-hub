@@ -431,3 +431,7 @@ verify_jwt = true
 # ETAPA 5 — Rastreio oficial por WhatsApp (Evolution API); usa JWT do usuário
 [functions.whatsapp-rastreio]
 verify_jwt = true
+
+# PROMPT 5A — OCR + IA multimodal de romaneios/notas fiscais (JWT do usuário)
+[functions.extrair-romaneio-rota]
+verify_jwt = true

@@ -707,6 +707,34 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                       const fotosMercadoria = p.evidencia.filter((e) => /entrega|coleta|mercador|chegada/i.test(e.label));
                       const canhotos = p.evidencia.filter((e) => /canhoto/i.test(e.label));
                       const assinaturas = p.evidencia.filter((e) => /assinatura/i.test(e.label));
+
+                      const fotosFrente = p.canhotoFrenteUrl
+                        ? [{ url: p.canhotoFrenteUrl, label: "Frente" }]
+                        : canhotos.filter((e) => /frente/i.test(e.label));
+                      const fotosVerso = p.canhotoVersoUrl
+                        ? [{ url: p.canhotoVersoUrl, label: "Verso" }]
+                        : canhotos.filter((e) => /verso/i.test(e.label));
+                      const canhotosLegado = canhotos.filter((e) => !/frente|verso/i.test(e.label));
+                      const frenteRender = fotosFrente.length > 0 ? fotosFrente : canhotosLegado;
+
+                      const tipoNorm = (p.tipoComprovante || "").toLowerCase();
+                      const tipoComprovanteLabel =
+                        tipoNorm === "assinatura_digital"
+                          ? "Assinatura Digital"
+                          : tipoNorm === "canhoto_fisico_foto"
+                            ? "Canhoto Físico NF"
+                            : p.canhotoFrenteUrl || p.canhotoVersoUrl
+                              ? "Canhoto Físico NF"
+                              : assinaturas.length > 0
+                                ? "Assinatura Digital"
+                                : null;
+
+                      const temEvidencias =
+                        fotosMercadoria.length > 0 ||
+                        frenteRender.length > 0 ||
+                        fotosVerso.length > 0 ||
+                        assinaturas.length > 0;
+
                       return (
                         <div key={`${p.sequencia}-${p.rotulo}`} className="rounded-lg border border-slate-200 p-3">
                           <div className="flex items-start justify-between gap-2">
@@ -717,6 +745,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                                 <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${p.statusConcluido ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"}`}>
                                   {p.statusLabel}
                                 </span>
+                                {tipoComprovanteLabel && (
+                                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${tipoComprovanteLabel === "Canhoto Físico NF" ? "bg-indigo-100 text-indigo-700 border-indigo-200" : "bg-sky-100 text-sky-700 border-sky-200"}`}>
+                                    {tipoComprovanteLabel}
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[11px] text-slate-600 mt-1 flex items-start gap-1"><MapPin className="w-3 h-3 mt-0.5 shrink-0" /> {p.enderecoCompleto}</p>
                             </div>
@@ -740,14 +773,19 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                             )}
                           </div>
 
-                          {(fotosMercadoria.length > 0 || canhotos.length > 0 || assinaturas.length > 0) && (
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
+                          {temEvidencias && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-2">
                               <FotoGrupo titulo="Foto da Mercadoria Entregue" icon={<Camera className="w-3 h-3" />} fotos={fotosMercadoria} />
-                              <FotoGrupo titulo="Canhoto da NF" icon={<FileText className="w-3 h-3" />} fotos={canhotos} />
+                              {frenteRender.length > 0 && (
+                                <FotoGrupo titulo="Canhoto NF — Frente" icon={<FileText className="w-3 h-3" />} fotos={frenteRender} />
+                              )}
+                              {fotosVerso.length > 0 && (
+                                <FotoGrupo titulo="Canhoto NF — Verso" icon={<FileText className="w-3 h-3" />} fotos={fotosVerso} />
+                              )}
                               <FotoGrupo titulo="Assinatura" icon={<CheckCircle2 className="w-3 h-3" />} fotos={assinaturas} />
                             </div>
                           )}
-                          {fotosMercadoria.length === 0 && canhotos.length === 0 && assinaturas.length === 0 && (
+                          {!temEvidencias && (
                             <p className="text-[10px] font-semibold text-rose-600 mt-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Sem evidências (foto/canhoto/assinatura) para esta parada.</p>
                           )}
                         </div>
