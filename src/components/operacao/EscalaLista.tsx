@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { format, addDays, startOfWeek, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, differenceInDays } from "date-fns";
 import { ptBR } from "date-fns/locale";
-import { Calendar as CalendarIcon, Filter, Search, Plus, MapPin, Truck, Smartphone, Check, ChevronLeft, ChevronRight, MessageCircle, FileText, Download, Wallet, Clock, DollarSign, Percent, Activity, AlertTriangle, AlertCircle, CheckCircle, History, ExternalLink, Play, Edit, Package, BarChart3, Trash2, Hash, ClipboardList, ShieldAlert, Loader2 } from "lucide-react";
+import { Calendar as CalendarIcon, Filter, Search, Plus, MapPin, Truck, Smartphone, Check, ChevronLeft, ChevronRight, MessageCircle, FileText, Download, Wallet, Clock, DollarSign, Percent, Activity, AlertTriangle, AlertCircle, CheckCircle, History, ExternalLink, Play, Edit, Package, BarChart3, Trash2, Hash, ClipboardList, ShieldAlert, Loader2, UserPlus, FileSearch } from "lucide-react";
 import { AlocacaoCancelamentoModal } from "./escala/AlocacaoCancelamentoModal";
 import ChecklistModelosModal from "./ChecklistModelosModal";
 import { buscarModeloVigente, type ChecklistModelo } from "@/services/checklists/checklistModeloService";
@@ -33,7 +33,8 @@ import { selecionarTabelaPorCondicaoTerica } from "@/helpers/condicaoTerica";
 // normalizeClienteNome removido — normalização inline com trim+toUpperCase
 import { obterLabelStatus, obterClasseBadgeStatus, normalizarStatusParaUI, normalizarStatusParaBanco, isStatusCancelado } from "./escalaStatus";
 import { enviarMensagem } from "@/services/integracoes/whatsappService";
-import PODDisplay from "./PODDisplay";
+import DossieOperacaoDedicadaModal from "./DossieOperacaoDedicadaModal";
+import SubstituicaoInteligenteModal from "./SubstituicaoInteligenteModal";
 import { ColetaReversaFields, emptyReversaFields, dbToReversaFields, hasReversaData, REVERSA_STATUS_LABELS, type ReversaFields } from "./ColetaReversaFields";
 import { ColetaReversaFinanceiro } from "./ColetaReversaFinanceiro";
 import { useEscalaRealtime } from "@/hooks/useEscalaRealtime";
@@ -126,6 +127,89 @@ function ehRegistroTeste(a: any): boolean {
 }
 
 /**
+ * Presença & Frequência da Operação — classificação pura usada pelos pills do
+ * Painel de Presença Diária e pelos badges de atraso das tabelas. Não inventa
+ * dados: usa apenas horário agendado, chegada real (metadata/tempos) e status.
+ */
+function alocacaoAtrasoMin(a: any): number | null {
+  const horario = a?.horarioInicio;
+  const dataISO = a?.data;
+  if (!horario || !dataISO) return null;
+  const hm = String(horario).match(/(\d{2}):(\d{2})/);
+  if (!hm) return null;
+  const base = new Date(String(dataISO).includes("T") ? String(dataISO) : `${dataISO}T12:00:00`);
+  if (isNaN(base.getTime())) return null;
+  const agendado = new Date(base);
+  agendado.setHours(Number(hm[1]), Number(hm[2]), 0, 0);
+
+  const meta = a?.metadata || {};
+  const chegada = meta.tempoChegadaPatio || a?.tempoChegadaPatio;
+  if (chegada) {
+    const cm = String(chegada).match(/(\d{2}):(\d{2})/);
+    if (cm) {
+      const chegadaDate = new Date(base);
+      chegadaDate.setHours(Number(cm[1]), Number(cm[2]), 0, 0);
+      return Math.max(0, Math.floor((chegadaDate.getTime() - agendado.getTime()) / 60000));
+    }
+  }
+  const st = String(a?.status || "").toLowerCase();
+  if (
+    ["em_rota", "operacao", "concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado", "recusada"].includes(st)
+  ) {
+    return null;
+  }
+  if (!["planejada", "planejado", "aguardando_aceite", "aguardando", "aceita", "aceite", "confirmado"].includes(st)) {
+    return null;
+  }
+  return Math.max(0, Math.floor((Date.now() - agendado.getTime()) / 60000));
+}
+
+type PresencaFlags = {
+  encerrou: boolean;
+  emOperacao: boolean;
+  ocorrencia: boolean;
+  atrasoMin: number | null;
+  cancelada: boolean;
+  naoIniciou: boolean;
+  chegouNoPrazo: boolean;
+  precisaSubstituicao: boolean;
+};
+
+function classificarPresenca(a: any): PresencaFlags {
+  const st = String(a?.status || "").toLowerCase();
+  const meta = a?.metadata || {};
+  const encerrou =
+    ["concluida", "concluido", "finalizado", "finalizada", "entregue"].includes(st) ||
+    !!a?.finalizada ||
+    !!meta.tempoFinalizacaoEntregas;
+  const emOperacao = !encerrou && (["em_rota", "operacao"].includes(st) || !!meta.tempoSaidaRua);
+  const ocorrencia =
+    ["ocorrencia", "divergencia", "em_devolucao", "devolvida", "bloqueado"].includes(st) ||
+    !!a?.ocorrencias_descricao ||
+    !!meta.ocorrencia;
+  const cancelada = ["cancelada", "cancelado", "recusada"].includes(st);
+  const atrasoMin = alocacaoAtrasoMin(a);
+  const naoIniciou =
+    !encerrou &&
+    !emOperacao &&
+    ["planejada", "planejado", "aguardando_aceite", "aguardando", "aceita", "aceite", "confirmado"].includes(st);
+  const chegouNoPrazo = !!meta.tempoChegadaPatio && (atrasoMin === null || atrasoMin === 0);
+  const semPrestador = !a?.prestadorId && !meta?.prestadorNome;
+  const precisaSubstituicao =
+    !cancelada && ((atrasoMin !== null && atrasoMin >= 15) || st === "recusada" || semPrestador);
+  return {
+    encerrou,
+    emOperacao,
+    ocorrencia,
+    atrasoMin,
+    cancelada,
+    naoIniciou,
+    chegouNoPrazo,
+    precisaSubstituicao,
+  };
+}
+
+/**
  * Mapeia uma linha bruta de `alocacoes_escala` para o objeto de domínio usado pela
  * Programação Operacional. Fonte única para a carga do mês e para a carga analítica
  * (Indicadores/Gráficos), garantindo os mesmos campos reais em ambos os fluxos.
@@ -194,8 +278,14 @@ export default function EscalaLista() {
   const [isCanceling, setIsCanceling] = useState(false);
   const [selectedCarregamentoDetail, setSelectedCarregamentoDetail] = useState<any>(null);
   const [showCarregamentoDetailModal, setShowCarregamentoDetailModal] = useState(false);
-  const [selectedPodAlocacao, setSelectedPodAlocacao] = useState<string | null>(null);
-  const [showPODModal, setShowPODModal] = useState(false);
+  // Dossiê Executivo da Operação Dedicada (substitui o antigo "Protocolo de Entrega").
+  const [dossieAlvo, setDossieAlvo] = useState<any | null>(null);
+  const [showDossie, setShowDossie] = useState(false);
+  // Banco de Substitutos Disponíveis.
+  const [substituicaoAlvo, setSubstituicaoAlvo] = useState<any | null>(null);
+  const [showSubstituicao, setShowSubstituicao] = useState(false);
+  // Painel de Presença & Frequência do dia.
+  const [filtroPresenca, setFiltroPresenca] = useState<string>("escalados");
   // Removed mock confirmacoesCarregamento
   
   // States reais para dados
@@ -725,6 +815,39 @@ export default function EscalaLista() {
   const listaFilaPatio = useMemo(() => {
     return alocacoesOperacionais.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data))));
   }, [alocacoesOperacionais, diasPeriodo]);
+
+  // Painel de Presença & Frequência — calculado em tempo real sobre as alocações do período.
+  const presencaResumo = useMemo(() => {
+    const itens = listaControleDiario.map((a) => ({ a, p: classificarPresenca(a) }));
+    return {
+      escalados: listaControleDiario.length,
+      noPrazo: itens.filter((x) => x.p.chegouNoPrazo).length,
+      atrasados: itens.filter((x) => x.p.atrasoMin !== null && x.p.atrasoMin > 0).length,
+      emOperacao: itens.filter((x) => x.p.emOperacao).length,
+      naoIniciaram: itens.filter((x) => x.p.naoIniciou).length,
+      encerraram: itens.filter((x) => x.p.encerrou).length,
+      ocorrencia: itens.filter((x) => x.p.ocorrencia).length,
+      substituicao: itens.filter((x) => x.p.precisaSubstituicao).length,
+    };
+  }, [listaControleDiario]);
+
+  // Lista do Controle Diário filtrada pelos pills de presença (filtro instantâneo).
+  const listaControleDiarioFiltrada = useMemo(() => {
+    if (filtroPresenca === "escalados" || filtroPresenca === "todos") return listaControleDiario;
+    return listaControleDiario.filter((a) => {
+      const p = classificarPresenca(a);
+      switch (filtroPresenca) {
+        case "no_prazo": return p.chegouNoPrazo;
+        case "atrasados": return p.atrasoMin !== null && p.atrasoMin > 0;
+        case "em_operacao": return p.emOperacao;
+        case "nao_iniciaram": return p.naoIniciou;
+        case "encerraram": return p.encerrou;
+        case "ocorrencia": return p.ocorrencia;
+        case "substituicao": return p.precisaSubstituicao;
+        default: return true;
+      }
+    });
+  }, [listaControleDiario, filtroPresenca]);
 
 
 
@@ -1990,8 +2113,52 @@ export default function EscalaLista() {
 
           <TabsContent value="tabelas" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-white custom-scrollbar h-full">
             <div className="flex flex-col h-full bg-white">
+              {/* Painel de Presença & Frequência do Dia */}
+              <div className="border-b border-slate-200 bg-white px-4 py-2.5 shrink-0">
+                <div className="flex items-center gap-2 mb-2">
+                  <Activity className="w-4 h-4 text-primary" />
+                  <h4 className="text-[11px] font-black text-slate-800 uppercase">Presença &amp; Frequência do Dia</h4>
+                  <span className="text-[10px] font-semibold text-slate-400 hidden sm:inline-block">Clique nos indicadores para filtrar a lista</span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {([
+                    { key: "escalados", label: "Escalados Hoje", value: presencaResumo.escalados, tone: "bg-blue-50 text-blue-700 border-blue-200", active: "bg-blue-600 text-white border-blue-700" },
+                    { key: "no_prazo", label: "Chegaram no Prazo", value: presencaResumo.noPrazo, tone: "bg-emerald-50 text-emerald-700 border-emerald-200", active: "bg-emerald-600 text-white border-emerald-700" },
+                    { key: "atrasados", label: "Atrasados", value: presencaResumo.atrasados, tone: "bg-rose-50 text-rose-700 border-rose-200", active: "bg-rose-600 text-white border-rose-700" },
+                    { key: "em_operacao", label: "Em Operação", value: presencaResumo.emOperacao, tone: "bg-indigo-50 text-indigo-700 border-indigo-200", active: "bg-indigo-600 text-white border-indigo-700" },
+                    { key: "nao_iniciaram", label: "Ainda Não Iniciaram", value: presencaResumo.naoIniciaram, tone: "bg-amber-50 text-amber-700 border-amber-200", active: "bg-amber-500 text-white border-amber-600" },
+                    { key: "encerraram", label: "Encerraram", value: presencaResumo.encerraram, tone: "bg-slate-100 text-slate-600 border-slate-300", active: "bg-slate-700 text-white border-slate-800" },
+                    { key: "ocorrencia", label: "Com Ocorrência / Devolução", value: presencaResumo.ocorrencia, tone: "bg-orange-50 text-orange-700 border-orange-200", active: "bg-orange-500 text-white border-orange-600" },
+                    { key: "substituicao", label: "Precisam de Substituição", value: presencaResumo.substituicao, tone: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200", active: "bg-fuchsia-600 text-white border-fuchsia-700" },
+                  ] as const).map((pill) => {
+                    const isActive = filtroPresenca === pill.key;
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        onClick={() => setFiltroPresenca((prev) => (prev === pill.key ? "escalados" : pill.key))}
+                        className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold transition ${isActive ? pill.active + " shadow-sm" : pill.tone + " hover:brightness-95"}`}
+                        title={`Filtrar por: ${pill.label}`}
+                      >
+                        <span className={`inline-flex items-center justify-center min-w-[16px] h-4 rounded-full px-1 text-[9px] font-black ${isActive ? "bg-white/25" : "bg-white/70"}`}>{pill.value}</span>
+                        {pill.label}
+                      </button>
+                    );
+                  })}
+                  {filtroPresenca !== "escalados" && (
+                    <button
+                      type="button"
+                      onClick={() => setFiltroPresenca("escalados")}
+                      className="text-[10px] font-bold text-slate-500 underline underline-offset-2 hover:text-slate-700 ml-1"
+                    >
+                      Limpar filtro
+                    </button>
+                  )}
+                </div>
+              </div>
               <div className="border-b border-slate-200 bg-slate-50/50 py-1.5 px-4 flex flex-row items-center justify-between sticky top-0 z-20">
                 <h4 className="text-[11px] font-black text-slate-800 uppercase flex items-center gap-1.5"><FileText className="w-3.5 h-3.5 text-primary"/> Controle Diário de Alocações</h4>
+                <span className="text-[10px] font-bold text-slate-400">{listaControleDiarioFiltrada.length} de {listaControleDiario.length}</span>
               </div>
               <div className="overflow-x-auto flex-1">
                           <Table>
@@ -2017,7 +2184,7 @@ export default function EscalaLista() {
                             <TableBody className="divide-y divide-slate-100">
                               {(() => {
                                 console.log("[DEBUG] Lista usada pelo Controle Diario:", listaControleDiario.length, "itens", listaControleDiario);
-                                if (listaControleDiario.length === 0) {
+                                if (listaControleDiarioFiltrada.length === 0) {
                                   return (
                                     <TableRow>
                                       <TableCell colSpan={14} className="h-32 text-center text-slate-500 font-medium">
@@ -2026,7 +2193,7 @@ export default function EscalaLista() {
                                     </TableRow>
                                   );
                                 }
-                                return listaControleDiario.map((a, i) => {
+                                return listaControleDiarioFiltrada.map((a, i) => {
                                   const prest = prestadores.find(p => p.id === a.prestadorId);
                                   const veiculoLabel = prest ? (TIPO_VEICULO_LABEL[prest.veiculo as keyof typeof TIPO_VEICULO_LABEL] || prest.veiculo || "Sem veículo") : (a.prestadorVeiculo?.tipo_veiculo || "—");
                                   const placaLabel = prest?.placa || a.prestadorVeiculo?.placa || "—";
@@ -2128,9 +2295,12 @@ export default function EscalaLista() {
                                         <Button variant="ghost" size="icon" className="h-6 w-6 text-red-500 hover:text-red-700 hover:bg-red-100 border border-red-300 rounded-md" onClick={(e) => { e.stopPropagation(); setCancelTarget(a); }} title="Cancelar Alocação" style={{minWidth: '24px'}}>
                                           <Trash2 className="w-3.5 h-3.5" />
                                         </Button>
-                                        {(statusRaw === "concluida" || statusRaw === "finalizado") && (
-                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setSelectedPodAlocacao(a.id); setShowPODModal(true); }} title="Ver Protocolo de Entrega">
-                                            <FileText className="w-3.5 h-3.5" />
+                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(a); setShowDossie(true); }} title="Dossiê Executivo da Operação">
+                                          <ClipboardList className="w-3.5 h-3.5" />
+                                        </Button>
+                                        {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(statusRaw) && (
+                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-fuchsia-600 hover:text-fuchsia-700 hover:bg-fuchsia-100" onClick={(e) => { e.stopPropagation(); setSubstituicaoAlvo(a); setShowSubstituicao(true); }} title="Encontrar Substituto">
+                                            <UserPlus className="w-3.5 h-3.5" />
                                           </Button>
                                         )}
                                       </TableCell>
@@ -2255,18 +2425,28 @@ export default function EscalaLista() {
                                         </Badge>
                                       </TableCell>
                                       <TableCell className="text-right pr-6">
-                                        <Button 
-                                          variant="ghost" 
-                                          size="sm"
-                                          className="text-orange-500 hover:text-orange-600 font-bold text-xs gap-1"
-                                          onClick={() => {
-                                            setSelectedCarregamentoDetail(c);
-                                            setShowCarregamentoDetailModal(true);
-                                          }}
-                                        >
-                                          <ExternalLink className="w-3.5 h-3.5" />
-                                          Ver Carregamento
-                                        </Button>
+                                        <div className="flex items-center justify-end gap-1 flex-wrap">
+                                          <Button 
+                                            variant="ghost" 
+                                            size="sm"
+                                            className="text-orange-500 hover:text-orange-600 font-bold text-xs gap-1"
+                                            onClick={() => {
+                                              setSelectedCarregamentoDetail(c);
+                                              setShowCarregamentoDetailModal(true);
+                                            }}
+                                          >
+                                            <ExternalLink className="w-3.5 h-3.5" />
+                                            Ver Carregamento
+                                          </Button>
+                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(c); setShowDossie(true); }} title="Dossiê Executivo da Operação">
+                                            <ClipboardList className="w-3.5 h-3.5" />
+                                          </Button>
+                                          {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(String(c.status || "").toLowerCase()) && (
+                                            <Button variant="ghost" size="icon" className="h-6 w-6 text-fuchsia-600 hover:text-fuchsia-700 hover:bg-fuchsia-100" onClick={(e) => { e.stopPropagation(); setSubstituicaoAlvo(c); setShowSubstituicao(true); }} title="Encontrar Substituto">
+                                              <UserPlus className="w-3.5 h-3.5" />
+                                            </Button>
+                                          )}
+                                        </div>
                                       </TableCell>
                                     </TableRow>
                                   );
@@ -4119,10 +4299,17 @@ export default function EscalaLista() {
         cancelando={isCanceling}
       />
 
-      <PODDisplay
-        alocacaoId={selectedPodAlocacao || ""}
-        open={showPODModal}
-        onOpenChange={(open) => { if (!open) { setShowPODModal(false); setSelectedPodAlocacao(null); } }}
+      <DossieOperacaoDedicadaModal
+        alocacao={dossieAlvo}
+        open={showDossie}
+        onOpenChange={(open) => { setShowDossie(open); if (!open) setDossieAlvo(null); }}
+      />
+
+      <SubstituicaoInteligenteModal
+        alocacao={substituicaoAlvo}
+        open={showSubstituicao}
+        onOpenChange={(open) => { setShowSubstituicao(open); if (!open) setSubstituicaoAlvo(null); }}
+        onSubstituido={() => { loadAlocacoes(); }}
       />
 
       <ChecklistModelosModal
