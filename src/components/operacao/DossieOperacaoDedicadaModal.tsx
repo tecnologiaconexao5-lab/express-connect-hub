@@ -25,6 +25,8 @@ import {
   ClipboardList,
   Navigation,
   UserRound,
+  Star,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
@@ -197,6 +199,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
   const [carregando, setCarregando] = useState(false);
   const [copiandoLink, setCopiandoLink] = useState(false);
   const [detalhe, setDetalhe] = useState<DossieDetalhe | null>(null);
+  // PROMPT B — avaliação do gestor e devolução do canhoto físico.
+  const [avaliacaoNota, setAvaliacaoNota] = useState(0);
+  const [avaliacaoComentario, setAvaliacaoComentario] = useState("");
+  const [salvandoAvaliacao, setSalvandoAvaliacao] = useState(false);
+  const [confirmandoCanhoto, setConfirmandoCanhoto] = useState(false);
 
   const carregar = useCallback(async () => {
     if (!alocacao?.id) return;
@@ -291,6 +298,12 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
           observacao: p.ocorrencia || null,
           evidencia: [],
           podId: null,
+          tipoComprovante: null,
+          canhotoFrenteUrl: null,
+          canhotoVersoUrl: null,
+          canhotoFisicoDevolvido: false,
+          canhotoDevolvidoPor: null,
+          canhotoDevolvidoEm: null,
         };
       });
 
@@ -323,6 +336,123 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
   const aloc = detalhe?.alocacao || alocacao;
   const os = detalhe?.os || null;
   const tempos = detalhe?.tempos || null;
+
+  const auditoria = useMemo(() => {
+    const a = aloc?.metadata?.auditoria;
+    return Array.isArray(a) ? (a as Array<Record<string, unknown>>) : [];
+  }, [aloc?.metadata]);
+
+  const avaliacaoAtual = useMemo(() => {
+    const av = aloc?.metadata?.avaliacao_operacao as Record<string, unknown> | undefined;
+    return av && typeof av === "object" ? av : null;
+  }, [aloc?.metadata]);
+
+  const salvarAvaliacaoGestor = useCallback(async () => {
+    if (!aloc?.id || avaliacaoNota < 1 || avaliacaoNota > 5) {
+      toast.error("Selecione uma nota de 1 a 5 estrelas.");
+      return;
+    }
+    setSalvandoAvaliacao(true);
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const usuario = authData?.user?.email || authData?.user?.id || "gestor_operacional";
+      const agora = new Date().toISOString();
+      const metaAtual = (aloc.metadata || {}) as Record<string, unknown>;
+      const avaliacao = {
+        nota: avaliacaoNota,
+        comentario: avaliacaoComentario.trim(),
+        data_hora: agora,
+        origem: "gestor_operacional",
+        usuario,
+      };
+      const historico = Array.isArray(metaAtual.auditoria) ? [...(metaAtual.auditoria as unknown[])] : [];
+      historico.push({
+        usuario,
+        data_hora: agora,
+        acao: "avaliacao",
+        campo: "avaliacao_operacao",
+        valor_anterior: metaAtual.avaliacao_operacao ?? null,
+        valor_novo: avaliacao,
+      });
+      const { error } = await supabase
+        .from("alocacoes_escala")
+        .update({
+          metadata: { ...metaAtual, avaliacao_operacao: avaliacao, auditoria: historico },
+          updated_at: agora,
+        })
+        .eq("id", aloc.id);
+      if (error) throw error;
+      await supabase.from("portal_avaliacoes").insert({
+        cliente_id: aloc.clienteId || null,
+        os_id: aloc.osId || null,
+        prestador_id: aloc.prestadorId || null,
+        nota: avaliacaoNota,
+        comentario: avaliacaoComentario.trim(),
+        canal: "gestor_tms",
+        metadata: { alocacao_id: aloc.id, origem: "gestor_operacional" },
+      });
+      toast.success("Avaliação registrada com sucesso.");
+      setAvaliacaoComentario("");
+      await carregar();
+    } catch (e) {
+      console.error("[DossieOperacaoDedicada] Erro ao avaliar:", e);
+      toast.error("Não foi possível registrar a avaliação.");
+    } finally {
+      setSalvandoAvaliacao(false);
+    }
+  }, [aloc, avaliacaoNota, avaliacaoComentario, carregar]);
+
+  const confirmarDevolucaoCanhoto = useCallback(async () => {
+    if (!aloc?.id) return;
+    const recebedor = window.prompt("Nome do recebedor interno na base:")?.trim();
+    if (!recebedor) return;
+    setConfirmandoCanhoto(true);
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const usuario = authData?.user?.email || authData?.user?.id || "base";
+      const agora = new Date().toISOString();
+      const metaAtual = (aloc.metadata || {}) as Record<string, unknown>;
+      const historico = Array.isArray(metaAtual.auditoria) ? [...(metaAtual.auditoria as unknown[])] : [];
+      historico.push({
+        usuario,
+        data_hora: agora,
+        acao: "canhoto_devolucao",
+        campo: "canhoto_fisico_devolvido",
+        valor_anterior: !!metaAtual.canhoto_fisico_devolvido,
+        valor_novo: true,
+      });
+      const { error } = await supabase
+        .from("alocacoes_escala")
+        .update({
+          metadata: {
+            ...metaAtual,
+            canhoto_fisico_devolvido: true,
+            canhoto_devolvido_por: recebedor,
+            canhoto_devolvido_em: agora,
+            auditoria: historico,
+          },
+          updated_at: agora,
+        })
+        .eq("id", aloc.id);
+      if (error) throw error;
+      // Atualiza também o POD físico (best effort).
+      await supabase
+        .from("delivery_proofs")
+        .update({
+          canhoto_fisico_devolvido: true,
+          canhoto_devolvido_por: recebedor,
+          canhoto_devolvido_em: agora,
+        })
+        .eq("operation_id", aloc.id);
+      toast.success("Devolução do canhoto físico confirmada.");
+      await carregar();
+    } catch (e) {
+      console.error("[DossieOperacaoDedicada] Erro ao confirmar canhoto:", e);
+      toast.error("Não foi possível confirmar a devolução do canhoto.");
+    } finally {
+      setConfirmandoCanhoto(false);
+    }
+  }, [aloc, carregar]);
 
   const header = useMemo(() => {
     const meta = aloc?.metadata || {};
@@ -788,6 +918,32 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                           {!temEvidencias && (
                             <p className="text-[10px] font-semibold text-rose-600 mt-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Sem evidências (foto/canhoto/assinatura) para esta parada.</p>
                           )}
+                          {tipoNorm === "canhoto_fisico_foto" && (
+                            <div className="mt-2 rounded-md border border-indigo-200 bg-indigo-50/60 p-2 space-y-1.5">
+                              <p className="text-[10px] font-black uppercase text-indigo-700">Controle do Canhoto Físico</p>
+                              <div className="flex flex-wrap gap-1.5">
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border bg-sky-100 text-sky-700 border-sky-200">Comprovante Digital (Assinatura)</span>
+                                <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${p.canhotoFisicoDevolvido ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"}`}>
+                                  {p.canhotoFisicoDevolvido ? "Canhoto Físico Devolvido na Base" : "Canhoto Fotografado (Aguardando Devolução Física)"}
+                                </span>
+                              </div>
+                              {p.canhotoFisicoDevolvido ? (
+                                <p className="text-[10px] text-emerald-700">
+                                  Devolvido por <b>{p.canhotoDevolvidoPor || "—"}</b> em {fmtDataHora(p.canhotoDevolvidoEm)}
+                                </p>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  className="h-7 text-[10px] font-bold gap-1 bg-indigo-600 hover:bg-indigo-700 text-white"
+                                  onClick={confirmarDevolucaoCanhoto}
+                                  disabled={confirmandoCanhoto}
+                                >
+                                  {confirmandoCanhoto ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                                  Confirmar Devolução do Canhoto Físico
+                                </Button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })
@@ -815,6 +971,95 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                   </div>
                 </section>
               )}
+
+              {/* Avaliação da Operação (gestor) */}
+              <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-slate-50/60 rounded-t-xl">
+                  <Star className="w-4 h-4 text-amber-500" />
+                  <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Avaliação da Operação</h3>
+                </div>
+                <div className="p-3 space-y-2">
+                  {avaliacaoAtual && (
+                    <p className="text-[11px] text-slate-600">
+                      Última avaliação: <b className="text-amber-600">{"★".repeat(Number(avaliacaoAtual.nota) || 0)}</b>{" "}
+                      ({String(avaliacaoAtual.nota || "—")}/5)
+                      {avaliacaoAtual.comentario ? ` — ${String(avaliacaoAtual.comentario)}` : ""}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setAvaliacaoNota(n)}
+                        title={`${n} estrela(s)`}
+                        className="p-0.5"
+                      >
+                        <Star className={`w-5 h-5 ${n <= avaliacaoNota ? "text-amber-500 fill-amber-400" : "text-slate-300"}`} />
+                      </button>
+                    ))}
+                    <span className="ml-1 text-[11px] font-semibold text-slate-500">{avaliacaoNota > 0 ? `${avaliacaoNota}/5` : "Sem nota"}</span>
+                  </div>
+                  <textarea
+                    value={avaliacaoComentario}
+                    onChange={(e) => setAvaliacaoComentario(e.target.value)}
+                    placeholder="Comentário da avaliação (opcional)"
+                    className="w-full min-h-[56px] rounded-md border border-slate-200 p-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                  <Button
+                    size="sm"
+                    className="h-8 gap-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold"
+                    onClick={salvarAvaliacaoGestor}
+                    disabled={salvandoAvaliacao || avaliacaoNota < 1}
+                  >
+                    {salvandoAvaliacao ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Star className="w-3.5 h-3.5" />}
+                    Registrar Avaliação
+                  </Button>
+                </div>
+              </section>
+
+              {/* Histórico de Auditoria (Antes × Depois) */}
+              <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/60 rounded-t-xl">
+                  <div className="flex items-center gap-2">
+                    <History className="w-4 h-4 text-primary" />
+                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Histórico de Auditoria (Antes × Depois)</h3>
+                  </div>
+                  <span className="text-[10px] font-bold text-slate-500">{auditoria.length} registro(s)</span>
+                </div>
+                <div className="p-3">
+                  {auditoria.length === 0 ? (
+                    <p className="text-xs text-slate-500 font-medium py-2 text-center">Nenhuma alteração registrada nesta alocação.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px]">
+                        <thead>
+                          <tr className="text-left text-slate-400 uppercase text-[9px] border-b">
+                            <th className="py-1.5 pr-2">Data</th>
+                            <th className="py-1.5 pr-2">Usuário</th>
+                            <th className="py-1.5 pr-2">Ação</th>
+                            <th className="py-1.5 pr-2">Campo</th>
+                            <th className="py-1.5 pr-2">Antes</th>
+                            <th className="py-1.5">Depois</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {auditoria.slice().reverse().map((a, i) => (
+                            <tr key={i} className="hover:bg-slate-50/60">
+                              <td className="py-1.5 pr-2 text-slate-500 whitespace-nowrap">{fmtDataHora(String(a.data_hora || ""))}</td>
+                              <td className="py-1.5 pr-2 font-semibold text-slate-700">{String(a.usuario || "—")}</td>
+                              <td className="py-1.5 pr-2 text-slate-600">{String(a.acao || "—")}</td>
+                              <td className="py-1.5 pr-2 font-mono text-slate-600">{String(a.campo || "—")}</td>
+                              <td className="py-1.5 pr-2 text-rose-600 max-w-[180px] truncate" title={String((a as Record<string, unknown>).valor_anterior ?? "—")}>{String((a as Record<string, unknown>).valor_anterior ?? "—")}</td>
+                              <td className="py-1.5 text-emerald-600 max-w-[180px] truncate" title={String((a as Record<string, unknown>).valor_novo ?? "—")}>{String((a as Record<string, unknown>).valor_novo ?? "—")}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </section>
             </div>
           )}
         </div>

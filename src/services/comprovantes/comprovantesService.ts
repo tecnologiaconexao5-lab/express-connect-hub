@@ -684,6 +684,10 @@ export interface EntregaOS {
   tipo_comprovante: string | null;
   canhoto_frente_url: string | null;
   canhoto_verso_url: string | null;
+  /** Canhoto físico devolvido/arquivado na base. */
+  canhoto_fisico_devolvido: boolean;
+  canhoto_devolvido_por: string | null;
+  canhoto_devolvido_em: string | null;
   foto_chegada_url: string | null;
   foto_coleta_url: string | null;
   /** Evidência de chegada no destino (entrega), quando o App enviar. */
@@ -728,6 +732,9 @@ export function montarEntregaOS(raw: {
     tipo_comprovante?: string | null;
     canhoto_frente_url?: string | null;
     canhoto_verso_url?: string | null;
+    canhoto_fisico_devolvido?: boolean | null;
+    canhoto_devolvido_por?: string | null;
+    canhoto_devolvido_em?: string | null;
     data_hora_entrega?: string | null;
     status?: string | null;
   } | null;
@@ -781,6 +788,15 @@ export function montarEntregaOS(raw: {
     tipo_comprovante: pod?.tipo_comprovante || null,
     canhoto_frente_url: canhotoFrente,
     canhoto_verso_url: canhotoVerso,
+    canhoto_fisico_devolvido: Boolean(pod?.canhoto_fisico_devolvido ?? (aloc.metadata as Record<string, unknown> | null)?.canhoto_fisico_devolvido),
+    canhoto_devolvido_por:
+      pod?.canhoto_devolvido_por ||
+      ((aloc.metadata as Record<string, unknown> | null)?.canhoto_devolvido_por as string | undefined) ||
+      null,
+    canhoto_devolvido_em:
+      pod?.canhoto_devolvido_em ||
+      ((aloc.metadata as Record<string, unknown> | null)?.canhoto_devolvido_em as string | undefined) ||
+      null,
     foto_chegada_url: raw.foto_chegada_url || null,
     foto_coleta_url: raw.foto_coleta_url || null,
     foto_chegada_entrega_url: raw.foto_chegada_entrega_url || null,
@@ -828,7 +844,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
       // Canhoto físico NF (frente/verso) + tipo de comprovação — fonte: delivery_proofs.
       supabase
         .from("delivery_proofs")
-        .select("operation_id, os_id, tipo_comprovante, canhoto_frente_url, canhoto_verso_url")
+        .select("operation_id, os_id, tipo_comprovante, canhoto_frente_url, canhoto_verso_url, canhoto_fisico_devolvido, canhoto_devolvido_por, canhoto_devolvido_em")
         .in("operation_id", alocacaoIds),
     ]);
 
@@ -858,7 +874,14 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
     // Resolve as URLs privadas (driver-evidence) para signed URL.
     const canhotoMap = new Map<
       string,
-      { tipo_comprovante: string | null; canhoto_frente_url: string | null; canhoto_verso_url: string | null }
+      {
+        tipo_comprovante: string | null;
+        canhoto_frente_url: string | null;
+        canhoto_verso_url: string | null;
+        canhoto_fisico_devolvido: boolean;
+        canhoto_devolvido_por: string | null;
+        canhoto_devolvido_em: string | null;
+      }
     >();
     if (!deliveryProofsRes || !("data" in deliveryProofsRes)) {
       // sem dados — segue com entregas_protocolo apenas
@@ -876,6 +899,9 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
             tipo_comprovante: dp.tipo_comprovante || null,
             canhoto_frente_url: frente,
             canhoto_verso_url: verso,
+            canhoto_fisico_devolvido: !!dp.canhoto_fisico_devolvido,
+            canhoto_devolvido_por: dp.canhoto_devolvido_por || null,
+            canhoto_devolvido_em: dp.canhoto_devolvido_em || null,
           });
         }),
       );
@@ -921,6 +947,9 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
             tipo_comprovante: canhotoInfo.tipo_comprovante ?? podBase.tipo_comprovante ?? null,
             canhoto_frente_url: canhotoInfo.canhoto_frente_url ?? podBase.canhoto_frente_url ?? null,
             canhoto_verso_url: canhotoInfo.canhoto_verso_url ?? podBase.canhoto_verso_url ?? null,
+            canhoto_fisico_devolvido: canhotoInfo.canhoto_fisico_devolvido ?? podBase.canhoto_fisico_devolvido ?? false,
+            canhoto_devolvido_por: canhotoInfo.canhoto_devolvido_por ?? podBase.canhoto_devolvido_por ?? null,
+            canhoto_devolvido_em: canhotoInfo.canhoto_devolvido_em ?? podBase.canhoto_devolvido_em ?? null,
           }
         : podBase;
       return montarEntregaOS({
@@ -973,6 +1002,9 @@ export interface PontoComprovanteOS {
   tipoComprovante: string | null;
   canhotoFrenteUrl: string | null;
   canhotoVersoUrl: string | null;
+  canhotoFisicoDevolvido: boolean;
+  canhotoDevolvidoPor: string | null;
+  canhotoDevolvidoEm: string | null;
 }
 
 export interface ComprovanteOSResumo {
@@ -1110,6 +1142,9 @@ function pontoDeEnderecoJson(
     tipoComprovante: null,
     canhotoFrenteUrl: null,
     canhotoVersoUrl: null,
+    canhotoFisicoDevolvido: false,
+    canhotoDevolvidoPor: null,
+    canhotoDevolvidoEm: null,
   };
 }
 
@@ -1302,17 +1337,28 @@ export async function buscarComprovanteOS(
         alvoPonto.tipoComprovante = ent.tipo_comprovante || alvoPonto.tipoComprovante || null;
         alvoPonto.canhotoFrenteUrl = ent.canhoto_frente_url || alvoPonto.canhotoFrenteUrl || null;
         alvoPonto.canhotoVersoUrl = ent.canhoto_verso_url || alvoPonto.canhotoVersoUrl || null;
+        alvoPonto.canhotoFisicoDevolvido = !!ent.canhoto_fisico_devolvido || alvoPonto.canhotoFisicoDevolvido;
+        alvoPonto.canhotoDevolvidoPor = ent.canhoto_devolvido_por || alvoPonto.canhotoDevolvidoPor || null;
+        alvoPonto.canhotoDevolvidoEm = ent.canhoto_devolvido_em || alvoPonto.canhotoDevolvidoEm || null;
+        const ehCanhotoFisico = ent.tipo_comprovante === "canhoto_fisico_foto";
         // Ordem obrigatória: chegada → entrega → canhoto (frente/verso) → assinatura.
         const novasEvidencias: { url: string; label: string }[] = [];
         if (ent.foto_chegada_entrega_url) novasEvidencias.push({ url: ent.foto_chegada_entrega_url, label: "Foto de chegada" });
         if (ent.foto_entrega_url) novasEvidencias.push({ url: ent.foto_entrega_url, label: "Foto da entrega" });
         if (ent.canhoto_frente_url) {
-          novasEvidencias.push({ url: ent.canhoto_frente_url, label: "Canhoto NF (Frente)" });
+          const label = ehCanhotoFisico
+            ? ent.canhoto_fisico_devolvido
+              ? "Canhoto Físico Devolvido na Base"
+              : "Canhoto Fotografado (Aguardando Devolução Física)"
+            : "Canhoto NF (Frente)";
+          novasEvidencias.push({ url: ent.canhoto_frente_url, label });
         } else if (ent.foto_canhoto_url) {
           novasEvidencias.push({ url: ent.foto_canhoto_url, label: "Canhoto" });
         }
         if (ent.canhoto_verso_url) novasEvidencias.push({ url: ent.canhoto_verso_url, label: "Canhoto NF (Verso)" });
-        if (ent.assinatura_url) novasEvidencias.push({ url: ent.assinatura_url, label: "Assinatura" });
+        if (ent.assinatura_url) {
+          novasEvidencias.push({ url: ent.assinatura_url, label: ehCanhotoFisico ? "Comprovante Digital (Assinatura)" : "Assinatura" });
+        }
         for (const ev of novasEvidencias) {
           if (!alvoPonto.evidencia.some((x) => x.url === ev.url)) alvoPonto.evidencia.push(ev);
         }

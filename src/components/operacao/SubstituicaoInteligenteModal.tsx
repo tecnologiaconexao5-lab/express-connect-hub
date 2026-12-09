@@ -312,6 +312,17 @@ export default function SubstituicaoInteligenteModal({ open, onOpenChange, aloca
           operador,
           data_hora: dataHora,
         },
+        auditoria: [
+          ...(Array.isArray(metaAtual.auditoria) ? (metaAtual.auditoria as unknown[]) : []),
+          {
+            usuario: operador,
+            data_hora: dataHora,
+            acao: "substituicao",
+            campo: "prestador",
+            valor_anterior: anteriorNome,
+            valor_novo: selecionado.nome,
+          },
+        ],
       };
 
       const { error: updErr } = await supabase

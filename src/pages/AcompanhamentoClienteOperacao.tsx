@@ -19,6 +19,7 @@ import {
   ClipboardCheck,
   Image as ImageIcon,
   Maximize2,
+  Star,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { supabase } from "@/lib/supabase";
@@ -181,6 +182,12 @@ export default function AcompanhamentoClienteOperacao() {
   const [erro, setErro] = useState<string | null>(null);
   const [dados, setDados] = useState<AcompanhamentoData | null>(null);
   const [fotoAberta, setFotoAberta] = useState<{ url: string; label: string } | null>(null);
+  // PROMPT B — avaliação pública da operação.
+  const [notaAvaliacao, setNotaAvaliacao] = useState(0);
+  const [comentarioAvaliacao, setComentarioAvaliacao] = useState("");
+  const [enviandoAvaliacao, setEnviandoAvaliacao] = useState(false);
+  const [avaliacaoEnviada, setAvaliacaoEnviada] = useState(false);
+  const [erroAvaliacao, setErroAvaliacao] = useState<string | null>(null);
 
   const carregar = useCallback(async () => {
     if (!token) {
@@ -213,6 +220,31 @@ export default function AcompanhamentoClienteOperacao() {
   useEffect(() => {
     carregar();
   }, [carregar]);
+
+  const enviarAvaliacao = useCallback(async () => {
+    if (!token || notaAvaliacao < 1 || notaAvaliacao > 5) return;
+    setEnviandoAvaliacao(true);
+    setErroAvaliacao(null);
+    try {
+      const { data, error } = await supabase.rpc("f_registrar_avaliacao_acompanhamento_cliente", {
+        p_token: token,
+        p_nota: notaAvaliacao,
+        p_comentario: comentarioAvaliacao.trim(),
+      });
+      if (error) throw error;
+      const payload = (data || null) as { ok?: boolean; error?: string } | null;
+      if (!payload?.ok) {
+        setErroAvaliacao(payload?.error || "Não foi possível registrar a avaliação.");
+        return;
+      }
+      setAvaliacaoEnviada(true);
+    } catch (e) {
+      console.error("[AcompanhamentoCliente] erro ao avaliar:", e);
+      setErroAvaliacao("Não foi possível registrar a avaliação. Tente novamente.");
+    } finally {
+      setEnviandoAvaliacao(false);
+    }
+  }, [token, notaAvaliacao, comentarioAvaliacao]);
 
   const checklist = useMemo(() => dados?.checklists || [], [dados?.checklists]);
   const paradas = useMemo(() => dados?.paradas || [], [dados?.paradas]);
@@ -579,6 +611,51 @@ export default function AcompanhamentoClienteOperacao() {
                   </div>
                 );
               })
+            )}
+          </div>
+        </section>
+
+        {/* Avaliação da Operação */}
+        <section className="mt-4 rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-slate-50/60 rounded-t-2xl">
+            <Star className="w-4 h-4 text-amber-500" />
+            <h2 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Avaliação da Operação</h2>
+          </div>
+          <div className="p-3">
+            {avaliacaoEnviada ? (
+              <div className="text-center py-3">
+                <div className="text-amber-500 text-lg">{"★".repeat(notaAvaliacao)}</div>
+                <p className="text-sm font-bold text-slate-700 mt-1">Obrigado pela sua avaliação!</p>
+                <p className="text-xs text-slate-500">Seu retorno ajuda a Conexão Express a melhorar cada operação.</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[11px] text-slate-500">Como foi o atendimento da sua rotina dedicada?</p>
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button key={n} type="button" onClick={() => setNotaAvaliacao(n)} title={`${n} estrela(s)`} className="p-0.5">
+                      <Star className={`w-6 h-6 ${n <= notaAvaliacao ? "text-amber-500 fill-amber-400" : "text-slate-300"}`} />
+                    </button>
+                  ))}
+                  <span className="ml-1 text-[11px] font-semibold text-slate-500">{notaAvaliacao > 0 ? `${notaAvaliacao}/5` : "Selecione"}</span>
+                </div>
+                <textarea
+                  value={comentarioAvaliacao}
+                  onChange={(e) => setComentarioAvaliacao(e.target.value)}
+                  placeholder="Comentário (opcional)"
+                  className="w-full min-h-[56px] rounded-md border border-slate-200 p-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#3B1E6D]/20"
+                />
+                {erroAvaliacao && <p className="text-[11px] font-semibold text-rose-600">{erroAvaliacao}</p>}
+                <button
+                  type="button"
+                  onClick={enviarAvaliacao}
+                  disabled={enviandoAvaliacao || notaAvaliacao < 1}
+                  className="inline-flex items-center gap-2 rounded-lg bg-orange-500 hover:bg-orange-600 disabled:opacity-50 px-3 py-2 text-xs font-bold text-white transition"
+                >
+                  {enviandoAvaliacao ? <span className="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" /> : <Star className="w-3.5 h-3.5" />}
+                  Enviar Avaliação
+                </button>
+              </div>
             )}
           </div>
         </section>

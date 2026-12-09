@@ -1646,8 +1646,7 @@ const OrdensServicoLista = () => {
                           <Button
                             size="sm"
                             className="h-8 gap-1.5 bg-[#3B1E6D] px-2.5 text-[11px] font-bold text-white hover:bg-[#2E1065]"
-                            title="Dossiê & Comprovantes"
-                            onClick={(e) => { e.stopPropagation(); setOsComprovantes(os); }}
+                            title="Ver comprovantes" onClick={(e) => { e.stopPropagation(); setOsComprovantes(os); }}
                           >
                             <FileCheck className="w-3.5 h-3.5" /> Dossiê & Comprovantes
                           </Button>

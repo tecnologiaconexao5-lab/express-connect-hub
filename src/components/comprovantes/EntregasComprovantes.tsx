@@ -29,13 +29,20 @@ interface EntregasComprovantesProps {
 
 /** Evidências de uma entrega (POD), na ordem cronológica coleta → entrega. */
 function evidenciasDaEntrega(entrega: EntregaOS): { url: string; label: string }[] {
+  const ehCanhotoFisico = entrega.tipo_comprovante === "canhoto_fisico_foto";
+  const canhotoLabel = ehCanhotoFisico
+    ? entrega.canhoto_fisico_devolvido
+      ? "Canhoto Físico Devolvido na Base"
+      : "Canhoto Fotografado (Aguardando Devolução Física)"
+    : "Canhoto";
   return [
     { url: entrega.foto_chegada_url || "", label: "Foto de chegada" },
     { url: entrega.foto_coleta_url || "", label: "Foto da coleta" },
     { url: entrega.foto_chegada_entrega_url || "", label: "Foto de chegada (entrega)" },
     { url: entrega.foto_entrega_url || "", label: "Foto da entrega" },
-    { url: entrega.foto_canhoto_url || "", label: "Canhoto" },
-    { url: entrega.assinatura_url || "", label: "Assinatura" },
+    { url: entrega.canhoto_frente_url || entrega.foto_canhoto_url || "", label: canhotoLabel },
+    { url: entrega.canhoto_verso_url || "", label: "Canhoto (Verso)" },
+    { url: entrega.assinatura_url || "", label: ehCanhotoFisico ? "Comprovante Digital (Assinatura)" : "Assinatura" },
   ].filter((m) => Boolean(m.url));
 }
 

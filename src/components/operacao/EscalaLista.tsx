@@ -184,9 +184,27 @@ type PresencaFlags = {
   naoIniciou: boolean;
   chegouNoPrazo: boolean;
   precisaSubstituicao: boolean;
+  comJustificativa: boolean;
+  documentacaoPendente: boolean;
+  avaliacaoBaixa: boolean;
+  indisponivel: boolean;
 };
 
-function classificarPresenca(a: any): PresencaFlags {
+type PresencaContexto = {
+  docsPendentes?: Set<string>;
+  avaliacaoBaixa?: Set<string>;
+  indisponiveis?: Set<string>;
+  justificativas?: Set<string>;
+};
+
+/** Linha de folga/indisponibilidade (não é uma escala operacional). */
+function ehAlocacaoFolga(a: any): boolean {
+  const st = String(a?.status || "").toLowerCase();
+  const tipo = String(a?.metadata?.tipo_alocacao || "").toLowerCase();
+  return st === "indisponivel" || ["folga", "indisponibilidade", "manutencao_veiculo"].includes(tipo);
+}
+
+function classificarPresenca(a: any, ctx?: PresencaContexto): PresencaFlags {
   const st = String(a?.status || "").toLowerCase();
   const meta = a?.metadata || {};
   const encerrou =
@@ -206,8 +224,19 @@ function classificarPresenca(a: any): PresencaFlags {
     ["planejada", "planejado", "aguardando_aceite", "aguardando", "aceita", "aceite", "confirmado"].includes(st);
   const chegouNoPrazo = !!meta.tempoChegadaPatio && (atrasoMin === null || atrasoMin === 0);
   const semPrestador = !a?.prestadorId && !meta?.prestadorNome;
+  const indisponivel =
+    st === "indisponivel" ||
+    ["folga", "indisponibilidade", "manutencao_veiculo"].includes(String(meta.tipo_alocacao || "").toLowerCase()) ||
+    (!!ctx?.indisponiveis && !!a?.prestadorId && ctx.indisponiveis.has(`${a.prestadorId}|${String(a?.data || "").split("T")[0]}`));
   const precisaSubstituicao =
-    !cancelada && ((atrasoMin !== null && atrasoMin >= 15) || st === "recusada" || semPrestador);
+    !cancelada && (indisponivel || (atrasoMin !== null && atrasoMin >= 15) || st === "recusada" || semPrestador);
+  const comJustificativa =
+    !!(meta.justificativa || meta.justificativa_app || meta.motivo_indisponibilidade || meta.motivo_recusa) ||
+    !!a?.motivo_recusa ||
+    !!(meta.app_motorista?.justificativa || meta.app_motorista?.motivo) ||
+    (!!ctx?.justificativas && !!a?.id && ctx.justificativas.has(a.id));
+  const documentacaoPendente = !!(ctx?.docsPendentes && a?.prestadorId && ctx.docsPendentes.has(a.prestadorId));
+  const avaliacaoBaixa = !!(ctx?.avaliacaoBaixa && a?.prestadorId && ctx.avaliacaoBaixa.has(a.prestadorId));
   return {
     encerrou,
     emOperacao,
@@ -217,6 +246,10 @@ function classificarPresenca(a: any): PresencaFlags {
     naoIniciou,
     chegouNoPrazo,
     precisaSubstituicao,
+    comJustificativa,
+    documentacaoPendente,
+    avaliacaoBaixa,
+    indisponivel,
   };
 }
 
@@ -321,6 +354,18 @@ export default function EscalaLista() {
   const [avaliacaoMedia, setAvaliacaoMedia] = useState<number | null>(null);
   const [unidadeCarregamento, setUnidadeCarregamento] = useState("");
   const [diasRecorrencia, setDiasRecorrencia] = useState<string[]>([]);
+  // PROMPT B — status agregados (documentação/avaliação) e folgas/indisponibilidades.
+  const [docsPendentesMap, setDocsPendentesMap] = useState<Record<string, { concluidos: number; total: number; vencidos: number }>>({});
+  const [avaliacaoPrestadorMap, setAvaliacaoPrestadorMap] = useState<Record<string, number>>({});
+  const [showFolgas, setShowFolgas] = useState(false);
+  const [folgaPrestadorId, setFolgaPrestadorId] = useState("");
+  const [folgaPrestadorNome, setFolgaPrestadorNome] = useState("");
+  const [folgaData, setFolgaData] = useState(format(new Date(), "yyyy-MM-dd"));
+  const [folgaTurno, setFolgaTurno] = useState("integral");
+  const [folgaTipo, setFolgaTipo] = useState("folga");
+  const [folgaMotivo, setFolgaMotivo] = useState("");
+  const [salvandoFolga, setSalvandoFolga] = useState(false);
+  const [indisponibilidades, setIndisponibilidades] = useState<any[]>([]);
   const [tabelaAmbiguidadeTermica, setTabelaAmbiguidadeTermica] = useState(false);
   const [instrucoesPrestador, setInstrucoesPrestador] = useState("");
   const [observacaoCliente, setObservacaoCliente] = useState("");
@@ -871,6 +916,73 @@ export default function EscalaLista() {
     [prestadores, novoPrestadorId],
   );
 
+  // PROMPT B — documentação/homologação e nota média por prestador (para os 12 status).
+  useEffect(() => {
+    const ids = Array.from(
+      new Set(
+        [...alocacoes, ...alocacoesAnaliticas]
+          .map((a: any) => a.prestadorId)
+          .filter((id: string) => !!id),
+      ),
+    );
+    if (ids.length === 0) {
+      setDocsPendentesMap({});
+      setAvaliacaoPrestadorMap({});
+      return;
+    }
+    let ativo = true;
+    (async () => {
+      const [{ data: hom }, { data: avals }] = await Promise.all([
+        supabase
+          .from("prestador_homologacao_itens")
+          .select("prestador_id, concluido, data_validade")
+          .in("prestador_id", ids),
+        supabase.from("portal_avaliacoes").select("prestador_id, nota").in("prestador_id", ids),
+      ]);
+      if (!ativo) return;
+      const docs: Record<string, { concluidos: number; total: number; vencidos: number }> = {};
+      for (const id of ids) docs[id] = { concluidos: 0, total: 17, vencidos: 0 };
+      const hoje = new Date();
+      for (const r of (hom || []) as any[]) {
+        const d = docs[r.prestador_id];
+        if (!d) continue;
+        if (r.concluido) d.concluidos++;
+        if (r.data_validade && new Date(`${r.data_validade}T23:59:59`) < hoje) d.vencidos++;
+      }
+      const acc: Record<string, { s: number; n: number }> = {};
+      for (const r of (avals || []) as any[]) {
+        const k = r.prestador_id;
+        if (!k) continue;
+        const nota = Number(r.nota);
+        if (!Number.isFinite(nota)) continue;
+        if (!acc[k]) acc[k] = { s: 0, n: 0 };
+        acc[k].s += nota;
+        acc[k].n++;
+      }
+      const avalsMap: Record<string, number> = {};
+      for (const [k, v] of Object.entries(acc)) avalsMap[k] = v.s / v.n;
+      setDocsPendentesMap(docs);
+      setAvaliacaoPrestadorMap(avalsMap);
+    })();
+    return () => {
+      ativo = false;
+    };
+  }, [alocacoes, alocacoesAnaliticas]);
+
+  const loadIndisponibilidades = useCallback(async () => {
+    const { data } = await supabase
+      .from("alocacoes_escala")
+      .select("id, data_escala, turno, prestador_id, tipo_veiculo, placa, metadata, prestadores!prestador_id!left(nome_completo)")
+      .eq("status", "indisponivel")
+      .order("data_escala", { ascending: false })
+      .limit(100);
+    setIndisponibilidades(data || []);
+  }, []);
+
+  useEffect(() => {
+    loadIndisponibilidades();
+  }, [loadIndisponibilidades]);
+
   const listaControleDiario = useMemo(() => {
     return alocacoesOperacionais.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data))));
   }, [alocacoesOperacionais, diasPeriodo]);
@@ -880,38 +992,239 @@ export default function EscalaLista() {
     return alocacoesOperacionais.filter(a => a.data && diasPeriodo.some(dp => isSameDay(dp, new Date(a.data))));
   }, [alocacoesOperacionais, diasPeriodo]);
 
-  // Painel de Presença & Frequência — calculado em tempo real sobre as alocações do período.
+  // PROMPT B — contexto para os 12 status (documentação, avaliação, indisponibilidade, justificativas).
+  const presencaCtx = useMemo<PresencaContexto>(() => {
+    const docsPendentes = new Set<string>();
+    for (const [id, d] of Object.entries(docsPendentesMap)) {
+      if (d.vencidos > 0 || d.concluidos < d.total) docsPendentes.add(id);
+    }
+    const avaliacaoBaixa = new Set<string>();
+    for (const [id, n] of Object.entries(avaliacaoPrestadorMap)) {
+      if (n < 4) avaliacaoBaixa.add(id);
+    }
+    const indisponiveis = new Set<string>();
+    for (const i of indisponibilidades) {
+      if (i.prestador_id && i.data_escala) indisponiveis.add(`${i.prestador_id}|${String(i.data_escala).split("T")[0]}`);
+    }
+    const justificativas = new Set<string>();
+    for (const a of alocacoes) {
+      const m = a.metadata || {};
+      if (m.justificativa || m.justificativa_app || m.motivo_recusa || a.motivo_recusa) justificativas.add(a.id);
+    }
+    return { docsPendentes, avaliacaoBaixa, indisponiveis, justificativas };
+  }, [docsPendentesMap, avaliacaoPrestadorMap, indisponibilidades, alocacoes]);
+
+  // Prestadores ativos/homologados sem escala e sem folga na data selecionada.
+  const disponiveisCobertura = useMemo(() => {
+    const ocupados = new Set(
+      listaControleDiario
+        .filter((a) => !classificarPresenca(a, presencaCtx).indisponivel)
+        .map((a) => a.prestadorId)
+        .filter(Boolean),
+    );
+    const emFolga = new Set(indisponibilidades.map((i) => i.prestador_id).filter(Boolean));
+    return prestadores.filter((p) => !ocupados.has(p.id) && !emFolga.has(p.id));
+  }, [listaControleDiario, prestadores, indisponibilidades, presencaCtx]);
+
+  // Banner de Inteligência Operacional — alertas preventivos (últimos 30 dias).
+  const alertasPreventivos = useMemo(() => {
+    const cutoff = new Date(Date.now() - 30 * 86400000);
+    const por: Record<
+      string,
+      { nome: string; atrasos: number; faltas: number; ocorrencias: number; nota: number | null; total: number }
+    > = {};
+    for (const a of alocacoesAnaliticas) {
+      const d = a?.data ? new Date(a.data) : null;
+      if (!d || isNaN(d.getTime()) || d < cutoff) continue;
+      const key = a.prestadorId || a.prestadorNome || "—";
+      if (!por[key]) {
+        por[key] = {
+          nome: a.prestadorNome || "—",
+          atrasos: 0,
+          faltas: 0,
+          ocorrencias: 0,
+          nota: a.prestadorId ? avaliacaoPrestadorMap[a.prestadorId] ?? null : null,
+          total: 0,
+        };
+      }
+      const r = por[key];
+      r.total++;
+      const p = classificarPresenca(a, presencaCtx);
+      if (p.atrasoMin !== null && p.atrasoMin > 0) r.atrasos++;
+      if (String(a.status || "").toLowerCase() === "recusada" || (!a.prestadorId && !a.metadata?.prestadorNome)) r.faltas++;
+      if (p.ocorrencia) r.ocorrencias++;
+    }
+    return Object.values(por)
+      .filter((r) => r.atrasos >= 2 || r.faltas >= 2 || r.ocorrencias >= 2 || (r.nota !== null && r.nota < 4))
+      .sort(
+        (a, b) => b.atrasos + b.faltas + b.ocorrencias - (a.atrasos + a.faltas + a.ocorrencias),
+      );
+  }, [alocacoesAnaliticas, avaliacaoPrestadorMap, presencaCtx]);
+
+  // Histórico mensal de desempenho por agregado (Indicadores).
+  const historicoMensal = useMemo(() => {
+    type Linha = {
+      id: string;
+      nome: string;
+      total: number;
+      comAgenda: number;
+      pontuais: number;
+      presencas: number;
+      checklists: number;
+      rotinas: number;
+      ocorrencias: number;
+      nota: number | null;
+    };
+    const map: Record<string, Linha> = {};
+    for (const a of alocacoesAnaliticas) {
+      const key = a.prestadorId || a.prestadorNome || "—";
+      if (!map[key]) {
+        map[key] = { id: key, nome: a.prestadorNome || "—", total: 0, comAgenda: 0, pontuais: 0, presencas: 0, checklists: 0, rotinas: 0, ocorrencias: 0, nota: null };
+      }
+      const r = map[key];
+      r.total++;
+      const p = classificarPresenca(a, presencaCtx);
+      if (a.horarioInicio) {
+        r.comAgenda++;
+        if (p.atrasoMin === null || p.atrasoMin === 0) r.pontuais++;
+      }
+      const st = String(a.status || "").toLowerCase();
+      const presente =
+        !["cancelada", "cancelado", "recusada"].includes(st) &&
+        !!(a.prestadorId || a.metadata?.prestadorNome || p.chegouNoPrazo || p.emOperacao || p.encerrou);
+      if (presente) r.presencas++;
+      if (p.encerrou) r.checklists++;
+      if (["em_rota", "operacao", "concluida", "concluido", "finalizado", "finalizada", "entregue"].includes(st)) r.rotinas++;
+      if (p.ocorrencia) r.ocorrencias++;
+    }
+    for (const [id, r] of Object.entries(map)) {
+      r.nota = avaliacaoPrestadorMap[id] ?? null;
+    }
+    return Object.values(map)
+      .map((r) => ({
+        ...r,
+        pontualidade: r.comAgenda > 0 ? (r.pontuais / r.comAgenda) * 100 : null,
+        presencaPct: r.total > 0 ? (r.presencas / r.total) * 100 : null,
+        checklistPct: r.total > 0 ? (r.checklists / r.total) * 100 : null,
+      }))
+      .sort((a, b) => b.rotinas - a.rotinas || b.total - a.total);
+  }, [alocacoesAnaliticas, presencaCtx, avaliacaoPrestadorMap]);
+
+  const exportarHistoricoCSV = () => {
+    const header = ["Agregado", "Pontualidade (%)", "Presença (%)", "Checklists (%)", "Rotinas Executadas", "Ocorrências/Devoluções", "Nota Média", "Total"];
+    const linhas = historicoMensal.map((r) => [
+      r.nome,
+      r.pontualidade === null ? "" : r.pontualidade.toFixed(1),
+      r.presencaPct === null ? "" : r.presencaPct.toFixed(1),
+      r.checklistPct === null ? "" : r.checklistPct.toFixed(1),
+      String(r.rotinas),
+      String(r.ocorrencias),
+      r.nota === null ? "" : r.nota.toFixed(1),
+      String(r.total),
+    ]);
+    const csv = [header, ...linhas]
+      .map((l) => l.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";"))
+      .join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `historico-mensal-agregados-${periodoIndicadores}d.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Relatório mensal CSV exportado.");
+  };
+
+  const exportarHistoricoPDF = () => {
+    try {
+      const doc = new jsPDF({ unit: "mm", format: "a4" });
+      const pageW = doc.internal.pageSize.getWidth();
+      const margin = 12;
+      let y = 16;
+      doc.setFontSize(13);
+      doc.setFont("helvetica", "bold");
+      doc.text("Histórico Mensal de Desempenho por Agregado", margin, y);
+      y += 6;
+      doc.setFontSize(9);
+      doc.setFont("helvetica", "normal");
+      doc.text(`Janela: ${periodoIndicadores} dias · Conexão Express`, margin, y);
+      y += 8;
+      const header = ["Agregado", "Pont.", "Pres.", "Check.", "Rotinas", "Ocorr.", "Nota"];
+      const widths = [58, 16, 16, 18, 18, 18, 14];
+      doc.setFont("helvetica", "bold");
+      let x = margin;
+      header.forEach((h, i) => { doc.text(h, x, y); x += widths[i]; });
+      y += 5;
+      doc.setFont("helvetica", "normal");
+      for (const r of historicoMensal) {
+        if (y > 285) { doc.addPage(); y = 16; }
+        const row = [
+          r.nome.slice(0, 30),
+          r.pontualidade === null ? "—" : `${r.pontualidade.toFixed(1)}%`,
+          r.presencaPct === null ? "—" : `${r.presencaPct.toFixed(1)}%`,
+          r.checklistPct === null ? "—" : `${r.checklistPct.toFixed(1)}%`,
+          String(r.rotinas),
+          String(r.ocorrencias),
+          r.nota === null ? "—" : r.nota.toFixed(1),
+        ];
+        x = margin;
+        row.forEach((c, i) => { doc.text(String(c), x, y); x += widths[i]; });
+        y += 5;
+      }
+      doc.save(`historico-mensal-agregados-${periodoIndicadores}d.pdf`);
+      toast.success("Relatório mensal PDF exportado.");
+    } catch (e) {
+      console.error("[Escala] Erro PDF histórico:", e);
+      toast.error("Não foi possível gerar o PDF mensal.");
+    }
+  };
+
+  // Painel de Presença & Frequência — 12 indicadores calculados em tempo real.
   const presencaResumo = useMemo(() => {
-    const itens = listaControleDiario.map((a) => ({ a, p: classificarPresenca(a) }));
+    const operacionais = listaControleDiario.filter((a) => !ehAlocacaoFolga(a));
+    const itens = operacionais.map((a) => ({ a, p: classificarPresenca(a, presencaCtx) }));
     return {
-      escalados: listaControleDiario.length,
+      escalados: operacionais.length,
       noPrazo: itens.filter((x) => x.p.chegouNoPrazo).length,
       atrasados: itens.filter((x) => x.p.atrasoMin !== null && x.p.atrasoMin > 0).length,
+      comJustificativa: itens.filter((x) => x.p.comJustificativa).length,
       emOperacao: itens.filter((x) => x.p.emOperacao).length,
       naoIniciaram: itens.filter((x) => x.p.naoIniciou).length,
       encerraram: itens.filter((x) => x.p.encerrou).length,
+      documentacaoPendente: itens.filter((x) => x.p.documentacaoPendente).length,
       ocorrencia: itens.filter((x) => x.p.ocorrencia).length,
       substituicao: itens.filter((x) => x.p.precisaSubstituicao).length,
+      avaliacaoBaixa: itens.filter((x) => x.p.avaliacaoBaixa).length,
+      disponiveis: disponiveisCobertura.length,
     };
-  }, [listaControleDiario]);
+  }, [listaControleDiario, presencaCtx, disponiveisCobertura]);
 
   // Lista do Controle Diário filtrada pelos pills de presença (filtro instantâneo).
   const listaControleDiarioFiltrada = useMemo(() => {
-    if (filtroPresenca === "escalados" || filtroPresenca === "todos") return listaControleDiario;
+    if (filtroPresenca === "escalados" || filtroPresenca === "todos") {
+      return listaControleDiario.filter((a) => !ehAlocacaoFolga(a));
+    }
+    if (filtroPresenca === "disponiveis") {
+      return listaControleDiario.filter((a) => !ehAlocacaoFolga(a) && classificarPresenca(a, presencaCtx).precisaSubstituicao);
+    }
     return listaControleDiario.filter((a) => {
-      const p = classificarPresenca(a);
+      if (ehAlocacaoFolga(a)) return false;
+      const p = classificarPresenca(a, presencaCtx);
       switch (filtroPresenca) {
         case "no_prazo": return p.chegouNoPrazo;
         case "atrasados": return p.atrasoMin !== null && p.atrasoMin > 0;
+        case "com_justificativa": return p.comJustificativa;
         case "em_operacao": return p.emOperacao;
         case "nao_iniciaram": return p.naoIniciou;
         case "encerraram": return p.encerrou;
+        case "doc_pendente": return p.documentacaoPendente;
         case "ocorrencia": return p.ocorrencia;
         case "substituicao": return p.precisaSubstituicao;
+        case "avaliacao_baixa": return p.avaliacaoBaixa;
         default: return true;
       }
     });
-  }, [listaControleDiario, filtroPresenca]);
+  }, [listaControleDiario, filtroPresenca, presencaCtx]);
 
 
 
@@ -1217,7 +1530,35 @@ export default function EscalaLista() {
       }
       
       toast.success("Alocação cancelada com sucesso!");
-      
+
+      // PROMPT B — auditoria do cancelamento (antes × depois).
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        const usuario = authData?.user?.email || authData?.user?.id || "sistema";
+        const agora = new Date().toISOString();
+        const { data: row } = await supabase
+          .from("alocacoes_escala")
+          .select("metadata")
+          .eq("id", cancelTarget.id)
+          .maybeSingle();
+        const meta = ((row as any)?.metadata || {}) as Record<string, unknown>;
+        const historico = Array.isArray(meta.auditoria) ? [...(meta.auditoria as unknown[])] : [];
+        historico.push({
+          usuario,
+          data_hora: agora,
+          acao: "cancelamento",
+          campo: "status",
+          valor_anterior: cancelTarget.status,
+          valor_novo: "cancelada",
+        });
+        await supabase
+          .from("alocacoes_escala")
+          .update({ metadata: { ...meta, auditoria: historico }, updated_at: agora })
+          .eq("id", cancelTarget.id);
+      } catch (auditErr) {
+        console.warn("[Escala] Auditoria de cancelamento não registrada:", auditErr);
+      }
+
       setAlocacoes(prev => prev.map(a => 
         a.id === cancelTarget.id 
           ? { ...a, status: 'cancelada', statusPagamento: 'cancelado' } 
@@ -1249,9 +1590,25 @@ export default function EscalaLista() {
     if (veiculosPrestador.length > 0 && !prestadorVeiculo?.placa) {
       return toast.error("Selecione o veículo/modalidade da operação.");
     }
+
+    // PROMPT B — bloqueia escala quando há folga/indisponibilidade ativa.
+    if (novoPrestadorId && dataAlocacaoModal) {
+      const { data: indisponibilidadesAtivas } = await supabase
+        .from("alocacoes_escala")
+        .select("id, turno")
+        .eq("data_escala", dataAlocacaoModal)
+        .eq("prestador_id", novoPrestadorId)
+        .eq("status", "indisponivel");
+      const bloqueado = (indisponibilidadesAtivas || []).some((i: any) => {
+        const t = String(i.turno || "").toLowerCase();
+        return t === "integral" || novoTurno === "integral" || t === String(novoTurno).toLowerCase();
+      });
+      if (bloqueado) {
+        return toast.error("Prestador possui folga/indisponibilidade registrada nesta data/turno.");
+      }
+    }
     
-    if (!dataAlocacaoModal) {
-      return toast.error("Informe a data da alocação.");
+    if (!dataAlocacaoModal) {      return toast.error("Informe a data da alocação.");
     }
 
     // Evita dupla alocação: mesmo prestador + data + turno em alocação ativa distinta.
@@ -1305,6 +1662,50 @@ export default function EscalaLista() {
     if (!tabelaEfetiva) financeiroStatus = 'pendente';
     else if (!prestadorSelecionado?.financeiro_real || prestadorSelecionado.financeiro_real.valor_diaria === 0) financeiroStatus = 'fallback';
     if (!tabelaEfetiva && ajusteClienteValor > 0) financeiroStatus = 'manual';
+
+    // PROMPT B — auditoria ANTES × DEPOIS (criação/edição).
+    const { data: authAuditoria } = await supabase.auth.getUser();
+    const usuarioAuditoria = authAuditoria?.user?.email || authAuditoria?.user?.id || "sistema";
+    const agoraAuditoria = new Date().toISOString();
+    const auditoriaAnterior = Array.isArray(existing?.metadata?.auditoria)
+      ? (existing!.metadata.auditoria as unknown[])
+      : [];
+    const comparacoesAuditoria: Array<[string, unknown, unknown]> = existing
+      ? [
+          ["status", existing.status, "aguardando_aceite"],
+          ["prestador", existing.prestadorId, novoPrestadorId],
+          ["placa", existing.prestadorVeiculo?.placa, prestadorVeiculo?.placa],
+          ["tipo_veiculo", existing.prestadorVeiculo?.tipo_veiculo, prestadorVeiculo?.tipo_veiculo],
+          ["horario_inicio", existing.horarioInicio, horarioInicio],
+          ["horario_fim", existing.horarioFim, horarioFim],
+          ["km_inicial", existing.kmInicial, kmInicial],
+          ["km_final", existing.kmFinal, kmFinal],
+          ["valor_frete", existing.receitaCliente, totals.cliente.valorBase],
+          ["valor_repasse", existing.repasse, totals.prestador.total],
+        ]
+      : [];
+    const novasEntradasAuditoria = existing
+      ? comparacoesAuditoria
+          .filter(([, antes, depois]) => String(antes ?? "") !== String(depois ?? ""))
+          .map(([campo, antes, depois]) => ({
+            usuario: usuarioAuditoria,
+            data_hora: agoraAuditoria,
+            acao: "edicao",
+            campo,
+            valor_anterior: antes ?? null,
+            valor_novo: depois ?? null,
+          }))
+      : [
+          {
+            usuario: usuarioAuditoria,
+            data_hora: agoraAuditoria,
+            acao: "criacao",
+            campo: "alocacao",
+            valor_anterior: null,
+            valor_novo: `${novoPrestadorNome || novoPrestadorId} · ${dataAlocacaoModal} · ${prestadorVeiculo?.placa || "sem placa"}`,
+          },
+        ];
+    const auditoriaCompleta = [...auditoriaAnterior, ...novasEntradasAuditoria];
 
     console.log("[PROVA-DATA] input modal:", dataAlocacaoModal);
     console.log("[PROVA-DATA] payload data_escala:", dataAlocacaoModal);
@@ -1469,6 +1870,7 @@ export default function EscalaLista() {
         tipo_operacao: 'escala',
         unidade_carregamento: unidadeCarregamento || null,
         recorrencia_dias: diasRecorrencia,
+        auditoria: auditoriaCompleta,
         ordem_servico_id: novaOSId || null
       }
     };
@@ -1546,6 +1948,21 @@ export default function EscalaLista() {
               conflitos++;
               continue;
             }
+            // PROMPT B — pula dias com folga/indisponibilidade registrada.
+            const { data: indispDia } = await supabase
+              .from("alocacoes_escala")
+              .select("id, turno")
+              .eq("data_escala", dateStr)
+              .eq("prestador_id", novoPrestadorId)
+              .eq("status", "indisponivel");
+            const bloqueadoDia = (indispDia || []).some((i: any) => {
+              const t = String(i.turno || "").toLowerCase();
+              return t === "integral" || novoTurno === "integral" || t === String(novoTurno).toLowerCase();
+            });
+            if (bloqueadoDia) {
+              conflitos++;
+              continue;
+            }
             const replicada = await criarAlocacao({
               ...payload,
               data_escala: dateStr,
@@ -1576,6 +1993,88 @@ export default function EscalaLista() {
       // NÃO fechar modal — preservar dados digitados
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  // PROMPT B — registra folga/manutenção/indisponibilidade do agregado.
+  const salvarFolga = async () => {
+    if (!folgaPrestadorId) return toast.error("Selecione o prestador.");
+    if (!folgaData) return toast.error("Informe a data.");
+    if (folgaTipo !== "folga" && !folgaMotivo.trim()) return toast.error("Informe o motivo da indisponibilidade.");
+    setSalvandoFolga(true);
+    try {
+      const { data: conflitos } = await supabase
+        .from("alocacoes_escala")
+        .select("id, turno")
+        .eq("data_escala", folgaData)
+        .eq("prestador_id", folgaPrestadorId)
+        .not("status", "in", "(cancelada,cancelado,recusada)");
+      const conflitoTurno = (conflitos || []).some((c: any) => {
+        const t = String(c.turno || "").toLowerCase();
+        return t === "integral" || folgaTurno === "integral" || t === folgaTurno;
+      });
+      if (conflitoTurno) {
+        toast.error("Prestador já possui escala/alocação ativa nesta data/turno.");
+        return;
+      }
+
+      const { data: veiculos } = await supabase
+        .from("veiculos")
+        .select("tipo_veiculo, tipo, placa")
+        .eq("prestador_vinculado", folgaPrestadorId)
+        .limit(1);
+      const veic = (veiculos || [])[0] as { tipo_veiculo?: string; tipo?: string; placa?: string } | undefined;
+
+      const { data: authData } = await supabase.auth.getUser();
+      const usuario = authData?.user?.email || authData?.user?.id || "operador";
+      const agora = new Date().toISOString();
+
+      const { error } = await supabase.from("alocacoes_escala").insert({
+        prestador_id: folgaPrestadorId,
+        data_escala: folgaData,
+        turno: folgaTurno,
+        tipo_veiculo: veic?.tipo_veiculo || veic?.tipo || "moto",
+        placa: veic?.placa || null,
+        status: "indisponivel",
+        status_pagamento: "pendente",
+        valor_fixo: 0,
+        valor_repasse: 0,
+        valor_pedagio: 0,
+        valor_combustivel: 0,
+        valor_ajudante: 0,
+        valor_adicional: 0,
+        valor_desconto: 0,
+        metadata: {
+          tipo_alocacao: folgaTipo,
+          motivo_indisponibilidade: folgaMotivo.trim(),
+          origem_tms: true,
+          criado_por: usuario,
+          criado_em: agora,
+          auditoria: [
+            {
+              usuario,
+              data_hora: agora,
+              acao: "indisponibilidade",
+              campo: "status",
+              valor_anterior: null,
+              valor_novo: `${folgaTipo} em ${folgaData} (${folgaTurno})`,
+            },
+          ],
+        },
+      });
+      if (error) throw error;
+
+      toast.success("Indisponibilidade registrada com sucesso.");
+      setFolgaMotivo("");
+      setFolgaPrestadorId("");
+      setFolgaPrestadorNome("");
+      await loadAlocacoes();
+      await loadIndisponibilidades();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "erro desconhecido";
+      toast.error(`Erro ao registrar indisponibilidade: ${msg}`);
+    } finally {
+      setSalvandoFolga(false);
     }
   };
 
@@ -1933,6 +2432,30 @@ export default function EscalaLista() {
 
   return (
     <div className="flex flex-col h-[calc(100vh-80px)] bg-slate-50">
+       {alertasPreventivos.length > 0 && (
+         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 shrink-0">
+           <div className="flex items-start gap-2">
+             <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+             <div className="min-w-0">
+               <p className="text-[11px] font-black uppercase text-amber-800">
+                 Inteligência Operacional — Alertas Preventivos ({alertasPreventivos.length})
+               </p>
+               <div className="mt-1 flex flex-wrap gap-1.5">
+                 {alertasPreventivos.slice(0, 8).map((a) => (
+                   <span key={a.nome} className="text-[10px] font-semibold bg-white border border-amber-200 text-amber-900 px-1.5 py-0.5 rounded">
+                     {a.nome}
+                     {a.atrasos >= 2 ? ` · ${a.atrasos} atraso(s)` : ""}
+                     {a.faltas >= 2 ? ` · ${a.faltas} falta(s)` : ""}
+                     {a.ocorrencias >= 2 ? ` · ${a.ocorrencias} ocorrência(s)` : ""}
+                     {a.nota !== null && a.nota < 4 ? ` · nota ${a.nota.toFixed(1)}` : ""}
+                   </span>
+                 ))}
+               </div>
+               <p className="text-[10px] text-amber-700 mt-0.5">2+ atrasos/faltas/ocorrências ou nota média &lt; 4.0 nos últimos 30 dias.</p>
+             </div>
+           </div>
+         </div>
+       )}
        {/* Unified Header & Filters */}
        <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-col gap-2 shrink-0 z-10 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1941,6 +2464,7 @@ export default function EscalaLista() {
              </h3>
               <div className="flex items-center gap-2 flex-wrap">
                  <Button variant="outline" size="sm" className="gap-1 text-xs h-8" onClick={() => setModelosChecklistOpen(true)}><ClipboardList className="w-3.5 h-3.5"/> Modelos de Checklist</Button>
+                 <Button variant="outline" size="sm" className="gap-1 text-xs h-8 border-amber-200 text-amber-700 hover:bg-amber-50" onClick={() => { setShowFolgas(true); loadIndisponibilidades(); }}><ShieldAlert className="w-3.5 h-3.5"/> Folgas & Indisponibilidades</Button>
                  <Button variant="outline" size="sm" className="gap-1 text-xs h-8" onClick={handleGerarEscalaAutomatica}><Truck className="w-3.5 h-3.5"/> Gerar Programação</Button>
                 <Button variant="outline" size="sm" className="gap-1 text-xs h-8" onClick={handleExportPDF}><Download className="w-3.5 h-3.5"/> Exportar PDF</Button>
                 <Button size="sm" className="gap-1 text-xs h-8 bg-orange-500 hover:bg-orange-600 text-white" onClick={handleIncluirLote}><DollarSign className="w-3.5 h-3.5"/> Incluir Lote</Button>
@@ -2247,11 +2771,15 @@ export default function EscalaLista() {
                     { key: "escalados", label: "Escalados Hoje", value: presencaResumo.escalados, tone: "bg-blue-50 text-blue-700 border-blue-200", active: "bg-blue-600 text-white border-blue-700" },
                     { key: "no_prazo", label: "Chegaram no Prazo", value: presencaResumo.noPrazo, tone: "bg-emerald-50 text-emerald-700 border-emerald-200", active: "bg-emerald-600 text-white border-emerald-700" },
                     { key: "atrasados", label: "Atrasados", value: presencaResumo.atrasados, tone: "bg-rose-50 text-rose-700 border-rose-200", active: "bg-rose-600 text-white border-rose-700" },
+                    { key: "com_justificativa", label: "Com Justificativa", value: presencaResumo.comJustificativa, tone: "bg-cyan-50 text-cyan-700 border-cyan-200", active: "bg-cyan-600 text-white border-cyan-700" },
                     { key: "em_operacao", label: "Em Operação", value: presencaResumo.emOperacao, tone: "bg-indigo-50 text-indigo-700 border-indigo-200", active: "bg-indigo-600 text-white border-indigo-700" },
                     { key: "nao_iniciaram", label: "Ainda Não Iniciaram", value: presencaResumo.naoIniciaram, tone: "bg-amber-50 text-amber-700 border-amber-200", active: "bg-amber-500 text-white border-amber-600" },
                     { key: "encerraram", label: "Encerraram", value: presencaResumo.encerraram, tone: "bg-slate-100 text-slate-600 border-slate-300", active: "bg-slate-700 text-white border-slate-800" },
+                    { key: "doc_pendente", label: "Documentação Pendente", value: presencaResumo.documentacaoPendente, tone: "bg-yellow-50 text-yellow-700 border-yellow-200", active: "bg-yellow-500 text-white border-yellow-600" },
                     { key: "ocorrencia", label: "Com Ocorrência / Devolução", value: presencaResumo.ocorrencia, tone: "bg-orange-50 text-orange-700 border-orange-200", active: "bg-orange-500 text-white border-orange-600" },
                     { key: "substituicao", label: "Precisam de Substituição", value: presencaResumo.substituicao, tone: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200", active: "bg-fuchsia-600 text-white border-fuchsia-700" },
+                    { key: "avaliacao_baixa", label: "Avaliação Baixa (< 4.0)", value: presencaResumo.avaliacaoBaixa, tone: "bg-pink-50 text-pink-700 border-pink-200", active: "bg-pink-600 text-white border-pink-700" },
+                    { key: "disponiveis", label: "Disponíveis p/ Cobertura", value: presencaResumo.disponiveis, tone: "bg-teal-50 text-teal-700 border-teal-200", active: "bg-teal-600 text-white border-teal-700" },
                   ] as const).map((pill) => {
                     const isActive = filtroPresenca === pill.key;
                     return (
@@ -2277,6 +2805,23 @@ export default function EscalaLista() {
                     </button>
                   )}
                 </div>
+                {filtroPresenca === "disponiveis" && (
+                  <div className="mt-2 rounded-lg border border-teal-200 bg-teal-50/60 p-2">
+                    <p className="text-[10px] font-black uppercase text-teal-700">
+                      Prestadores disponíveis para cobertura ({disponiveisCobertura.length})
+                    </p>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {disponiveisCobertura.slice(0, 30).map((p) => (
+                        <span key={p.id} className="text-[10px] font-semibold bg-white border border-teal-200 text-teal-800 px-1.5 py-0.5 rounded">
+                          {p.nome} · {TIPO_VEICULO_LABEL[p.veiculo] || p.veiculo || "—"} · {p.placa || "—"}
+                        </span>
+                      ))}
+                      {disponiveisCobertura.length === 0 && (
+                        <span className="text-[10px] text-teal-700">Nenhum prestador disponível no período.</span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="border-b border-slate-200 bg-slate-50/50 py-1.5 px-4 flex flex-row items-center justify-between sticky top-0 z-20">
                 <h4 className="text-[11px] font-black text-slate-800 uppercase flex items-center gap-1.5"><FileText className="w-3.5 h-3.5 text-primary"/> Controle Diário de Alocações</h4>
@@ -2326,6 +2871,7 @@ export default function EscalaLista() {
                                   const financeiroStatus = a.metadata?.financeiro_status || 'ok';
 
                                   const statusRaw = (a.status || "").toLowerCase();
+                                  const presencaRow = classificarPresenca(a, presencaCtx);
                                   const statusLabel = obterLabelStatus(a.status);
                                   let statusStyle: { color: string; icon: React.ReactNode } = { color: obterClasseBadgeStatus(a.status), icon: null as React.ReactNode };
                                   if (["recusada", "cancelada"].includes(statusRaw)) statusStyle.icon = <AlertTriangle className="w-2.5 h-2.5" />;
@@ -2372,6 +2918,11 @@ export default function EscalaLista() {
                                           {statusStyle.icon}
                                           <span className="uppercase">{statusLabel}</span>
                                         </Badge>
+                                        {presencaRow.precisaSubstituicao && (
+                                          <span className="mt-1 inline-flex items-center gap-0.5 text-[8px] font-bold bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 px-1 rounded w-max">
+                                            <ShieldAlert className="w-2 h-2" /> Substituição
+                                          </span>
+                                        )}
                                       </TableCell>
                                       <TableCell className="text-center">
                                         <Badge className={`text-[9px] font-bold px-1.5 py-0.5 border shadow-sm ${
@@ -2941,6 +3492,26 @@ export default function EscalaLista() {
                         <SelectItem value="integral">Integral (24h)</SelectItem>
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] font-black uppercase text-slate-500 flex items-center gap-1"><History className="w-3.5 h-3.5 text-primary" /> Auditoria (Antes × Depois)</span>
+                      <span className="text-[9px] font-bold text-slate-400">{Array.isArray(alocacaoEmEdicao?.metadata?.auditoria) ? (alocacaoEmEdicao!.metadata.auditoria as unknown[]).length : 0}</span>
+                    </div>
+                    {!Array.isArray(alocacaoEmEdicao?.metadata?.auditoria) || (alocacaoEmEdicao!.metadata.auditoria as unknown[]).length === 0 ? (
+                      <p className="text-[10px] text-slate-400">Nenhuma alteração registrada.</p>
+                    ) : (
+                      <div className="max-h-36 overflow-y-auto custom-scrollbar space-y-1">
+                        {(alocacaoEmEdicao!.metadata.auditoria as Array<Record<string, unknown>>).slice().reverse().map((a, i) => (
+                          <div key={i} className="rounded bg-white border border-slate-100 p-1.5">
+                            <p className="text-[9px] font-bold text-slate-600">{String(a.acao || "—")} · {String(a.campo || "—")}</p>
+                            <p className="text-[9px] text-slate-400">{String(a.usuario || "—")} · {String(a.data_hora || "").slice(0, 16).replace("T", " ")}</p>
+                            <p className="text-[9px] text-rose-600 truncate" title={String(a.valor_anterior ?? "—")}>Antes: {String(a.valor_anterior ?? "—")}</p>
+                            <p className="text-[9px] text-emerald-600 truncate" title={String(a.valor_novo ?? "—")}>Depois: {String(a.valor_novo ?? "—")}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -4187,6 +4758,48 @@ export default function EscalaLista() {
                               </div>
                             )}
                           </div>
+
+                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                              <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Histórico Mensal de Desempenho por Agregado</h4>
+                              <div className="flex items-center gap-1.5">
+                                <Button size="sm" variant="outline" className="h-7 text-[10px] gap-1" onClick={exportarHistoricoCSV}><Download className="w-3 h-3" /> Exportar CSV</Button>
+                                <Button size="sm" variant="outline" className="h-7 text-[10px] gap-1" onClick={exportarHistoricoPDF}><Download className="w-3 h-3" /> Exportar PDF</Button>
+                              </div>
+                            </div>
+                            {historicoMensal.length === 0 ? (
+                              <p className="text-xs text-slate-400 italic py-4 text-center">Sem dados no período selecionado.</p>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-xs">
+                                  <thead>
+                                    <tr className="text-left text-slate-400 uppercase text-[10px] border-b">
+                                      <th className="py-2 pr-2">Agregado</th>
+                                      <th className="py-2 pr-2 text-right">Pontualidade</th>
+                                      <th className="py-2 pr-2 text-right">Presença</th>
+                                      <th className="py-2 pr-2 text-right">Checklists</th>
+                                      <th className="py-2 pr-2 text-right">Rotinas</th>
+                                      <th className="py-2 pr-2 text-right">Ocorr./Devol.</th>
+                                      <th className="py-2 text-right">Nota Média</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {historicoMensal.map((r) => (
+                                      <tr key={r.id} className="hover:bg-slate-50/70">
+                                        <td className="py-2 pr-2 font-bold text-slate-800 truncate max-w-[200px]" title={r.nome}>{r.nome}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-emerald-600">{r.pontualidade === null ? "—" : `${r.pontualidade.toFixed(1)}%`}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-blue-600">{r.presencaPct === null ? "—" : `${r.presencaPct.toFixed(1)}%`}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-indigo-600">{r.checklistPct === null ? "—" : `${r.checklistPct.toFixed(1)}%`}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-slate-700">{r.rotinas}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-rose-600">{r.ocorrencias}</td>
+                                        <td className="py-2 text-right font-semibold text-amber-600">{r.nota === null ? "—" : r.nota.toFixed(1)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       );
                     })()}
@@ -4535,6 +5148,97 @@ export default function EscalaLista() {
         onOpenChange={(open) => { setShowSubstituicao(open); if (!open) setSubstituicaoAlvo(null); }}
         onSubstituido={() => { loadAlocacoes(); }}
       />
+
+      <Dialog open={showFolgas} onOpenChange={setShowFolgas}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-amber-600" /> Folgas &amp; Indisponibilidades</DialogTitle>
+            <DialogDescription>
+              Registre folga programada, manutenção de veículo ou indisponibilidade do agregado. O sistema bloqueia novas escalas na data/turno.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Prestador *</Label>
+              <SearchableSelect
+                table="prestadores"
+                labelField="nome_completo"
+                searchFields={["nome_completo", "cpf_cnpj", "telefone"]}
+                value={folgaPrestadorId}
+                onChange={(id, item) => {
+                  setFolgaPrestadorId(id || "");
+                  setFolgaPrestadorNome(String((item as any)?.nome_completo || ""));
+                }}
+                placeholder="Buscar prestador..."
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Data *</Label>
+                <Input type="date" value={folgaData} onChange={(e) => setFolgaData(e.target.value)} className="h-9 text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Turno</Label>
+                <Select value={folgaTurno} onValueChange={setFolgaTurno}>
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="integral">Integral</SelectItem>
+                    <SelectItem value="madrugada">Madrugada</SelectItem>
+                    <SelectItem value="manha">Manhã</SelectItem>
+                    <SelectItem value="tarde">Tarde</SelectItem>
+                    <SelectItem value="noite">Noite</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Tipo</Label>
+              <Select value={folgaTipo} onValueChange={setFolgaTipo}>
+                <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="folga">Folga programada</SelectItem>
+                  <SelectItem value="manutencao_veiculo">Manutenção de veículo</SelectItem>
+                  <SelectItem value="indisponibilidade">Indisponibilidade do agregado</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Motivo / Observação</Label>
+              <Textarea
+                value={folgaMotivo}
+                onChange={(e) => setFolgaMotivo(e.target.value)}
+                placeholder="Ex.: folga acordada, veículo em manutenção, atestado..."
+                className="text-xs min-h-[60px]"
+              />
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2">
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-black uppercase text-slate-500">Indisponibilidades recentes</span>
+                <Button size="sm" variant="ghost" className="h-6 text-[10px]" onClick={loadIndisponibilidades}>Atualizar</Button>
+              </div>
+              <div className="max-h-32 overflow-y-auto custom-scrollbar space-y-1">
+                {indisponibilidades.length === 0 ? (
+                  <p className="text-[10px] text-slate-400">Nenhuma indisponibilidade registrada.</p>
+                ) : (
+                  indisponibilidades.slice(0, 30).map((i) => (
+                    <div key={i.id} className="rounded bg-white border border-slate-100 p-1.5">
+                      <p className="text-[10px] font-bold text-slate-700">{(i.prestadores as any)?.nome_completo || i.prestador_id} · {String(i.data_escala || "").slice(0, 10)} · {i.turno}</p>
+                      <p className="text-[9px] text-amber-700">{i.metadata?.tipo_alocacao || "indisponibilidade"}{i.metadata?.motivo_indisponibilidade ? ` — ${i.metadata.motivo_indisponibilidade}` : ""}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowFolgas(false)} disabled={salvandoFolga}>Fechar</Button>
+            <Button className="bg-amber-500 hover:bg-amber-600 text-white gap-1.5" onClick={salvarFolga} disabled={salvandoFolga}>
+              {salvandoFolga ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldAlert className="w-4 h-4" />} Registrar Indisponibilidade
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <ChecklistModelosModal
         open={modelosChecklistOpen}
