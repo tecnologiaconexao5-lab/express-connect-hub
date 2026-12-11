@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Prestador, VeiculoPrestador, TIPO_PARCEIRO_LABEL, TIPO_PARCEIRO_COR, STATUS_LABEL, STATUS_COR, TIPO_VEICULO_LABEL, normalizarStatusPrestador, statusAliases } from "./types";
 import { formatarCpfCnpj, formatarTelefone } from "@/lib/formatacaoCadastros";
 import { supabase } from "@/lib/supabase";
+import { senhaExclusaoValida } from "@/lib/senhaExclusao";
 import { toast } from "sonner";
 import { fromPrestadorRow, PrestadorRow } from "@/lib/dbMappers";
 import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
@@ -331,11 +332,14 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         .select("valor")
         .eq("chave", "senha_admin")
         .maybeSingle();
-      if (cfgData?.valor && adminPassword !== cfgData.valor) {
+      if (!senhaExclusaoValida(adminPassword, cfgData?.valor as string | undefined)) {
         toast.error("Senha administrativa incorreta");
         return;
       }
-      const { error } = await supabase.from("prestadores").delete().eq("id", deletePrestador.id);
+      // Exclusão via RPC: limpa/desvincula dependentes antes de remover o prestador.
+      const { error } = await supabase.rpc("f_excluir_prestador_admin", {
+        p_prestador_id: deletePrestador.id,
+      });
       if (error) throw error;
       toast.success("Prestador excluído com sucesso");
       setDeletePrestador(null);

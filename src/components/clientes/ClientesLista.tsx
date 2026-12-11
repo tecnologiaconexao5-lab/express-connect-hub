@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import PaginationBar from "@/components/ui/PaginationBar";
 import { supabase } from "@/lib/supabase";
+import { senhaExclusaoValida } from "@/lib/senhaExclusao";
 import { toast } from "sonner";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
@@ -221,19 +222,21 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
       return;
     }
 
-    // PROTEÇÃO 2: senha admin (verificada em configuracoes_sistema; sem fallback hardcoded)
+    // PROTEÇÃO 2: senha admin (senha padronizada ou configuracoes_sistema; fail-closed)
+    let senhaConfigurada: string | undefined;
     try {
       const { data: cfgData } = await supabase
         .from("configuracoes_sistema")
         .select("valor")
         .eq("chave", "senha_admin")
         .maybeSingle();
-      if (cfgData?.valor && adminPassword !== cfgData.valor) {
-        toast.error("Senha de administrador incorreta!");
-        return;
-      }
+      senhaConfigurada = (cfgData?.valor as string | undefined) ?? undefined;
     } catch (cfgErr) {
       console.warn("[DELETE CLIENTE] Nao foi possivel validar senha admin via configuracoes_sistema", cfgErr);
+    }
+    if (!senhaExclusaoValida(adminPassword, senhaConfigurada)) {
+      toast.error("Senha de administrador incorreta!");
+      return;
     }
 
     const clienteId = selectedCliente.id;
