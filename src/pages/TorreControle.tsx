@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   MapPin, Truck, AlertTriangle, AlertCircle, Clock, CheckCircle, FileX,
   ArrowRight, Activity, Wifi, WifiOff, Navigation, Package,
-  DollarSign, ShieldAlert, RefreshCw, Play, MessageSquare, Inbox, Search,
+  DollarSign, ShieldAlert, RefreshCw, Play, MessageSquare, Inbox, Search, BarChart3,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -1179,6 +1179,9 @@ const TorreControle = () => {
             </span>
             Conexões ativas
           </div>
+          <Button variant="outline" size="sm" className="gap-2 shadow-sm" onClick={() => navigate("/relatorios?tab=geofencing")}>
+            <BarChart3 className="w-4 h-4" /> Relatório Geofencing
+          </Button>
           <Button variant="outline" size="sm" className="gap-2 shadow-sm" onClick={() => fetchData()}>
             <RefreshCw className="w-4 h-4" /> Atualizar
           </Button>

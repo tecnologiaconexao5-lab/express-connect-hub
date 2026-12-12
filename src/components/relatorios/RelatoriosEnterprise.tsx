@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 import {
   FileText, Download, Filter, Truck, Users, DollarSign, TrendingUp, BarChart3, Building2, CreditCard, Wallet,
-  Search, Check, ChevronsUpDown, MapPin, Clock, Percent, TrendingDown, Activity, Package, Route
+  Search, Check, ChevronsUpDown, MapPin, Clock, Percent, TrendingDown, Activity, Package, Route, ShieldAlert
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,7 @@ import logoBundledLight from "@/assets/logo-conexao-light.webp";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { gerarPDFRepassePrestador, gerarPDFFaturamentoDetalhado } from "@/utils/pdfRelatorioOperacional";
+import RelatorioGeofencingAuditoria from "@/components/relatorios/RelatorioGeofencingAuditoria";
 import {
   buscarDadosPagamentoPrestador,
   buscarClientesAtivos,
@@ -552,7 +553,11 @@ const generateRelatorioPrestadoresPDF = async (
 
 export default function RelatoriosEnterprise() {
   const { podeVerMargem } = usePermissaoFinanceira();
-  const [view, setView] = useState("extrato");
+  const [view, setView] = useState(() => {
+    const tabsPermitidas = ["extrato", "faturamento", "margem", "prestadores", "geofencing"];
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    return tab && tabsPermitidas.includes(tab) ? tab : "extrato";
+  });
   const [filtros, setFiltros] = useState({
     dataInicio: "",
     dataFim: "",
@@ -743,6 +748,9 @@ export default function RelatoriosEnterprise() {
             </TabsTrigger>)}
             <TabsTrigger value="prestadores" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-primary pb-3 px-5 gap-2">
               <Truck className="w-4 h-4"/>Prestadores
+            </TabsTrigger>
+            <TabsTrigger value="geofencing" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-primary pb-3 px-5 gap-2">
+              <ShieldAlert className="w-4 h-4"/>Geofencing
             </TabsTrigger>
           </TabsList>
         </div>
@@ -1454,6 +1462,10 @@ export default function RelatoriosEnterprise() {
               </Table>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="geofencing" className="space-y-4 pt-4">
+          <RelatorioGeofencingAuditoria />
         </TabsContent>
       </Tabs>
     </div>

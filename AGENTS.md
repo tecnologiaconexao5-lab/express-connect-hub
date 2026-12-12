@@ -1,5 +1,28 @@
 ﻿# Summary
 
+## MISSÃO GEOFENCE-ETAPA6 — Relatório de auditoria, exceções e SLA (Excel/PDF) (2026-12-12)
+
+**Status:** ✅ Concluída (código + testes + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m36s) · `npx vitest run src/test/geofence_relatorio.test.ts` **12/12**.
+
+### Entregas
+1. **Camada de consulta/métricas** em `geofenceAlertService.ts` (`consultarAuditoriaGeofencing`): cruza `operacao_alertas`, `geofence_autorizacoes` e `entregas_protocolo` (`fora_geofence=true`), com filtros por período, cliente, unidade, prestador, tipo, severidade e status. Exceções são representadas pela tabela de autorizações (decisão aprovada/negada); PODs fora do raio são deduplicados contra alertas do mesmo OS/dia.
+2. **Indicadores**: total de alertas/exceções, baixas/chegadas fora do raio + % sobre entregas auditadas, exceções aprovadas vs. negadas (e pendentes), SLA médio de tratativa e contagens por tipo/severidade (`calcularResumoAuditoriaGeofence`).
+3. **Tela** `RelatorioGeofencingAuditoria.tsx` (`w-full max-w-none`): 4 KPIs, barra de filtros completa, tabela auditável (data/hora, OS/escala, cliente/unidade, prestador, tipo/severidade, distância vs. raio, coordenadas, justificativa, operador, parecer, tempo de resposta, status) e exportação **Excel** (`exportToExcel`) e **PDF** (`gerarPDFRelatorioOperacional`).
+4. **Integração**: nova aba **Geofencing** em `RelatoriosEnterprise` (aceita `?tab=geofencing`) + botão **"Relatório Geofencing"** na Torre de Controle.
+
+### Arquivos
+- `src/services/operacao/geofenceAlertService.ts` (camada de auditoria + helpers puros + colunas/linhas de exportação)
+- `src/components/relatorios/RelatorioGeofencingAuditoria.tsx` (NOVO)
+- `src/components/relatorios/RelatoriosEnterprise.tsx` (aba Geofencing + `?tab=`) · `src/pages/TorreControle.tsx` (link rápido)
+- `src/test/geofence_relatorio.test.ts` (NOVO, 12 testes) · `AGENTS.md`
+
+### Pendências
+1. (deploy) `git push` (Vercel).
+2. (QA) Filtrar por período/cliente/unidade/prestador/tipo/severidade/status e validar KPIs; exportar Excel e PDF.
+3. (QA) Conferir dedup de POD fora do raio contra alertas de `baixa_fora_raio` e o SLA médio em casos reais.
+
+---
+
 ## MISSÃO GEOFENCE-ETAPA4 — Notificações automáticas e watchdogs server-side (2026-12-12)
 
 **Status:** ✅ Concluída (código + banco + Edge + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (2m53s) · `deno check` (geofence-watchdog e whatsapp-rastreio) exit 0 · migration `20261212000004_geofence_etapa4_notificacoes_watchdogs.sql` **aplicada** via `scripts/_apply_geofence_etapa4.cjs --apply`.
