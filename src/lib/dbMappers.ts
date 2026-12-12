@@ -8,6 +8,10 @@
 // TMS-ORC-PDF-01 — total efetivo do orçamento (regra canônica, fonte única).
 import { resolverValorFinal } from "../components/comercial/orcamentoCalculo";
 import { agoraSaoPauloISO, hojeISO } from "./formatDates";
+import {
+  codigoDeCondicaoRepasse,
+  obterOpcaoCondicaoPagamento,
+} from "./condicaoPagamentoPrestador";
 
 // ---------------- UTILITÁRIOS ----------------
 const safeString = (value: unknown, defaultValue = ""): string => {
@@ -1107,6 +1111,9 @@ export interface OSForm {
   condicaoRepassePrestador?: "avista" | "faturado";
   periodoRepasse?: string;
   dataPrevisaoRepasse?: string;
+  /** Condição/previsão de pagamento granular ao prestador (persistida no jsonb carga). */
+  condicaoPagamentoPrestador?: string;
+  previsaoPagamentoPrestador?: string;
   emailDestinatario?: string;
   whatsappDestinatario?: string;
   notificarDestinatario?: boolean;
@@ -1273,6 +1280,16 @@ export const toOSInsert = (form: Partial<OSForm>): Record<string, any> => {
       documentosFiscais: c.documentosFiscais || null,
       // ETAPA-2: Portador Externo/Avulso persistido no mesmo JSONB de carga
       portadorExterno: c.portadorExterno || null,
+      // Condição/previsão de pagamento ao prestador (metadata no JSONB de carga).
+      condicaoPagamentoPrestador:
+        form.condicaoPagamentoPrestador ?? c.condicaoPagamentoPrestador ?? null,
+      previsaoPagamentoPrestador:
+        form.previsaoPagamentoPrestador ?? c.previsaoPagamentoPrestador ?? null,
+      // Aliases snake_case (contrato App/legado: metadata.condicao_pagamento_prestador).
+      condicao_pagamento_prestador:
+        form.condicaoPagamentoPrestador ?? c.condicaoPagamentoPrestador ?? null,
+      previsao_pagamento_prestador:
+        form.previsaoPagamentoPrestador ?? c.previsaoPagamentoPrestador ?? null,
     };
   }
 
@@ -1523,6 +1540,17 @@ export const fromOSRow = (item: OSRow): OSForm => ({
     | undefined,
   periodoRepasse: item.periodo_repasse || item.periodoRepasse,
   dataPrevisaoRepasse: item.data_previsao_repasse || item.dataPrevisaoRepasse,
+  // Condição/previsão granular ao prestador (jsonb carga; fallback derivado).
+  condicaoPagamentoPrestador:
+    ((item as any).carga?.condicaoPagamentoPrestador as string | undefined) ||
+    ((item as any).carga?.condicao_pagamento_prestador as string | undefined) ||
+    codigoDeCondicaoRepasse(item.condicao_repasse_prestador, item.periodo_repasse),
+  previsaoPagamentoPrestador:
+    ((item as any).carga?.previsaoPagamentoPrestador as string | undefined) ||
+    ((item as any).carga?.previsao_pagamento_prestador as string | undefined) ||
+    obterOpcaoCondicaoPagamento(
+      codigoDeCondicaoRepasse(item.condicao_repasse_prestador, item.periodo_repasse),
+    ).previsaoTexto,
   emailDestinatario: item.email_destinatario || item.emailDestinatario,
   whatsappDestinatario: item.whatsapp_destinatario || item.whatsappDestinatario,
   notificarDestinatario: item.notificar_destinatario ?? item.notificarDestinatario ?? false,

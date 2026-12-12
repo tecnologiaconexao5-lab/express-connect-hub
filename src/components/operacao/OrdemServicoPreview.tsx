@@ -17,6 +17,14 @@ import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { formatarDataBR, formatarDataHoraBR, formatarDataHoraSolicitacaoBR } from "@/lib/formatDates";
 import { formatarDistanciaKm } from "@/lib/formatNumbers";
+import {
+  calcularDistanciaOS,
+  distanciaSincronaOS,
+  estimarTempoMinutos,
+  formatarTempoEstimado,
+  parseTempoEstimadoMin,
+} from "@/lib/geoDistancia";
+import { resolverCondicaoPagamento } from "@/lib/condicaoPagamentoPrestador";
 import { clienteVeioDeCotacao } from "@/lib/clienteCotacao";
 import { obterAgendamentoClienteOS } from "@/lib/cotacaoOS";
 import { ehCadastroIncompletoCliente, ehCadastroIncompletoPrestador } from "@/lib/cadastroRapido";
@@ -127,6 +135,23 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
   const [fiscalData, setFiscalData] = useState<any>({ ctes: [], mdfes: [], nfses: [], xmls: [], timeline: [] });
   const [fiscalLoading, setFiscalLoading] = useState(true);
   const [radarOpen, setRadarOpen] = useState(false);
+  // PROMPT 3 — distância/tempo reais da rota (fallback quando o banco vem 0/null).
+  const [kmRotaCalculado, setKmRotaCalculado] = useState<number | null>(() =>
+    distanciaSincronaOS(os),
+  );
+  const [copiadoItinerario, setCopiadoItinerario] = useState(false);
+  useEffect(() => {
+    const sincrona = distanciaSincronaOS(os);
+    setKmRotaCalculado(sincrona);
+    if (sincrona != null) return;
+    let ativo = true;
+    calcularDistanciaOS(os).then((km) => {
+      if (ativo) setKmRotaCalculado(km);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [os]);
   // FIX UUID — resolve nome do prestador/cliente quando o registro traz o id.
   const [nomesResolvidos, setNomesResolvidos] = useState<{
     prestador?: string;
@@ -302,10 +327,80 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
     if (!ctesOk || !mdfesOk || !nfsesOk) return { cor: "amber", label: "Pendencias fiscais", icon: AlertTriangle, classificacao, exige_cte, exige_mdfe, exige_nfse };
     return { cor: "green", label: "Fiscal em dia", icon: ShieldCheck, classificacao, exige_cte, exige_mdfe, exige_nfse };
   })();
+  // PROMPT 3 — valores reais de rota/tempo/pagamento (tela + WhatsApp).
+  const kmEfetivo = (() => {
+    const kmBanco = Number(os.distanciaKm);
+    if (Number.isFinite(kmBanco) && kmBanco > 0) return kmBanco;
+    return kmRotaCalculado;
+  })();
+  const tempoMin = (() => {
+    const doBanco = parseTempoEstimadoMin(os.tempoEstimado);
+    if (doBanco != null && doBanco > 0) return doBanco;
+    return estimarTempoMinutos(kmEfetivo);
+  })();
+  const tempoTexto = formatarTempoEstimado(tempoMin);
+  const pagamentoPrestador = resolverCondicaoPagamento({
+    condicaoPagamentoPrestador: os.condicaoPagamentoPrestador,
+    cargaCondicao:
+      os.carga?.condicaoPagamentoPrestador ??
+      (os.carga as Record<string, unknown> | undefined)?.condicao_pagamento_prestador as
+        | string
+        | undefined,
+    condicaoRepassePrestador: os.condicaoRepassePrestador,
+    periodoRepasse: os.periodoRepasse,
+    previsaoPagamentoPrestador: os.previsaoPagamentoPrestador,
+    cargaPrevisao:
+      os.carga?.previsaoPagamentoPrestador ??
+      (os.carga as Record<string, unknown> | undefined)?.previsao_pagamento_prestador as
+        | string
+        | undefined,
+    dataPrevisaoRepasse: os.dataPrevisaoRepasse,
+  });
+  const dadosWhatsApp = () => ({
+    ...os,
+    distanciaKm: kmEfetivo ?? undefined,
+    tempoEstimado: tempoTexto,
+    condicaoPagamento: pagamentoPrestador.label,
+    previsaoPagamento: pagamentoPrestador.previsao,
+    previsaoTermino: os.previsaoTermino,
+  });
+
   const copiarWhatsApp = () => {
-    const msg = gerarMensagemWhatsAppOS(os);
+    const msg = gerarMensagemWhatsAppOS(dadosWhatsApp());
     navigator.clipboard.writeText(msg);
     toast.success("Mensagem copiada!");
+  };
+
+  const copiarItinerario = () => {
+    const linhas: string[] = [];
+    linhas.push(`OS ${os.numero || "—"} — ITINERÁRIO`);
+    const contexto = [os.cliente, os.veiculoTipo].filter(Boolean).join(" • ");
+    if (contexto) linhas.push(contexto);
+    linhas.push("");
+    (os.enderecos || []).forEach((endereco, idx) => {
+      const rotulo = `${String(idx + 1).padStart(2, "0")}) ${endereco.tipo || "Parada"}`;
+      const bairroCidade = [endereco.bairro, [endereco.cidade, endereco.estado].filter(Boolean).join("/")]
+        .filter(Boolean)
+        .join(" - ");
+      const enderecoCompleto =
+        endereco.endereco ||
+        [
+          [endereco.logradouro, endereco.numero].filter(Boolean).join(", "),
+          bairroCidade,
+          endereco.cep ? `CEP ${endereco.cep}` : "",
+        ]
+          .filter(Boolean)
+          .join(" • ");
+      linhas.push(`${rotulo} — ${endereco.nomeLocal || bairroCidade || "Local não informado"}`);
+      linhas.push(`Endereço: ${enderecoCompleto || "—"}`);
+      linhas.push("");
+    });
+    linhas.push(`Distância Total: ${kmEfetivo != null ? `${formatarDistanciaKm(kmEfetivo)} km` : "—"}`);
+    linhas.push(`Tempo Estimado: ${tempoTexto}`);
+    navigator.clipboard.writeText(linhas.join("\n").replace(/\n{3,}/g, "\n\n").trim());
+    setCopiadoItinerario(true);
+    toast.success("Itinerário copiado!");
+    setTimeout(() => setCopiadoItinerario(false), 2000);
   };
 
   const enviarWhatsAppPrestador = async () => {
@@ -326,7 +421,7 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
       }
       
       const telefone = prestadorData.telefone.replace(/\D/g, "");
-      const msg = gerarMensagemWhatsAppOS(os);
+      const msg = gerarMensagemWhatsAppOS(dadosWhatsApp());
       const result = await WhatsAppEnviar(telefone, msg);
       
       if (result.ok) {
@@ -631,9 +726,22 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
           {/* Itinerário */}
           <Card className="border-none shadow-md rounded-2xl xl:col-start-1 xl:row-start-5">
             <CardHeader className="bg-slate-50 border-b py-3">
-              <CardTitle className="text-sm font-bold flex items-center gap-2">
-                <Route className="w-4 h-4" /> Itinerário
-              </CardTitle>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm font-bold flex items-center gap-2">
+                  <Route className="w-4 h-4" /> Itinerário
+                </CardTitle>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1.5 text-[11px] font-semibold border-orange-200 text-orange-700 hover:bg-orange-50"
+                  onClick={copiarItinerario}
+                  title="Copiar o itinerário completo com distância e tempo"
+                >
+                  {copiadoItinerario ? <Check className="w-3.5 h-3.5" /> : <CopyIcon className="w-3.5 h-3.5" />}
+                  {copiadoItinerario ? "Copiado!" : "Copiar Itinerário"}
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="p-6">
               <div className="space-y-4">
@@ -665,11 +773,13 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
               <div className="mt-4 flex gap-4">
                 <div className="flex-1 p-3 bg-blue-50 rounded-lg text-center">
                   <p className="text-xs text-blue-600">Distância</p>
-                  <p className="font-bold text-blue-800">{formatarDistanciaKm(os.distanciaKm)} km</p>
+                  <p className="font-bold text-blue-800">
+                    {kmEfetivo != null ? `${formatarDistanciaKm(kmEfetivo)} km` : "—"}
+                  </p>
                 </div>
                 <div className="flex-1 p-3 bg-blue-50 rounded-lg text-center">
                   <p className="text-xs text-blue-600">Tempo Estimado</p>
-                  <p className="font-bold text-blue-800">{os.tempoEstimado || "—"}</p>
+                  <p className="font-bold text-blue-800">{tempoTexto}</p>
                 </div>
               </div>
             </CardContent>
@@ -720,6 +830,16 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
                 <div>
                   <p className="text-xs text-muted-foreground">Pedágio</p>
                   <p className="font-bold text-lg">{formatarValor(os.pedagio)}</p>
+                </div>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-emerald-100 bg-emerald-50/50 p-3 sm:grid-cols-2">
+                <div>
+                  <p className="text-xs text-emerald-700">Condição de Pagamento (Prestador)</p>
+                  <p className="font-semibold text-emerald-900">{pagamentoPrestador.label}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-emerald-700">Previsão de Recebimento</p>
+                  <p className="font-semibold text-emerald-900">{pagamentoPrestador.previsao || "—"}</p>
                 </div>
               </div>
             </CardContent>

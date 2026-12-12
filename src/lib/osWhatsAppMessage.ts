@@ -68,6 +68,16 @@ export interface DadosMensagemMotoboy {
   distanciaKm?: number | string | null;
   km?: number | string | null;
   distanciaRota?: { distanciaKm?: number | string | null } | null;
+  /** Tempo estimado de rota (ex.: "~24 min") ou minutos numéricos. */
+  tempoEstimado?: number | string | null;
+  tempoEstimadoMin?: number | null;
+  /** Condição de pagamento ao prestador (rótulo humano). */
+  condicaoPagamento?: string | null;
+  /** Previsão de pagamento/recebimento (ex.: "PIX em até 24h após baixa"). */
+  previsaoPagamento?: string | null;
+  /** Previsão de entrega/conclusão da OS (fallback da janela). */
+  previsaoTermino?: string | null;
+  previsaoEntrega?: string | null;
   volumes?: number | string;
   observacoesGerais?: string | null;
   observacaoTorre?: string | null;
@@ -211,6 +221,54 @@ const distanciaKm = (data: DadosMensagemMotoboy): string => {
   return fmtDistancia(bruto);
 };
 
+/** Tempo estimado legível (ex.: "~24 min"); vazio quando não houver. */
+const tempoEstimadoTexto = (data: DadosMensagemMotoboy): string => {
+  const bruto = data?.tempoEstimadoMin ?? data?.tempoEstimado ?? null;
+  if (bruto === null || bruto === undefined || bruto === "") return "";
+  const n = Number(bruto);
+  if (Number.isFinite(n) && n > 0) return `~${Math.round(n)} min`;
+  const texto = String(bruto).trim();
+  if (!texto || texto === "—" || texto === "-") return "";
+  if (/^~?\s*\d+\s*(min)?$/i.test(texto)) {
+    return `~${texto.replace(/\D/g, "")} min`;
+  }
+  return texto;
+};
+
+/** Condição de pagamento (rótulo humano) com fallback para a forma legada. */
+const pagamentoTexto = (data: DadosMensagemMotoboy): string => {
+  const condicao = String(data?.condicaoPagamento || "").trim();
+  if (condicao) return condicao;
+  return formaPagamento(data);
+};
+
+/** Previsão de pagamento/recebimento (texto). */
+const previsaoPagamentoTexto = (data: DadosMensagemMotoboy): string =>
+  String(data?.previsaoPagamento || "").trim();
+
+/** Previsão de entrega/conclusão formatada (fallback da janela por ponto). */
+const previsaoEntregaTexto = (data: DadosMensagemMotoboy): string => {
+  const raw = String(data?.previsaoTermino || data?.previsaoEntrega || "").trim();
+  if (!raw) return "";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+};
+
+/** Janela do ponto; se ausente, usa a previsão da OS (nunca "—"). */
+const janelaOuPrevisao = (ponto: PontoEnderecoMensagem, data: DadosMensagemMotoboy): string => {
+  const j = janela(ponto);
+  if (j && j !== "—" && j !== "-") return j;
+  const previsao = previsaoEntregaTexto(data);
+  return previsao ? `Previsão ${previsao}` : "A combinar";
+};
+
 const atencao = (data: DadosMensagemMotoboy): string => {
   const candidatos = [
     data?.observacoesGerais,
@@ -296,22 +354,24 @@ export const gerarMensagemWhatsAppMotoboy = (data: DadosMensagemMotoboy): string
       const retirada = idx === 0 || ehColeta(ponto);
       return [
         `${retirada ? "🟣" : "🟠"} *【 ${idx + 1} 】 ${retirada ? "RET" : "ENT"}* • ${ruaSemNumero(ponto)} - CEP: ${cepFormatado(ponto)}`,
-        `⏰ ${janela(ponto)}`,
+        `⏰ ${janelaOuPrevisao(ponto, data)}`,
         `🗺️ ${linkMaps(ponto)}`,
         "",
       ];
     })
     .flat();
 
+  const tempo = tempoEstimadoTexto(data);
+  const previsaoPagamento = previsaoPagamentoTexto(data);
   return [
     "🟠 *CONEXÃO ⚡ EXPRESS* 🟣",
     `━━━━━━━━━━━━━━━━━${iconeVeiculo(data)}`,
     "",
-    `*${bairroRota(origem)} ━➤ ${bairroRota(destino)}* | *${distanciaKm(data)} km*`,
+    `*${bairroRota(origem)} ━➤ ${bairroRota(destino)}* | *${distanciaKm(data)} km*${tempo ? ` | ⏱️ *${tempo}*` : ""}`,
     "",
     ...blocosPontos,
     "━━━━━━━━━━━━━━━━━",
-    `💰 R$ ${fmtValor(data?.custoPrestador)} | ${formaPagamento(data)}`,
+    `💰 R$ ${fmtValor(data?.custoPrestador)} | ${pagamentoTexto(data)}${previsaoPagamento ? ` | 📅 ${previsaoPagamento}` : ""}`,
     "",
     `⚠️ *ATENÇÃO:* ${atencao(data)}`,
   ].join("\n");
@@ -337,7 +397,7 @@ export const gerarMensagemOrientacaoExecucao = (data: DadosMensagemMotoboy): str
     "━━━━━━━━━━━━━━━━━",
     `${emoji} *【 ${rotulo}* • ${enderecoCompleto(ponto)}`,
     `🗺️ ${linkMaps(ponto)}`,
-    `⏰ *JANELA:* ${janela(ponto)}`,
+    `⏰ *JANELA:* ${janelaOuPrevisao(ponto, data)}`,
     `👤 *PROCURAR:* ${contatoPonto(ponto)}`,
     `📞 *TELEFONE:* ${telefonePonto(ponto)}`,
     `📦 *${verbo}:* ${materialPonto(ponto, data)}`,
@@ -358,14 +418,16 @@ export const gerarMensagemOrientacaoExecucao = (data: DadosMensagemMotoboy): str
     })
     .flat();
 
+  const tempo = tempoEstimadoTexto(data);
+  const previsaoPagamento = previsaoPagamentoTexto(data);
   return [
     "🟠 *CONEXÃO ⚡ EXPRESS* 🟣",
     `📋 *ORIENTAÇÃO DE EXECUÇÃO* — OS nº ${numeroOS}`,
-    `${iconeVeiculo(data)} *VEÍCULO:* ${primeiroNaoVazio(data?.veiculoTipo, data?.veiculo, data?.tipoVeiculo)} | 💰 *VALOR:* R$ ${fmtValor(data?.custoPrestador)} | 💳 *PAGAMENTO:* ${formaPagamento(data)}`,
+    `${iconeVeiculo(data)} *VEÍCULO:* ${primeiroNaoVazio(data?.veiculoTipo, data?.veiculo, data?.tipoVeiculo)} | 💰 *VALOR:* R$ ${fmtValor(data?.custoPrestador)} | 💳 *PAGAMENTO:* ${pagamentoTexto(data)}${previsaoPagamento ? ` | 📅 *PREVISÃO:* ${previsaoPagamento}` : ""}`,
     "",
     "Olá, Parceiro! Você foi selecionado para executar esta OS.",
     "",
-    `*${bairroRota(origem)} ━➤ ${bairroRota(destino)}* | *${distanciaKm(data)} km*`,
+    `*${bairroRota(origem)} ━➤ ${bairroRota(destino)}* | *${distanciaKm(data)} km*${tempo ? ` | ⏱️ *${tempo}*` : ""}`,
     "",
     ...blocosPontos,
     "━━━━━━━━━━━━━━━━━",

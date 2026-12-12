@@ -52,7 +52,8 @@ describe("2) Distância com 1 casa decimal", () => {
     const form = readSrc("src/components/operacao/OrdemServicoForm.tsx");
     const preview = readSrc("src/components/operacao/OrdemServicoPreview.tsx");
     expect(form).toContain("formatarDistanciaKm(");
-    expect(preview).toContain("formatarDistanciaKm(os.distanciaKm)");
+    expect(preview).toContain("formatarDistanciaKm(kmEfetivo)");
+    expect(preview).toContain("distanciaSincronaOS(os)");
   });
 });
 

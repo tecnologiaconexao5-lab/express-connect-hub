@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Package, MapPin, Truck, User, Calendar, Camera, CheckCircle2,
-  AlertTriangle, Eye, Loader2, FileCheck, Clock, FileDown,
+  AlertTriangle, Eye, Loader2, FileCheck, Clock, FileDown, Copy, Check,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -61,6 +61,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   const [gerandoPdf, setGerandoPdf] = useState(false);
   const [galeriaUrl, setGaleriaUrl] = useState<string | null>(null);
   const [dossiePodId, setDossiePodId] = useState<string | null>(null);
+  const [copiadoPontos, setCopiadoPontos] = useState(false);
 
   const carregar = useCallback(async () => {
     if (!osId) {
@@ -131,6 +132,32 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
       setGerandoPdf(false);
     }
   }, [resumo, osId, numeroOs]);
+
+  // PROMPT 3 — "Copiar Pontos": exporta a rota em texto limpo (ordem real).
+  const copiarPontos = useCallback(async () => {
+    if (!resumo || resumo.pontos.length === 0) return;
+    const linhas: string[] = [];
+    for (const ponto of resumo.pontos) {
+      const numero = String(ponto.sequencia).padStart(2, "0");
+      const baixa = ponto.dataHora
+        ? [formatarDataBR(ponto.dataHora), formatarHoraBR(ponto.dataHora)]
+            .filter((v) => v && v !== "—")
+            .join(" ") || "—"
+        : "—";
+      linhas.push(`Ponto ${numero} • ${ponto.rotulo} (${ponto.statusLabel})`);
+      linhas.push(`Endereço: ${ponto.enderecoCompleto || "—"}`);
+      linhas.push(`Baixa: ${baixa} | Recebedor: ${ponto.recebedor || "—"}`);
+      linhas.push("");
+    }
+    try {
+      await navigator.clipboard.writeText(linhas.join("\n").trim());
+      setCopiadoPontos(true);
+      toast.success("Pontos da rota copiados!");
+      setTimeout(() => setCopiadoPontos(false), 2000);
+    } catch {
+      toast.error("Não foi possível copiar os pontos.");
+    }
+  }, [resumo]);
 
   if (loading) {
     return (
@@ -222,11 +249,24 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
           {/* PONTOS DA ROTA — Coleta + Entrega 1..N (grid 2 colunas no desktop) */}
           {resumo && resumo.pontos.length > 0 && (
             <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-[#F97316]" />
-                <h3 className="text-xs font-black text-slate-600 uppercase tracking-widest">
-                  Pontos da Rota ({resumo.pontos.length})
-                </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-[#F97316]" />
+                  <h3 className="text-xs font-black text-slate-600 uppercase tracking-widest">
+                    Pontos da Rota ({resumo.pontos.length})
+                  </h3>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1.5 text-[11px] font-semibold border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10"
+                  onClick={() => void copiarPontos()}
+                  title="Copiar todos os pontos da rota em texto"
+                >
+                  {copiadoPontos ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiadoPontos ? "Copiado!" : "Copiar Pontos"}
+                </Button>
               </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 {resumo.pontos.map((ponto) => renderPonto(ponto, setGaleriaUrl, setDossiePodId))}

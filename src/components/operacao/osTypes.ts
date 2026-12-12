@@ -259,6 +259,9 @@ export interface OSCarga {
   /** Fallbacks legados do repasse do prestador (OS antigas). */
   custoPrestador?: number;
   repassePrestador?: number;
+  /** Condição/previsão de pagamento ao prestador (metadata no jsonb carga). */
+  condicaoPagamentoPrestador?: string;
+  previsaoPagamentoPrestador?: string;
 }
 
 export interface OSVeiculoSugestao {
@@ -375,10 +378,16 @@ export interface OrdemServico {
   statusPagamento: "a pagar" | "pago";
   /** ETAPA-3 — Condição de repasse ao prestador (independe do faturamento do cliente). */
   condicaoRepassePrestador?: "avista" | "faturado";
-  /** ETAPA-3 — Período do repasse (ex.: "d7", "quinzenal", "d30", "manual"). */
+  /** Período do repasse (ex.: "d7", "quinzenal", "d30", "manual"). */
   periodoRepasse?: string;
-  /** ETAPA-3 — Data prevista do repasse (YYYY-MM-DD). */
+  /** Data prevista do repasse (YYYY-MM-DD). */
   dataPrevisaoRepasse?: string;
+  /** Condição de pagamento granular exibida ao prestador (ex.: "semanal"). */
+  condicaoPagamentoPrestador?: string;
+  /** Previsão de pagamento/recebimento em texto livre (ex.: "PIX em até 24h após baixa"). */
+  previsaoPagamentoPrestador?: string;
+  /** Tempo estimado de rota em minutos (quando calculado). */
+  tempoEstimadoMin?: number;
   lucroEstimado?: number;
   margemLucro?: number;
 

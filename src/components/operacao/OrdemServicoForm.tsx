@@ -55,6 +55,20 @@ import { TIPOS_VEICULO, sugerirVeiculo, VEICULO_PARAMETROS } from "@/constants/t
 import { toOSInsert, toOSUpdate } from "@/lib/dbMappers";
 import { formatarDataBR, formatarDataHoraBR, hojeISOSP } from "@/lib/formatDates";
 import { formatarDistanciaKm } from "@/lib/formatNumbers";
+import {
+  distanciaSincronaOS,
+  estimarTempoMinutos,
+  formatarTempoEstimado,
+  parseTempoEstimadoMin,
+} from "@/lib/geoDistancia";
+import {
+  OPCOES_CONDICAO_PAGAMENTO_PRESTADOR,
+  obterOpcaoCondicaoPagamento,
+  codigoDeCondicaoRepasse,
+  codigoCondicaoPagamento,
+  resolverCondicaoPagamento,
+  type CondicaoPagamentoPrestadorCodigo,
+} from "@/lib/condicaoPagamentoPrestador";
 import { criarClienteRapido, criarPrestadorRapido, ehCadastroIncompletoCliente, ehCadastroIncompletoPrestador } from "@/lib/cadastroRapido";
 import { STATUS_CLIENTES_SELECIONAVEIS } from "@/lib/clienteStatus";
 import { calcularDistancia } from "@/services/maps";
@@ -318,6 +332,7 @@ const emptyOS = (): OrdemServico => {
     dataProgramada: "", janelaOperacional: "", previsaoInicio: "", previsaoTermino: "", tipoEscala: "", instrucoesOperacionaisOS: "", observacaoTorre: "",
     tabelaAplicada: "", valorCliente: 0, custoPrestador: 0, pedagio: 0, ajudante: 0, adicionais: 0, descontos: 0, reembolsoPrevisto: 0, contaContabil: "", centroCustoFin: "", statusFaturamento: "a faturar", statusPagamento: "a pagar",
     condicaoRepassePrestador: "avista", periodoRepasse: "avista", dataPrevisaoRepasse: dataHoje,
+    condicaoPagamentoPrestador: "avista", previsaoPagamentoPrestador: "PIX em até 24h após baixa",
     emailDestinatario: "", whatsappDestinatario: "", notificarDestinatario: true, eventosTracker: "principais",
     enderecos: [emptyEnd()], historico: [{ data: new Date().toISOString(), acao: "OS Criada", status_novo: "em_analise", usuario: "Usuário" }]
   };
@@ -1395,12 +1410,60 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       condicao === "avista"
         ? hojeISOSP()
         : somarDiasISO(Number.isFinite(dias) ? dias : 30, hojeISOSP());
+    const codigo = codigoDeCondicaoRepasse(condicao, periodo);
+    const opcao = obterOpcaoCondicaoPagamento(codigo);
     setData((p) => ({
       ...p,
       condicaoRepassePrestador: condicao,
       periodoRepasse: periodo,
       dataPrevisaoRepasse: dataPrev,
+      condicaoPagamentoPrestador: codigo,
+      previsaoPagamentoPrestador: opcao.previsaoTexto,
     }));
+  };
+
+  // PROMPT 3 — condição granular escolhida no seletor (5 opções padrão).
+  const aplicarCondicaoPagamento = (codigo: string) => {
+    const opcao = obterOpcaoCondicaoPagamento(
+      codigoCondicaoPagamento(codigo) || (codigo as CondicaoPagamentoPrestadorCodigo),
+    );
+    const dataPrev =
+      opcao.condicaoRepasse === "avista"
+        ? hojeISOSP()
+        : somarDiasISO(opcao.dias, hojeISOSP());
+    setData((p) => ({
+      ...p,
+      condicaoPagamentoPrestador: opcao.codigo,
+      previsaoPagamentoPrestador: opcao.previsaoTexto,
+      condicaoRepassePrestador: opcao.condicaoRepasse,
+      periodoRepasse: opcao.periodo,
+      dataPrevisaoRepasse: dataPrev,
+    }));
+  };
+
+  // PROMPT 3 — WhatsApp da OS com km/tempo/condição/previsão reais.
+  const gerarWhatsAppOSCompleto = () => {
+    const km =
+      distanciaSincronaOS(data) ??
+      (Number(data.distanciaKm) > 0 ? Number(data.distanciaKm) : null);
+    const tempo = parseTempoEstimadoMin(data.tempoEstimado) ?? estimarTempoMinutos(km);
+    const pagamento = resolverCondicaoPagamento({
+      condicaoPagamentoPrestador: data.condicaoPagamentoPrestador,
+      cargaCondicao: data.carga?.condicaoPagamentoPrestador,
+      condicaoRepassePrestador: data.condicaoRepassePrestador,
+      periodoRepasse: data.periodoRepasse,
+      previsaoPagamentoPrestador: data.previsaoPagamentoPrestador,
+      cargaPrevisao: data.carga?.previsaoPagamentoPrestador,
+      dataPrevisaoRepasse: data.dataPrevisaoRepasse,
+    });
+    return gerarMensagemWhatsAppOS({
+      ...data,
+      distanciaKm: km ?? undefined,
+      tempoEstimado: formatarTempoEstimado(tempo),
+      condicaoPagamento: pagamento.label,
+      previsaoPagamento: pagamento.previsao,
+      previsaoTermino: data.previsaoTermino,
+    });
   };
 
   // ETAPA-3 — "Puxar da Tabela / Prestador": lê a condição padrão do cadastro.
@@ -1932,7 +1995,7 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
 
   // TEMPLATE 1 — RESUMO DA ROTA (oferta rápida ao prestador).
   const copiarWhatsApp = () => {
-    const msg = gerarMensagemWhatsAppOS(data);
+    const msg = gerarWhatsAppOSCompleto();
     navigator.clipboard.writeText(msg);
     toast.success("Resumo da rota copiado!");
   };
@@ -5488,7 +5551,7 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                      <div className="rounded-xl border border-orange-200 bg-orange-50/40 p-4 space-y-3">
                        <div className="flex flex-wrap items-center justify-between gap-2">
                          <h4 className="text-xs font-bold uppercase text-orange-700 flex items-center gap-2">
-                           <DollarSign className="w-4 h-4" /> Condição de Repasse ao Prestador
+                            <DollarSign className="w-4 h-4" /> Condição de Pagamento ao Prestador
                          </h4>
                          <Button
                            type="button"
@@ -5504,41 +5567,53 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                            Puxar do Prestador
                          </Button>
                        </div>
-                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                         <Field label="Condição de Repasse">
-                           <Select
-                             value={data.condicaoRepassePrestador || "avista"}
-                             onValueChange={(v) => {
-                               if (v === "avista") {
-                                 aplicarCondicaoRepasse("avista", "avista", 0);
-                               } else {
-                                 const periodoAtual =
-                                   data.periodoRepasse && data.periodoRepasse !== "avista"
-                                     ? data.periodoRepasse
-                                     : "d30";
-                                 const atalho = ATALHOS_REPASSE.find((a) => a.periodo === periodoAtual);
-                                 aplicarCondicaoRepasse("faturado", periodoAtual, atalho?.dias ?? 30);
-                               }
-                             }}
-                             disabled={readOnly}
-                           >
-                             <SelectTrigger><SelectValue /></SelectTrigger>
-                             <SelectContent>
-                               <SelectItem value="avista">À vista (D+1 após conclusão)</SelectItem>
-                               <SelectItem value="faturado">Faturado / Por período</SelectItem>
-                             </SelectContent>
-                           </Select>
-                         </Field>
-                         <Field label="Data Prevista do Repasse">
-                           <Input
-                             id="os-data-previsao-repasse"
-                             type="date"
-                             value={data.dataPrevisaoRepasse || ""}
-                             readOnly={readOnly}
-                             onChange={(e) => update("dataPrevisaoRepasse", e.target.value)}
-                           />
-                         </Field>
-                       </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <Field label="Condição de Pagamento (Prestador)">
+                            <Select
+                              value={
+                                data.condicaoPagamentoPrestador &&
+                                OPCOES_CONDICAO_PAGAMENTO_PRESTADOR.some(
+                                  (o) => o.codigo === data.condicaoPagamentoPrestador,
+                                )
+                                  ? data.condicaoPagamentoPrestador
+                                  : codigoDeCondicaoRepasse(
+                                      data.condicaoRepassePrestador,
+                                      data.periodoRepasse,
+                                    )
+                              }
+                              onValueChange={(v) => aplicarCondicaoPagamento(v)}
+                              disabled={readOnly}
+                            >
+                              <SelectTrigger><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                {OPCOES_CONDICAO_PAGAMENTO_PRESTADOR.map((opcao) => (
+                                  <SelectItem key={opcao.codigo} value={opcao.codigo}>
+                                    {opcao.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </Field>
+                          <Field label="Previsão de Pagamento / Recebimento">
+                            <Input
+                              value={data.previsaoPagamentoPrestador || ""}
+                              readOnly={readOnly}
+                              placeholder="Ex.: PIX em até 24h após baixa"
+                              onChange={(e) => update("previsaoPagamentoPrestador", e.target.value)}
+                            />
+                          </Field>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <Field label="Data Prevista (vencimento)">
+                            <Input
+                              id="os-data-previsao-repasse"
+                              type="date"
+                              value={data.dataPrevisaoRepasse || ""}
+                              readOnly={readOnly}
+                              onChange={(e) => update("dataPrevisaoRepasse", e.target.value)}
+                            />
+                          </Field>
+                        </div>
                        {data.condicaoRepassePrestador === "faturado" && (
                          <div className="flex flex-wrap items-center gap-2">
                            <span className="text-[10px] font-bold uppercase text-orange-700">Atalhos:</span>
@@ -5571,14 +5646,24 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                            </button>
                          </div>
                        )}
-                       <p className="text-[11px] leading-tight text-orange-800">
-                         {data.condicaoRepassePrestador === "avista"
-                           ? "Repasse imediato (D+1) após a conclusão — vencimento na data de conclusão da OS."
-                           : `Repasse faturado — vencimento em ${formatarDataBRCurta(data.dataPrevisaoRepasse) || "definir data"}.`}
-                         {data.custoPrestador > 0
-                           ? ` Valor líquido previsto: R$ ${Number(data.custoPrestador).toFixed(2)}.`
-                           : ""}
-                       </p>
+                        <p className="text-[11px] leading-tight text-orange-800">
+                          {obterOpcaoCondicaoPagamento(
+                            data.condicaoPagamentoPrestador ||
+                              codigoDeCondicaoRepasse(data.condicaoRepassePrestador, data.periodoRepasse),
+                          ).label}
+                          {" — "}
+                          {data.previsaoPagamentoPrestador ||
+                            obterOpcaoCondicaoPagamento(
+                              data.condicaoPagamentoPrestador ||
+                                codigoDeCondicaoRepasse(data.condicaoRepassePrestador, data.periodoRepasse),
+                            ).previsaoTexto}
+                          {data.condicaoRepassePrestador === "faturado" && data.dataPrevisaoRepasse
+                            ? ` • Vencimento ${formatarDataBRCurta(data.dataPrevisaoRepasse)}`
+                            : ""}
+                          {data.custoPrestador > 0
+                            ? ` Valor líquido previsto: R$ ${Number(data.custoPrestador).toFixed(2)}.`
+                            : ""}
+                        </p>
                      </div>
                   </CardContent>
                 </Card>
@@ -5856,7 +5941,7 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                   <CardContent className="p-6 space-y-4">
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wide text-green-700 mb-1">Template 1 — Resumo da Rota</p>
-                      <Textarea value={gerarMensagemWhatsAppOS(data)} readOnly className="bg-white font-mono text-sm h-56 border-green-200" />
+                      <Textarea value={gerarWhatsAppOSCompleto()} readOnly className="bg-white font-mono text-sm h-56 border-green-200" />
                       <Button onClick={copiarWhatsApp} className="w-full mt-2 bg-green-600 hover:bg-green-700 text-white">
                         <CopyIcon className="w-4 h-4 mr-2" /> Copiar WhatsApp (Resumo)
                       </Button>

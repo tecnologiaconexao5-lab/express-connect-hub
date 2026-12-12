@@ -44,6 +44,41 @@ export function estimarDistanciaViariaKm(a: Coordenada, b: Coordenada): number {
   return Math.round(haversineKm(a, b) * FATOR_VIARIO_KM * 100) / 100;
 }
 
+/** Fator urbano de tempo (min/km) e piso mínimo de tempo estimado. */
+export const MINUTOS_POR_KM_URBANO = 2.8;
+export const TEMPO_MINIMO_MINUTOS = 10;
+
+/** Tempo estimado (min) a partir da distância: ~2,8 min/km, mínimo 10 min. */
+export function estimarTempoMinutos(km?: number | null): number | null {
+  const n = Number(km);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.max(TEMPO_MINIMO_MINUTOS, Math.round(n * MINUTOS_POR_KM_URBANO));
+}
+
+/**
+ * Interpreta o tempo estimado vindo do banco (numérico ou texto legado como
+ * "24 min" / "1h 10min"). Retorna minutos válidos ou null.
+ */
+export function parseTempoEstimadoMin(valor?: string | number | null): number | null {
+  if (valor === null || valor === undefined || valor === "") return null;
+  const n = Number(valor);
+  if (Number.isFinite(n) && n > 0) return Math.round(n);
+  const texto = String(valor).toLowerCase();
+  const horas = texto.match(/(\d+)\s*h/);
+  const minutos = texto.match(/(\d+)\s*min/);
+  let total = 0;
+  if (horas) total += Number(horas[1]) * 60;
+  if (minutos) total += Number(minutos[1]);
+  return total > 0 ? total : null;
+}
+
+/** Formata minutos para "~24 min" (ou "—" quando não houver). */
+export function formatarTempoEstimado(min?: number | null): string {
+  const n = Number(min);
+  if (!Number.isFinite(n) || n <= 0) return "—";
+  return `~${Math.round(n)} min`;
+}
+
 const pontoTemEndereco = (e?: OSEndereco | null): boolean =>
   Boolean(e && (e.endereco || e.logradouro || e.bairro || e.cidade));
 
