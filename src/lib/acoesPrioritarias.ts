@@ -20,7 +20,9 @@ export type TipoAcao =
   | "sem_previsao"
   | "comprovante"
   | "sem_coordenada"
-  | "comprovante_orfao";
+  | "comprovante_orfao"
+  | "geofence_excecao"
+  | "geofence_critico";
 
 export interface ActionItem {
   id: string;
@@ -82,10 +84,31 @@ export interface ComprovantePendente {
   prestador: string;
 }
 
+/**
+ * Ação prioritária derivada do ledger de geofencing (Etapa 2):
+ * exceções pendentes de autorização e alertas críticos de geofencing.
+ */
+export interface GeofenceAcao {
+  id: string;
+  osId?: string | null;
+  osNumero: string;
+  cliente: string;
+  prestador: string;
+  tipo: "geofence_excecao" | "geofence_critico";
+  motivo: string;
+  prioridade: "critica" | "alta" | "media" | "baixa";
+  timestamp?: string;
+  distanciaMetros?: number | null;
+  raioMetros?: number | null;
+  justificativa?: string | null;
+  acaoSugerida: string;
+}
+
 export function gerarAcoesPrioritarias(
   osAtivas: OSData[],
   semComprovanteCount: number,
   comprovantesPendentes?: ComprovantePendente[],
+  geofenceAcoes?: GeofenceAcao[],
 ): ActionItem[] {
   const items: ActionItem[] = [];
   let counter = 0;
@@ -159,6 +182,28 @@ export function gerarAcoesPrioritarias(
       os: "—", cliente: "—", prestador: "—",
       acaoSugerida: "Validar comprovante", tipo: "comprovante_orfao",
     });
+  }
+
+  // Ledger de geofencing (Etapa 2): exceções pendentes e alertas críticos
+  // entram na mesma fila prioritária da Torre, ordenados por severidade.
+  if (geofenceAcoes && geofenceAcoes.length > 0) {
+    for (const gf of geofenceAcoes) {
+      const distancia =
+        gf.distanciaMetros != null && gf.raioMetros != null
+          ? ` (${Math.round(gf.distanciaMetros)}m > ${Math.round(gf.raioMetros)}m)`
+          : "";
+      push({
+        prioridade: gf.prioridade,
+        motivo: `${gf.motivo}${distancia}`,
+        os: gf.osNumero || "—",
+        cliente: gf.cliente || "—",
+        prestador: gf.prestador || "—",
+        acaoSugerida: gf.acaoSugerida,
+        osId: gf.osId ?? undefined,
+        tipo: gf.tipo,
+        timestamp: gf.timestamp,
+      });
+    }
   }
 
   // Enriquece cada alerta com data/hora e status operacional da OS correspondente.

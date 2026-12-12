@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   MapPin, Truck, AlertTriangle, AlertCircle, Clock, CheckCircle, FileX,
   ArrowRight, Activity, Wifi, WifiOff, Navigation, Package,
@@ -37,6 +37,12 @@ import type { TipoEventoTimeline, TimelineEvent } from "@/components/torre-contr
 import { TIMELINE_LABELS, TIMELINE_ICONS, TIMELINE_COLORS, SEVERIDADE_BADGE } from "@/components/torre-controle/timelineVisuals";
 import { ExecutiveKpis, KpiItem } from "@/components/torre-controle/ExecutiveKpis";
 import { CentralAlertas, ResumoAlertas } from "@/components/torre-controle/CentralAlertas";
+import { GeofenceAlertasPanel } from "@/components/torre-controle/GeofenceAlertasPanel";
+import {
+  montarAcoesGeofence,
+  type OperacaoAlerta,
+  type GeofenceAutorizacao,
+} from "@/services/operacao/geofenceAlertService";
 import AlertaSOSPanel from "@/components/torre-controle/AlertaSOSPanel";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 
@@ -272,6 +278,17 @@ const TorreControle = () => {
   const [trackingPositions, setTrackingPositions] = useState<Record<string, TrackingPosition>>({});
   const [alocacoesSemOS, setAlocacoesSemOS] = useState<AlocacaoSemOS[]>([]);
   const [lastUpdateAt, setLastUpdateAt] = useState<string>(new Date().toISOString());
+  // ETAPA 2 — ledger de geofencing (exceções + alertas) para a fila prioritária.
+  const [geofenceData, setGeofenceData] = useState<{
+    alertas: OperacaoAlerta[];
+    autorizacoes: GeofenceAutorizacao[];
+  }>({ alertas: [], autorizacoes: [] });
+  const handleGeofenceData = useCallback(
+    (data: { alertas: OperacaoAlerta[]; autorizacoes: GeofenceAutorizacao[] }) => {
+      setGeofenceData(data);
+    },
+    [],
+  );
   const [stats, setStats] = useState({
     emRota: 0, aguardandoAceite: 0, comOcorrencia: 0, atrasadas: 0, concluidasHoje: 0, semComprovante: 0,
     emRisco: 0, semPrevisao: 0, ocorrenciasCriticas: 0
@@ -999,10 +1016,16 @@ const TorreControle = () => {
 
   // TMS-2 — Central de Alertas considera EXCLUSIVAMENTE OS em aberto. Alertas de
   // POD de operações já concluídas não entram (a pendência de POD continua no KPI).
+  // ETAPA 2 — exceções pendentes e alertas críticos de geofencing entram na fila.
+  const geofenceAcoes = useMemo(
+    () => montarAcoesGeofence(geofenceData),
+    [geofenceData],
+  );
+
   const acoesPrioritarias: ActionItem[] = useMemo(
-    () => gerarAcoesPrioritarias(osAtivasResolvidas, 0, []),
+    () => gerarAcoesPrioritarias(osAtivasResolvidas, 0, [], geofenceAcoes),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [osAtivasResolvidas]
+    [osAtivasResolvidas, geofenceAcoes]
   );
 
   const selectedActionItem = useMemo(
@@ -1162,6 +1185,12 @@ const TorreControle = () => {
       <ExecutiveKpis items={executiveKpis} />
 
       <AlertaSOSPanel />
+
+      {/* ETAPA 2 — LEDGER DE GEOFENCING (exceções + alertas da Torre) */}
+      <GeofenceAlertasPanel
+        onData={handleGeofenceData}
+        onOpenOS={(osId) => { setSelectedActionOsId(osId); setSheetOpen(true); }}
+      />
 
       {/* CENTRO — MAPA PROTAGONISTA + CENTRAL DE ALERTAS + TIMELINE */}
       <div className="flex flex-col xl:flex-row gap-4 xl:h-[720px]">

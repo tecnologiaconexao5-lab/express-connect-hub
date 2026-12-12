@@ -1,5 +1,27 @@
 ﻿# Summary
 
+## MISSÃO GEOFENCE-ETAPA2 — Ledger de alertas, autorização de exceções e painel na Torre (2026-12-12)
+
+**Status:** ✅ Concluída (código + banco + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m12s) · migration `20261212000003_geofence_etapa2_ledger_excecoes.sql` **aplicada** via `scripts/_apply_geofence_etapa2.cjs --apply` (ciclo validado em SAVEPOINT: solicitar → autorizar → alerta resolvido; evento fora do raio → alerta → resolução).
+
+### Entregas
+1. **POD (`entregas_protocolo`)**: novas colunas `distancia_parada_metros`, `fora_geofence`, `justificativa_geofence`, `autorizacao_geofence_id`.
+2. **`geofence_autorizacoes`** (fluxo de exceção) e **`operacao_alertas`** (ledger unificado e deduplicado por `chave_dedup`), com constraints, índices, RLS staff/motorista e Realtime.
+3. **RPCs SECURITY DEFINER**: `f_registrar_evento_geofence` (dedup + espelho em `eventos_oficiais`), `f_solicitar_excecao_geofence` (idempotente), `f_autorizar_excecao_geofence` (aprova/nega + resolve alerta), `f_resolver_alerta_geofence` (Torre assume/resolve/ignora).
+4. **Frontend**: `geofenceAlertService.ts` (listar, Realtime, aprovar/negar/resolver, montar ações); `GeofenceAlertasPanel.tsx` integrado em `TorreControle.tsx` e na aba Geofencing de `DetalhesOperacaoSheet.tsx`; `acoesPrioritarias.ts` inclui exceções pendentes e alertas de geofence na fila prioritária; `Comprovantes.tsx` e `PodLista.tsx` exibem badge **"Baixa fora do endereço (Xm)"** + justificativa/autorização.
+
+### Arquivos
+- `supabase/migrations/20261212000003_geofence_etapa2_ledger_excecoes.sql` (NOVA, APLICADA) · `scripts/_apply_geofence_etapa2.cjs` (NOVO)
+- `src/services/operacao/geofenceAlertService.ts` (NOVO) · `src/components/torre-controle/GeofenceAlertasPanel.tsx` (NOVO)
+- `src/pages/TorreControle.tsx` · `src/components/torre-controle/DetalhesOperacaoSheet.tsx` · `src/lib/acoesPrioritarias.ts` · `src/pages/Comprovantes.tsx` · `src/components/operacao/PodLista.tsx` · `src/services/comprovantes/comprovantesService.ts` · `AGENTS.md`
+
+### Pendências
+1. (deploy) `git push` (Vercel) para publicar o frontend; migration já aplicada no Supabase.
+2. (QA) App Motorista: enviar baixa/chegada fora do raio → conferir `operacao_alertas` + badge em Comprovantes/POD; Solicitar exceção → Aprovar/Negar na Torre → alerta resolvido.
+3. (QA) Torre: painel Realtime e fila prioritária com exceções pendentes/alertas de geofence; sheet da OS na aba Geofencing.
+
+---
+
 ## MISSÃO FROTA-FISCAL-FULLWIDTH-A1 — Frota unificada, Fiscal full-width, fix Documentos, limpeza .onion/RLS e emissão direta SEFAZ A1 (2026-12-12)
 
 **Status:** ✅ Concluída (código + banco + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m28s) · migration `20261212000003_fiscal_cleanup_rls_provedor_emissao.sql` **aplicada** via `scripts/_apply_fiscal_cleanup_rls_provedor.cjs --apply`.

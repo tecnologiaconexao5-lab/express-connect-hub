@@ -4,7 +4,7 @@ import {
   DollarSign, FileText, Camera, PenTool, ClipboardList,
   Navigation, Calendar, Hash, User, Phone, Mail, Building,
   ArrowRight, Receipt, Gauge, History, XCircle, Loader2, Percent, AlertCircle,
-  MessageSquare, Send,
+  MessageSquare, Send, ShieldAlert,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -39,6 +39,7 @@ import { ActionItem, ComprovantePendente, calcularRiscoOperacional } from "@/lib
 import { extrairIdAlocacaoDeMarcador } from "./markerAdapter";
 import { TIMELINE_LABELS, TIMELINE_ICONS, TIMELINE_COLORS, SEVERIDADE_BADGE } from "./timelineVisuals";
 import { ChatOperacaoPanel } from "./ChatOperacaoPanel";
+import { GeofenceAlertasPanel } from "./GeofenceAlertasPanel";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 import { formatarDataBR, formatarDataHoraBR } from "@/lib/formatDates";
 
@@ -937,6 +938,7 @@ export function DetalhesOperacaoSheet({
                   { value: "rastreamento", label: "GPS", icon: Navigation },
                   { value: "evidencias", label: "Evidências", icon: Camera },
                   { value: "ocorrencias", label: "Ocorrências", icon: AlertTriangle },
+                  { value: "geofencing", label: "Geofencing", icon: ShieldAlert },
                   { value: "financeiro", label: "Financeiro", icon: DollarSign },
                   { value: "timeline", label: "Timeline", icon: History },
                   { value: "mensagens", label: "Mensagens", icon: MessageSquare },
@@ -1432,6 +1434,11 @@ export function DetalhesOperacaoSheet({
                   ) : (
                     <EmptyState message="Nenhuma ocorrência vinculada a esta OS" />
                   )}
+                </TabsContent>
+
+                {/* TAB 6.1 — GEOFENCING (exceções + alertas da OS) */}
+                <TabsContent value="geofencing" className="mt-0">
+                  <GeofenceAlertasPanel osId={alocSemOSId ? null : osId} compact />
                 </TabsContent>
 
                 {/* TAB 7 — FINANCEIRO */}

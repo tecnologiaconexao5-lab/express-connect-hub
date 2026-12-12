@@ -154,6 +154,11 @@ export interface ComprovanteEntrega {
   latitude: number | null;
   longitude: number | null;
   gps_accuracy: number | null;
+  /** ETAPA 2 — auditoria geográfica da baixa (geofencing). */
+  fora_geofence: boolean;
+  distancia_parada_metros: number | null;
+  justificativa_geofence: string | null;
+  autorizacao_geofence_id: string | null;
   status_alocacao: string | null;
   volume_previsto: number | null;
   volume_entregue: number | null;
@@ -235,7 +240,7 @@ export async function listarComprovantes(
     let query = supabase
       .from("entregas_protocolo")
       .select(
-        "id, alocacao_id, ordem_servico_id, prestador_id, nome_recebedor, documento_recebedor, receiver_relationship, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, data_hora_entrega, latitude, longitude, gps_accuracy, status, created_at"
+        "id, alocacao_id, ordem_servico_id, prestador_id, nome_recebedor, documento_recebedor, receiver_relationship, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, data_hora_entrega, latitude, longitude, gps_accuracy, status, created_at, distancia_parada_metros, fora_geofence, justificativa_geofence, autorizacao_geofence_id"
       );
 
     if (filtros.dataInicio) query = query.gte("data_hora_entrega", filtros.dataInicio);
@@ -340,6 +345,10 @@ export async function listarComprovantes(
         latitude: p.latitude ?? null,
         longitude: p.longitude ?? null,
         gps_accuracy: p.gps_accuracy ?? null,
+        fora_geofence: p.fora_geofence === true,
+        distancia_parada_metros: p.distancia_parada_metros != null ? Number(p.distancia_parada_metros) : null,
+        justificativa_geofence: p.justificativa_geofence || null,
+        autorizacao_geofence_id: p.autorizacao_geofence_id || null,
         status_alocacao: aloc?.status || null,
         volume_previsto: os?.volumes != null ? os.volumes : parada?.volumes != null ? parada.volumes : null,
         volume_entregue: parada?.volumes_entregues != null ? parada.volumes_entregues : null,

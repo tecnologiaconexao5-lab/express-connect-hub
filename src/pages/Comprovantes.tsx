@@ -265,6 +265,7 @@ export default function Comprovantes() {
                     <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-500">Data / Hora</TableHead>
                     <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-500">Recebedor</TableHead>
                     <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-500">Situação</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-500">Geofencing</TableHead>
                     <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-500">Foto</TableHead>
                     <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-500">Canhoto</TableHead>
                     <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-500">Assinatura</TableHead>
@@ -308,6 +309,31 @@ export default function Comprovantes() {
                         {item.documento_recebedor && <p className="text-[10px] text-slate-400">{item.documento_recebedor}</p>}
                       </TableCell>
                       <TableCell>{renderSituacao(item)}</TableCell>
+                      <TableCell>
+                        {item.fora_geofence ? (
+                          <div className="space-y-0.5">
+                            <Badge
+                              variant="outline"
+                              className="bg-rose-50 text-rose-700 border-rose-200 text-[10px]"
+                              title={item.justificativa_geofence || undefined}
+                            >
+                              <MapPin className="w-3 h-3 mr-1" />
+                              Baixa fora do endereço
+                              {item.distancia_parada_metros != null ? ` (${Math.round(item.distancia_parada_metros)}m)` : ""}
+                            </Badge>
+                            {item.justificativa_geofence && (
+                              <p className="text-[10px] text-slate-500 max-w-[200px] truncate" title={item.justificativa_geofence}>
+                                {item.justificativa_geofence}
+                              </p>
+                            )}
+                            {item.autorizacao_geofence_id && (
+                              <p className="text-[9px] text-emerald-600 font-semibold">Exceção autorizada pela Torre</p>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-[#CBD5E1]">—</span>
+                        )}
+                      </TableCell>
                       <TableCell>{renderEvidencia(item.foto_entrega_url, Camera, "Foto da entrega")}</TableCell>
                       <TableCell>{renderEvidencia(item.foto_canhoto_url, FileText, "Canhoto")}</TableCell>
                       <TableCell>{renderEvidencia(item.assinatura_url, Signature, "Assinatura")}</TableCell>

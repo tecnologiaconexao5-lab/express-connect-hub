@@ -21,6 +21,10 @@ interface PODRegistro {
   status: string;
   created_at: string;
   alocacao_id: string | null;
+  fora_geofence?: boolean | null;
+  distancia_parada_metros?: number | null;
+  justificativa_geofence?: string | null;
+  autorizacao_geofence_id?: string | null;
 }
 
 const PodLista = () => {
@@ -156,6 +160,21 @@ const PodLista = () => {
                       </p>
                       {pod.observacao && (
                         <p className="text-xs text-slate-600 bg-slate-50 p-1.5 rounded border mt-1">{pod.observacao}</p>
+                      )}
+                      {pod.fora_geofence && (
+                        <div className="mt-1 space-y-0.5">
+                          <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 text-[10px]">
+                            <AlertTriangle className="w-3 h-3 mr-1" />
+                            Baixa fora do endereço
+                            {pod.distancia_parada_metros != null ? ` (${Math.round(pod.distancia_parada_metros)}m)` : ""}
+                          </Badge>
+                          {pod.justificativa_geofence && (
+                            <p className="text-[10px] text-slate-500 line-clamp-2">{pod.justificativa_geofence}</p>
+                          )}
+                          {pod.autorizacao_geofence_id && (
+                            <p className="text-[9px] text-emerald-600 font-semibold">Exceção autorizada pela Torre</p>
+                          )}
+                        </div>
                       )}
                     </div>
                     <div className="pt-2 border-t flex items-center justify-end gap-2">
