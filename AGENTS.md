@@ -1,5 +1,30 @@
 ﻿# Summary
 
+## MISSÃO FROTA-FISCAL-FULLWIDTH-A1 — Frota unificada, Fiscal full-width, fix Documentos, limpeza .onion/RLS e emissão direta SEFAZ A1 (2026-12-12)
+
+**Status:** ✅ Concluída (código + banco + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m28s) · migration `20261212000003_fiscal_cleanup_rls_provedor_emissao.sql` **aplicada** via `scripts/_apply_fiscal_cleanup_rls_provedor.cjs --apply`.
+
+### Entregas
+1. **Gestão de Frota unificada (`/frota`)**: container `w-full max-w-none`; barra de abas com **Veículos, Manutenção, Abastecimento, Combustíveis, Documentos, Seguros, Custos por Veículo** + botão `← Voltar`; modais persistentes **Nova OS Oficina** → `despesas_operacionais` (categoria manutencao), **Lançar Cupom Fiscal** → `despesas_operacionais` (combustivel), **Novo Documento/CRLV** → `veiculos.validade_documental` (com alerta < 30 dias), **Adicionar Apólice** → `veiculos.seguro_apolice`/`rastreador` (+ despesa `seguro` opcional). `frotaService` ganhou `criarDespesaOperacional`, `atualizarDocumentoVeiculo`, `atualizarSeguroVeiculo`, `listarHistoricoDre`; `CustoVeiculo.total_seguro` consolida seguros. Aba **Histórico & DRE** de `/combustiveis` agora renderiza dados reais; a aba Abastecimentos de Combustíveis substituiu os mocks `ABC-1234`/`XYZ-9988` por dados reais + modal de lançamento.
+2. **Fiscal full-width**: `Fiscal.tsx` `w-full max-w-none` + `← Voltar`; barra de ações do **CT-e** trocou `overflow-x-auto` por `flex-wrap gap-2` (sem botões cortados).
+3. **Fix carregamento infinito em Documentos Fiscais**: causa raiz era `sup.from(...)` (variável `sup` inexistente). Corrigido para `supabase.from(...)` com consultas isoladas (falha de uma tabela não trava), `try/finally` e fallback vazio.
+4. **Limpeza .onion + RLS**: migration idempotente removeu `.onion`/`visit http` de `regras_fiscais_cte` (1), `regras_fiscais_nfse` (1) e `fiscal_nfse` (1); varre fiscal_ctes/mdfes/configuracoes_fiscais; trigger `trg_bloquear_onion`; RLS das 2 regras recriada com `f_app_is_staff()` (8 policies) e `anon` sem INSERT/UPDATE/DELETE.
+5. **Emissão direta SEFAZ A1**: coluna `configuracoes_fiscais.provedor_transmissao` (`focus_nfe` | `sefaz_direto_a1`); seletor **Provedor de Transmissão** no Emitente + verificação de prontidão do certificado A1; helper `emissaoDiretaService.ts` (`verificarProntidaoEmissaoDireta`, `prepararEmissaoDireta`); badge do header da Central Fiscal reflete o provedor. Emitente padrão `CONEXAO TRANSPORTES LTDA` já com `certificado_configurado=true` (pronto para `sefaz_direto_a1`).
+
+### Arquivos
+- `supabase/migrations/20261212000003_fiscal_cleanup_rls_provedor_emissao.sql` (NOVA, APLICADA) · `scripts/_apply_fiscal_cleanup_rls_provedor.cjs` (NOVO)
+- `src/pages/Frota.tsx` · `src/services/frota/frotaService.ts` · `src/pages/Combustiveis.tsx` · `src/pages/Fiscal.tsx`
+- `src/components/fiscal/cte/CteTab.tsx` · `src/components/fiscal/DocumentosTab.tsx` · `src/components/fiscal/EmitenteFiscalConfig.tsx`
+- `src/services/fiscal/configuracoesFiscaisService.ts` · `src/services/fiscal/emissaoDiretaService.ts` (NOVO) · `src/types/fiscal.ts` · `AGENTS.md`
+
+### Pendências
+1. (deploy) `git push` (Vercel) do frontend; migration já aplicada no Supabase.
+2. (QA) `/frota`: criar OS Oficina / Abastecimento / Documento / Apólice e conferir consolidação em Custos e DRE; `/combustiveis?tab=historico` sem tela em branco.
+3. (QA) `/fiscal?tab=documentos` carrega sem spinner infinito; CT-e com botões sem corte; Emitente muda para "Direto SEFAZ (A1)" e "Verificar prontidão".
+4. (nota) A transmissão SOAP direta à SEFAZ (assinatura PKCS#12) é executada no backend seguro; o frontend prepara/valida o certificado e o plano.
+
+---
+
 ## MISSÃO DANFSE-404-DIAG — Estratégias em paralelo, causa raiz (ADN HTTP 404) e resposta rápida (2026-11-22)
 
 **Status:** ✅ Concluída (código + validação + deploy + prova E2E). `npx deno check --node-modules-dir=auto supabase/functions/nfse-assinar-transmitir/index.ts` ok · `npx tsc --noEmit` 0 erros · `npm run build` ok (38,65 s) · Edge `nfse-assinar-transmitir` **redeployada**. **Sem migration · sem alteração do `nfseDps.ts`, da DPS ou das regras da Sefin.**

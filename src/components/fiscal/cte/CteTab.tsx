@@ -317,7 +317,7 @@ export default function CteTab() {
     <div className="space-y-4 pt-4">
       <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
         <div className="flex-1"></div>
-        <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <Button variant="outline" onClick={handleVincularOS} className="border-dashed">
             <LinkIcon className="w-4 h-4 mr-2" /> Vincular à OS
           </Button>

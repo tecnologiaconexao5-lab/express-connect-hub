@@ -33,6 +33,8 @@ export interface SalvarConfiguracaoFiscalInput {
   certificado_nome?: string;
   certificado_validade?: string;
   certificado_status?: string;
+  /** Provedor de transmissao: focus_nfe | sefaz_direto_a1 */
+  provedor_transmissao?: string | null;
   /** JSONB livre do emitente (nfse_nacional.op_simp_nac / reg_ap_trib_sn etc.). */
   metadata?: Record<string, unknown> | null;
 }

@@ -167,6 +167,7 @@ export interface CustoVeiculo {
   veiculo_id: string;
   total_combustivel: number;
   total_manutencao: number;
+  total_seguro: number;
   total_outros: number;
   total_geral: number;
 }
@@ -196,16 +197,147 @@ export async function listarCustosVeiculo(): Promise<CustoVeiculo[]> {
       veiculo_id: d.veiculo_id,
       total_combustivel: 0,
       total_manutencao: 0,
+      total_seguro: 0,
       total_outros: 0,
       total_geral: 0,
     };
     const valor = Number(d.valor);
     if (d.categoria === "combustivel") existing.total_combustivel += valor;
     else if (d.categoria === "manutencao") existing.total_manutencao += valor;
+    else if (d.categoria === "seguro") existing.total_seguro += valor;
     else existing.total_outros += valor;
     existing.total_geral += valor;
     custoMap.set(d.veiculo_id, existing);
   }
 
   return Array.from(custoMap.values()).sort((a, b) => b.total_geral - a.total_geral);
+}
+
+export interface CriarDespesaOperacionalInput {
+  categoria: "manutencao" | "combustivel" | "seguro" | string;
+  subcategoria?: string | null;
+  descricao: string;
+  valor: number;
+  veiculo_id?: string | null;
+  data_competencia?: string | null;
+  status?: string;
+  numero_documento?: string | null;
+  comprovante_url?: string | null;
+  observacao?: string | null;
+}
+
+export async function criarDespesaOperacional(
+  input: CriarDespesaOperacionalInput,
+): Promise<{ success: boolean; id?: string; error?: string }> {
+  try {
+    if (!input.descricao || !input.descricao.trim()) {
+      return { success: false, error: "Descrição é obrigatória." };
+    }
+    if (!Number.isFinite(input.valor) || input.valor < 0) {
+      return { success: false, error: "Valor inválido." };
+    }
+
+    const payload = {
+      categoria: input.categoria,
+      subcategoria: input.subcategoria || null,
+      descricao: input.descricao.trim(),
+      valor: input.valor,
+      veiculo_id: input.veiculo_id || null,
+      data_competencia: input.data_competencia || new Date().toISOString().slice(0, 10),
+      status: input.status || "pendente",
+      numero_documento: input.numero_documento || null,
+      comprovante_url: input.comprovante_url || null,
+      observacao: input.observacao || null,
+    };
+
+    const { data, error } = await supabase
+      .from("despesas_operacionais")
+      .insert([payload])
+      .select("id")
+      .single();
+
+    if (error) throw error;
+    return { success: true, id: (data as any)?.id };
+  } catch (err: any) {
+    console.error("[Frota] Erro ao criar despesa operacional:", err?.message || err);
+    return { success: false, error: err?.message || "Erro ao salvar despesa." };
+  }
+}
+
+export async function atualizarDocumentoVeiculo(
+  veiculoId: string,
+  dados: { validade_documental?: string | null; observacoes?: string | null },
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const patch: Record<string, unknown> = {};
+    if (dados.validade_documental !== undefined) patch.validade_documental = dados.validade_documental || null;
+    if (dados.observacoes !== undefined) patch.observacoes = dados.observacoes || null;
+    if (Object.keys(patch).length === 0) return { success: true };
+
+    const { error } = await supabase.from("veiculos").update(patch).eq("id", veiculoId);
+    if (error) throw error;
+    return { success: true };
+  } catch (err: any) {
+    console.error("[Frota] Erro ao atualizar documento do veículo:", err?.message || err);
+    return { success: false, error: err?.message || "Erro ao atualizar documento." };
+  }
+}
+
+export async function atualizarSeguroVeiculo(
+  veiculoId: string,
+  dados: { seguro_apolice?: string | null; rastreador?: string | null },
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const patch: Record<string, unknown> = {};
+    if (dados.seguro_apolice !== undefined) patch.seguro_apolice = dados.seguro_apolice || null;
+    if (dados.rastreador !== undefined) patch.rastreador = dados.rastreador || null;
+    if (Object.keys(patch).length === 0) return { success: true };
+
+    const { error } = await supabase.from("veiculos").update(patch).eq("id", veiculoId);
+    if (error) throw error;
+    return { success: true };
+  } catch (err: any) {
+    console.error("[Frota] Erro ao atualizar seguro do veículo:", err?.message || err);
+    return { success: false, error: err?.message || "Erro ao salvar apólice." };
+  }
+}
+
+export interface DespesaReal {
+  id: string;
+  categoria: string;
+  subcategoria: string | null;
+  descricao: string;
+  valor: number;
+  data_competencia: string;
+  status: string;
+  placa: string | null;
+}
+
+/** Histórico real consolidado para a aba "Histórico & DRE" de Combustíveis. */
+export async function listarHistoricoDre(limite = 200): Promise<DespesaReal[]> {
+  const { data, error } = await supabase
+    .from("despesas_operacionais")
+    .select("id, categoria, subcategoria, descricao, valor, data_competencia, status, veiculo_id")
+    .order("data_competencia", { ascending: false })
+    .limit(limite);
+
+  if (error) throw error;
+
+  const ids = [...new Set((data || []).map((d: any) => d.veiculo_id).filter(Boolean))];
+  let placaMap = new Map<string, string>();
+  if (ids.length > 0) {
+    const { data: veiculos } = await supabase.from("veiculos").select("id, placa").in("id", ids);
+    placaMap = new Map((veiculos || []).map((v: any) => [v.id, v.placa]));
+  }
+
+  return (data || []).map((d: any) => ({
+    id: d.id,
+    categoria: d.categoria,
+    subcategoria: d.subcategoria,
+    descricao: d.descricao,
+    valor: Number(d.valor),
+    data_competencia: d.data_competencia,
+    status: d.status || "pendente",
+    placa: d.veiculo_id ? placaMap.get(d.veiculo_id) || null : null,
+  }));
 }

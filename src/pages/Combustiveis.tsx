@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Fuel, TrendingUp, TrendingDown, Minus, Clock, Settings, Search, FileText, AlertTriangle, Info, MapPin, SlidersHorizontal, ArrowRight, Zap, CheckCircle, Sparkles } from "lucide-react";
+import { Fuel, TrendingUp, TrendingDown, Minus, Clock, Settings, Search, FileText, AlertTriangle, Info, SlidersHorizontal, Zap, CheckCircle, Sparkles, Plus, Loader2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { combustiveisService, PrecoCombustivel } from "@/services/combustiveis";
 import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
+import {
+  listarVeiculos,
+  listarAbastecimentos,
+  listarHistoricoDre,
+  criarDespesaOperacional,
+  type VeiculoFrota,
+  type DespesaOperacional,
+  type DespesaReal,
+} from "@/services/frota/frotaService";
+
+const hojeISO = () => new Date().toISOString().slice(0, 10);
 
 const fmtMoeda = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
@@ -50,6 +61,73 @@ export default function Combustiveis() {
     { tipo: "Truck", km: 5.5, comb: "Diesel S10" },
     { tipo: "Carreta", km: 3.5, comb: "Diesel S10" },
   ]);
+
+  const [veiculos, setVeiculos] = useState<VeiculoFrota[]>([]);
+  const [abastecimentos, setAbastecimentos] = useState<DespesaOperacional[]>([]);
+  const [historico, setHistorico] = useState<DespesaReal[]>([]);
+  const [carregandoFrota, setCarregandoFrota] = useState(true);
+  const [modalAbast, setModalAbast] = useState(false);
+  const [salvandoAbast, setSalvandoAbast] = useState(false);
+  const [formAbast, setFormAbast] = useState({ veiculo_id: "", descricao: "", litros: "", valor: "", data_competencia: hojeISO(), status: "pendente", numero_documento: "" });
+
+  const carregarFrota = useCallback(async () => {
+    setCarregandoFrota(true);
+    try {
+      const [v, abast, hist] = await Promise.all([
+        listarVeiculos().catch(() => [] as VeiculoFrota[]),
+        listarAbastecimentos(50).catch(() => [] as DespesaOperacional[]),
+        listarHistoricoDre(200).catch(() => [] as DespesaReal[]),
+      ]);
+      setVeiculos(v);
+      setAbastecimentos(abast);
+      setHistorico(hist);
+    } finally {
+      setCarregandoFrota(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void carregarFrota();
+  }, [carregarFrota]);
+
+  const handleSalvarAbastecimento = async () => {
+    if (!formAbast.veiculo_id) { toast.error("Selecione o veículo."); return; }
+    const valor = Number(formAbast.valor);
+    if (!Number.isFinite(valor) || valor <= 0) { toast.error("Informe o valor do abastecimento."); return; }
+    const descricao = formAbast.descricao.trim() || (formAbast.litros ? `Abastecimento — ${formAbast.litros} L` : "Abastecimento");
+    setSalvandoAbast(true);
+    const res = await criarDespesaOperacional({
+      categoria: "combustivel",
+      descricao,
+      valor,
+      veiculo_id: formAbast.veiculo_id,
+      data_competencia: formAbast.data_competencia,
+      status: formAbast.status,
+      numero_documento: formAbast.numero_documento,
+      observacao: formAbast.litros ? `Volume: ${formAbast.litros} L` : null,
+    });
+    setSalvandoAbast(false);
+    if (res.success) {
+      toast.success("Abastecimento lançado com sucesso!");
+      setModalAbast(false);
+      setFormAbast({ veiculo_id: "", descricao: "", litros: "", valor: "", data_competencia: hojeISO(), status: "pendente", numero_documento: "" });
+      carregarFrota();
+    } else {
+      toast.error(res.error || "Erro ao lançar abastecimento.");
+    }
+  };
+
+  const dreTotais = historico.reduce(
+    (acc, d) => {
+      if (d.categoria === "combustivel") acc.combustivel += d.valor;
+      else if (d.categoria === "manutencao") acc.manutencao += d.valor;
+      else if (d.categoria === "seguro") acc.seguro += d.valor;
+      else acc.outros += d.valor;
+      acc.total += d.valor;
+      return acc;
+    },
+    { combustivel: 0, manutencao: 0, seguro: 0, outros: 0, total: 0 },
+  );
 
   const carregarPrecos = useCallback(async () => {
     setLoading(true);
@@ -137,7 +215,7 @@ export default function Combustiveis() {
   };
 
   return (
-    <div className="space-y-6 max-w-[1400px] mx-auto pb-10">
+    <div className="space-y-6 w-full max-w-none pb-10">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-800 flex items-center gap-3">
@@ -285,48 +363,79 @@ export default function Combustiveis() {
               <CardHeader className="flex flex-row items-center justify-between pb-4">
                  <div>
                     <CardTitle>Histórico e Reembolsos</CardTitle>
-                    <CardDescription>Conferência automática baseada no preço do dia reportado pela API.</CardDescription>
+                    <CardDescription>Abastecimentos reais lançados por veículo.</CardDescription>
                  </div>
-                 <Button className="bg-amber-500 hover:bg-amber-600 font-bold"><Fuel className="w-4 h-4 mr-2"/> Lançar Abastecimento</Button>
+                 <Button className="bg-amber-500 hover:bg-amber-600 font-bold" onClick={() => setModalAbast(true)}><Plus className="w-4 h-4 mr-2"/> Lançar Abastecimento</Button>
               </CardHeader>
               <CardContent className="p-0">
-                 <Table>
-                    <TableHeader className="bg-slate-50">
-                       <TableRow><TableHead>Placa/Motora</TableHead><TableHead>Data Fiscal</TableHead><TableHead>Posto</TableHead><TableHead className="text-right">Volume / Valor</TableHead><TableHead>Auditoria de Preço Lançado</TableHead><TableHead className="text-center">Status</TableHead></TableRow>
-                    </TableHeader>
-                    <TableBody>
-                       <TableRow>
-                          <TableCell className="font-bold text-slate-700">ABC-1234<br/><span className="text-xs text-slate-400 font-normal">João Silva (OS-8821)</span></TableCell>
-                          <TableCell className="text-sm">Ontem, 16h45</TableCell>
-                          <TableCell className="text-sm text-slate-600">Posto Frango Assado</TableCell>
-                          <TableCell className="text-right text-sm">
-                             <div className="font-bold">100 L</div>
-                             <div className="text-xs text-slate-500">{fmtMoeda(600.00)} ({fmtMoeda(6.00)}/L)</div>
-                          </TableCell>
-                          <TableCell>
-                             <Badge variant="outline" className="border-green-200 text-green-700 bg-green-50 shadow-sm gap-1 pl-1">
-                                <CheckCircle className="w-3 h-3 text-green-600"/> Dentro da Média Est. (SP)
-                             </Badge>
-                          </TableCell>
-                          <TableCell className="text-center"><Badge className="bg-slate-800 text-white hover:bg-slate-700">Liquidado</Badge></TableCell>
-                       </TableRow>
-                       <TableRow className="bg-red-50/30">
-                          <TableCell className="font-bold text-slate-700">XYZ-9988<br/><span className="text-xs text-slate-400 font-normal">Roberto A. (OS-8900)</span></TableCell>
-                          <TableCell className="text-sm">Hoje, 09h10</TableCell>
-                          <TableCell className="text-sm text-slate-600">Posto Rota 300</TableCell>
-                          <TableCell className="text-right text-sm">
-                             <div className="font-bold">65 L</div>
-                             <div className="text-xs text-slate-500">{fmtMoeda(455.00)} <span className="text-red-600 font-bold">({fmtMoeda(7.00)}/L)</span></div>
-                          </TableCell>
-                          <TableCell>
-                             <Badge variant="outline" className="border-red-200 text-red-700 bg-red-50 shadow-sm gap-1 pl-1">
-                                <AlertTriangle className="w-3 h-3 text-red-600"/> Divergência +18% Acima
-                             </Badge>
-                          </TableCell>
-                          <TableCell className="text-center"><Badge variant="outline" className="border-red-500 text-red-600 bg-white">Bloq. p/ Auditoria</Badge></TableCell>
-                       </TableRow>
-                    </TableBody>
-                 </Table>
+                 {carregandoFrota ? (
+                   <div className="flex justify-center py-10"><ProgressiveBlocksLoader size="normal" /></div>
+                 ) : abastecimentos.length === 0 ? (
+                   <div className="p-8 text-center text-muted-foreground">Nenhum abastecimento lançado. Use “Lançar Abastecimento” para registrar.</div>
+                 ) : (
+                   <Table>
+                      <TableHeader className="bg-slate-50">
+                         <TableRow><TableHead>Veículo</TableHead><TableHead>Data</TableHead><TableHead>Descrição</TableHead><TableHead className="text-right">Valor</TableHead><TableHead className="text-center">Status</TableHead></TableRow>
+                      </TableHeader>
+                      <TableBody>
+                         {abastecimentos.map((a) => (
+                           <TableRow key={a.id}>
+                              <TableCell className="font-bold text-slate-700">{a.placa || "N/I"}</TableCell>
+                              <TableCell className="text-sm">{new Date(a.data_competencia).toLocaleDateString("pt-BR")}</TableCell>
+                              <TableCell className="text-sm text-slate-600">{a.descricao}</TableCell>
+                              <TableCell className="text-right text-sm font-bold">{fmtMoeda(a.valor)}</TableCell>
+                              <TableCell className="text-center">
+                                <Badge className={a.status === "pago" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}>{a.status}</Badge>
+                              </TableCell>
+                           </TableRow>
+                         ))}
+                      </TableBody>
+                   </Table>
+                 )}
+              </CardContent>
+           </Card>
+        </TabsContent>
+
+        {/* --- HISTÓRICO & DRE --- */}
+        <TabsContent value="historico" className="space-y-6">
+           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+             <Card><CardContent className="p-4 text-center"><p className="text-xs font-bold text-slate-500 uppercase">Combustível</p><p className="text-lg font-bold text-orange-600 mt-1">{fmtMoeda(dreTotais.combustivel)}</p></CardContent></Card>
+             <Card><CardContent className="p-4 text-center"><p className="text-xs font-bold text-slate-500 uppercase">Manutenção</p><p className="text-lg font-bold text-blue-600 mt-1">{fmtMoeda(dreTotais.manutencao)}</p></CardContent></Card>
+             <Card><CardContent className="p-4 text-center"><p className="text-xs font-bold text-slate-500 uppercase">Seguros</p><p className="text-lg font-bold text-purple-600 mt-1">{fmtMoeda(dreTotais.seguro)}</p></CardContent></Card>
+             <Card><CardContent className="p-4 text-center"><p className="text-xs font-bold text-slate-500 uppercase">Outros</p><p className="text-lg font-bold text-slate-600 mt-1">{fmtMoeda(dreTotais.outros)}</p></CardContent></Card>
+             <Card className="bg-red-50 border-red-200"><CardContent className="p-4 text-center"><p className="text-xs font-bold text-red-600 uppercase">DRE Total</p><p className="text-lg font-black text-red-700 mt-1">{fmtMoeda(dreTotais.total)}</p></CardContent></Card>
+           </div>
+           <Card>
+              <CardHeader className="flex flex-row items-center justify-between pb-4">
+                 <div><CardTitle>DRE Operacional da Frota</CardTitle><CardDescription>Lançamentos reais de custo por veículo.</CardDescription></div>
+                 <Button variant="outline" size="sm" onClick={() => void carregarFrota()} disabled={carregandoFrota}>
+                   {carregandoFrota ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clock className="w-4 h-4" />} Atualizar
+                 </Button>
+              </CardHeader>
+              <CardContent className="p-0">
+                 {carregandoFrota ? (
+                   <div className="flex justify-center py-10"><ProgressiveBlocksLoader size="normal" /></div>
+                 ) : historico.length === 0 ? (
+                   <div className="p-8 text-center text-muted-foreground">Nenhum lançamento de custo registrado.</div>
+                 ) : (
+                   <Table>
+                      <TableHeader className="bg-slate-50">
+                         <TableRow><TableHead>Data</TableHead><TableHead>Categoria</TableHead><TableHead>Veículo</TableHead><TableHead>Descrição</TableHead><TableHead className="text-right">Valor</TableHead><TableHead className="text-center">Status</TableHead></TableRow>
+                      </TableHeader>
+                      <TableBody>
+                         {historico.map((d) => (
+                           <TableRow key={d.id}>
+                              <TableCell className="text-sm">{new Date(d.data_competencia).toLocaleDateString("pt-BR")}</TableCell>
+                              <TableCell><Badge variant="outline" className="capitalize">{d.categoria}</Badge></TableCell>
+                              <TableCell className="font-bold">{d.placa || "—"}</TableCell>
+                              <TableCell className="text-sm text-slate-600">{d.descricao}</TableCell>
+                              <TableCell className="text-right font-medium text-red-600">{fmtMoeda(d.valor)}</TableCell>
+                              <TableCell className="text-center"><span className={`text-xs font-bold ${d.status === "pago" ? "text-green-600" : "text-orange-600"}`}>{d.status}</span></TableCell>
+                           </TableRow>
+                         ))}
+                      </TableBody>
+                   </Table>
+                 )}
               </CardContent>
            </Card>
         </TabsContent>
@@ -395,6 +504,40 @@ export default function Combustiveis() {
            </Card>
         </TabsContent>
       </Tabs>
+
+      <Dialog open={modalAbast} onOpenChange={setModalAbast}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Fuel className="w-5 h-5 text-amber-500" /> Lançar Abastecimento</DialogTitle>
+            <DialogDescription>Registre o abastecimento no custo real do veículo.</DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
+            <div className="sm:col-span-2">
+              <Label>Veículo *</Label>
+              <Select value={formAbast.veiculo_id || undefined} onValueChange={(v) => setFormAbast((p) => ({ ...p, veiculo_id: v }))}>
+                <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
+                <SelectContent>{veiculos.map((v) => <SelectItem key={v.id} value={v.id}>{v.placa} — {v.marca} {v.modelo}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div><Label>Data</Label><Input type="date" value={formAbast.data_competencia} onChange={(e) => setFormAbast((p) => ({ ...p, data_competencia: e.target.value }))} /></div>
+            <div><Label>Volume (L)</Label><Input type="number" inputMode="decimal" value={formAbast.litros} onChange={(e) => setFormAbast((p) => ({ ...p, litros: e.target.value }))} placeholder="Opcional" /></div>
+            <div className="sm:col-span-2"><Label>Descrição</Label><Input value={formAbast.descricao} onChange={(e) => setFormAbast((p) => ({ ...p, descricao: e.target.value }))} placeholder="Ex.: Diesel S10 — Posto Rota 300" /></div>
+            <div><Label>Valor (R$) *</Label><Input type="number" inputMode="decimal" value={formAbast.valor} onChange={(e) => setFormAbast((p) => ({ ...p, valor: e.target.value }))} placeholder="0,00" /></div>
+            <div><Label>Nº Cupom / NF</Label><Input value={formAbast.numero_documento} onChange={(e) => setFormAbast((p) => ({ ...p, numero_documento: e.target.value }))} placeholder="Opcional" /></div>
+            <div>
+              <Label>Status</Label>
+              <Select value={formAbast.status} onValueChange={(v) => setFormAbast((p) => ({ ...p, status: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="pendente">Pendente</SelectItem><SelectItem value="pago">Pago</SelectItem></SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setModalAbast(false)} disabled={salvandoAbast}>Cancelar</Button>
+            <Button onClick={handleSalvarAbastecimento} disabled={salvandoAbast} className="gap-1 bg-amber-500 hover:bg-amber-600">{salvandoAbast ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Lançar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -29,18 +29,27 @@ export default function DocumentosTab() {
 
   const fetchDocs = async function() {
     setLoading(true);
-    const [ctes, mdfes, nfses] = await Promise.all([
-      sup.from("fiscal_ctes").select("*").order("created_at",{ascending:false}),
-      sup.from("fiscal_mdfes").select("*").order("created_at",{ascending:false}),
-      sup.from("fiscal_nfse").select("*").order("created_at",{ascending:false}),
-    ]);
-    const all = [
-      ...(ctes.data||[]).map(function(d:any){return{...d,tipo:"CT-e"};}),
-      ...(mdfes.data||[]).map(function(d:any){return{...d,tipo:"MDF-e"};}),
-      ...(nfses.data||[]).map(function(d:any){return{...d,tipo:"NFS-e"};}),
-    ] as DocFiscal[];
-    setDocs(all);
-    setLoading(false);
+    try {
+      // Cada consulta é isolada: se uma tabela auxiliar falhar/estiver vazia,
+      // as demais continuam carregando e a tela nunca fica presa no spinner.
+      const results = await Promise.all([
+        supabase.from("fiscal_ctes").select("*").order("created_at", { ascending: false }).then((r) => r, () => ({ data: [] as any[] })),
+        supabase.from("fiscal_mdfes").select("*").order("created_at", { ascending: false }).then((r) => r, () => ({ data: [] as any[] })),
+        supabase.from("fiscal_nfse").select("*").order("created_at", { ascending: false }).then((r) => r, () => ({ data: [] as any[] })),
+      ]);
+      const [ctes, mdfes, nfses] = results as Array<{ data?: any[] | null }>;
+      const all = [
+        ...((ctes?.data || []) as any[]).map(function(d:any){return{...d,tipo:"CT-e"};}),
+        ...((mdfes?.data || []) as any[]).map(function(d:any){return{...d,tipo:"MDF-e"};}),
+        ...((nfses?.data || []) as any[]).map(function(d:any){return{...d,tipo:"NFS-e"};}),
+      ] as DocFiscal[];
+      setDocs(all);
+    } catch (err) {
+      console.error("[DocumentosTab] Erro ao carregar documentos fiscais:", err);
+      setDocs([]);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const filtered = docs.filter(function(d) {

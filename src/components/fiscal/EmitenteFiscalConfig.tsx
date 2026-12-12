@@ -21,6 +21,7 @@ import {
   type SalvarConfiguracaoFiscalInput,
 } from "@/services/fiscal/configuracoesFiscaisService";
 import type { ConfiguracaoFiscal } from "@/types/fiscal";
+import { verificarProntidaoEmissaoDireta, PROVEDOR_LABEL, type ProntidaoEmissaoDireta } from "@/services/fiscal/emissaoDiretaService";
 
 type EmitenteForm = SalvarConfiguracaoFiscalInput & {
   op_simp_nac: string;
@@ -35,6 +36,7 @@ const emptyForm: EmitenteForm = {
   ambiente_fiscal: "homologacao", ativo: true, apelido: null,
   padrao: false, limite_plano: 3,
   focus_empresa_id: null, focus_token_configurado: false, certificado_configurado: false,
+  provedor_transmissao: "focus_nfe",
   op_simp_nac: "3",
   reg_ap_trib_sn: "1",
 };
@@ -47,6 +49,20 @@ export default function EmitenteFiscalConfig() {
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState<EmitenteForm>({ ...emptyForm });
   const [uploading, setUploading] = useState(false);
+  const [verificandoDireta, setVerificandoDireta] = useState(false);
+  const [prontidaoDireta, setProntidaoDireta] = useState<ProntidaoEmissaoDireta | null>(null);
+
+  const handleVerificarDireta = async function(id: string) {
+    setVerificandoDireta(true);
+    try {
+      const p = await verificarProntidaoEmissaoDireta(id);
+      setProntidaoDireta(p);
+      if (p.pronto) toast.success("Certificado A1 pronto para emissão direta SEFAZ.");
+      else toast.warning(p.motivos.join(" "));
+    } finally {
+      setVerificandoDireta(false);
+    }
+  };
 
   useEffect(function() { carregar(); }, []);
 
@@ -126,6 +142,7 @@ export default function EmitenteFiscalConfig() {
       focus_empresa_id: emit.focus_empresa_id || null,
       focus_token_configurado: emit.focus_token_configurado ?? false,
       certificado_configurado: emit.certificado_configurado ?? false,
+      provedor_transmissao: (emit as any).provedor_transmissao || "focus_nfe",
       op_simp_nac: String(metadata.op_simp_nac ?? nfseNacional.op_simp_nac ?? "3"),
       reg_ap_trib_sn: String(metadata.reg_ap_trib_sn ?? nfseNacional.reg_ap_trib_sn ?? "1"),
     });
@@ -350,6 +367,24 @@ export default function EmitenteFiscalConfig() {
                 </SelectContent>
               </Select>
             </div>
+            <div className="md:col-span-2">
+              <Label>Provedor de Transmissão</Label>
+              <Select
+                value={form.provedor_transmissao || "focus_nfe"}
+                onValueChange={function(v) { setForm(function(p) { return { ...p, provedor_transmissao: v }; }); }}
+              >
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="focus_nfe">{PROVEDOR_LABEL["focus_nfe"]}</SelectItem>
+                  <SelectItem value="sefaz_direto_a1">{PROVEDOR_LABEL["sefaz_direto_a1"]}</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {form.provedor_transmissao === "sefaz_direto_a1"
+                  ? "Assina/prepara o XML e o protocolo de CT-e/MDF-e com o certificado A1 (.pfx) já cadastrado, sem depender da assinatura Focus."
+                  : "Usa a API Focus NFe para transmitir os documentos (requer token configurado nos Secrets)."}
+              </p>
+            </div>
             <div className="flex items-end gap-4">
               <div className="flex items-center gap-2">
                 <Switch checked={form.ativo} onCheckedChange={function(v) { setForm(function(p) { return { ...p, ativo: v }; }); }} />
@@ -447,6 +482,26 @@ export default function EmitenteFiscalConfig() {
             <Label className="text-sm font-semibold flex items-center gap-2 mb-2"><Shield className="w-4 h-4 text-primary" /> Certificado Digital A1</Label>
             {editId ? (
               <div className="space-y-2">
+                {form.provedor_transmissao === "sefaz_direto_a1" && (
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-semibold">Emissão Direta SEFAZ (A1)</span>
+                      <Button type="button" variant="outline" size="sm" className="h-7 text-xs gap-1" disabled={verificandoDireta} onClick={function() { if (editId) handleVerificarDireta(editId); }}>
+                        {verificandoDireta ? <Loader2 className="w-3 h-3 animate-spin" /> : <Shield className="w-3 h-3" />} Verificar prontidão
+                      </Button>
+                    </div>
+                    {prontidaoDireta ? (
+                      <div className="space-y-0.5">
+                        <p className={prontidaoDireta.pronto ? "text-emerald-700 font-semibold" : "text-amber-700 font-semibold"}>
+                          {prontidaoDireta.pronto ? "Pronto para assinar/enviar com o certificado A1." : "Pendências: " + prontidaoDireta.motivos.join(" ")}
+                        </p>
+                        <p className="text-emerald-700/80">Status: {prontidaoDireta.certificadoStatus || "—"}{prontidaoDireta.certificadoValidade ? ` · Validade: ${prontidaoDireta.certificadoValidade}` : ""}</p>
+                      </div>
+                    ) : (
+                      <p className="text-emerald-700/80">Use o certificado .pfx cadastrado para assinar/preparar CT-e e MDF-e sem Focus.</p>
+                    )}
+                  </div>
+                )}
                 <div className="flex items-center gap-2">
                   <Label className="text-xs text-muted-foreground">Arquivo:</Label>
                   <label className="cursor-pointer">

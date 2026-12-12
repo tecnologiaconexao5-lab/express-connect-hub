@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
-import { FileText, FileSpreadsheet, UploadCloud, Link as LinkIcon, Plus, Stamp, Search, Download, Truck, Printer, Send, CreditCard, FileCheck, AlertCircle, Settings, Eye, Trash2, RefreshCw, Building2, Radio, LayoutDashboard, ShieldAlert, Loader2, Lock } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { FileText, FileSpreadsheet, UploadCloud, Link as LinkIcon, Plus, Stamp, Search, Download, Truck, Printer, Send, CreditCard, FileCheck, AlertCircle, Settings, Eye, Trash2, RefreshCw, Building2, Radio, LayoutDashboard, ShieldAlert, Shield, Loader2, Lock, ArrowLeft } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -54,6 +54,7 @@ type RespostaUploadCertificado = {
 };
 
 export default function Fiscal() {
+  const navigate = useNavigate();
   useEffect(() => {
     if (MOCK_MODE) {
       const sCtes = localStorage.getItem("fiscal_ctes");
@@ -79,6 +80,7 @@ export default function Fiscal() {
   const [certPassword, setCertPassword] = useState("");
   const [certEmitente, setCertEmitente] = useState<EmitenteMatriz | null>(null);
   const [ambienteFiscal, setAmbienteFiscal] = useState<string | null>(null);
+  const [provedorPadrao, setProvedorPadrao] = useState<string | null>(null);
   const [certCarregandoEmitente, setCertCarregandoEmitente] = useState(false);
   const [certEnviando, setCertEnviando] = useState(false);
   const certInputRef = useRef<HTMLInputElement>(null);
@@ -94,6 +96,28 @@ export default function Fiscal() {
     fetchCtes();
     fetchMdfes();
     fetchNfses();
+  }, []);
+
+  // Provedor de transmissao do emitente padrão (Focus x Direto SEFAZ A1)
+  useEffect(() => {
+    let cancelado = false;
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from("configuracoes_fiscais")
+          .select("provedor_transmissao")
+          .eq("ativo", true)
+          .eq("padrao", true)
+          .limit(1)
+          .maybeSingle();
+        if (!cancelado) {
+          setProvedorPadrao(((data as { provedor_transmissao?: string } | null)?.provedor_transmissao) || "focus_nfe");
+        }
+      } catch {
+        if (!cancelado) setProvedorPadrao("focus_nfe");
+      }
+    })();
+    return () => { cancelado = true; };
   }, []);
 
   const fetchCtes = async () => {
@@ -303,22 +327,34 @@ export default function Fiscal() {
   };
 
   return (
-    <div className="space-y-6 max-w-[1600px] mx-auto">
+    <div className="space-y-6 w-full max-w-none">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-            <FileText className="w-8 h-8 text-primary" /> Central Fiscal Conexao Express
-          </h1>
-          <p className="text-muted-foreground">Emissao de NFS-e, CT-e, MDF-e - Ambiente de {String(ambienteFiscal || "").toLowerCase().startsWith("prod") ? "producao" : "homologacao"}</p>
+        <div className="flex items-center gap-3">
+          <Button variant="outline" size="sm" className="gap-1" onClick={() => navigate(-1)}>
+            <ArrowLeft className="w-4 h-4" /> Voltar
+          </Button>
+          <div>
+            <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+              <FileText className="w-8 h-8 text-primary" /> Central Fiscal Conexao Express
+            </h1>
+            <p className="text-muted-foreground">Emissao de NFS-e, CT-e, MDF-e - Ambiente de {String(ambienteFiscal || "").toLowerCase().startsWith("prod") ? "producao" : "homologacao"}</p>
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setShowConfigModal(true)} className="gap-1">
             <Settings className="w-4 h-4" /> Configurar
           </Button>
-          <Badge variant="secondary" className="bg-amber-100 text-amber-700">
-            <AlertCircle className="w-3 h-3 mr-1" />
-            Focus: Pendente
-          </Badge>
+          {provedorPadrao === "sefaz_direto_a1" ? (
+            <Badge variant="secondary" className="bg-emerald-100 text-emerald-700">
+              <Shield className="w-3 h-3 mr-1" />
+              Emissão direta SEFAZ (A1)
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="bg-amber-100 text-amber-700">
+              <AlertCircle className="w-3 h-3 mr-1" />
+              Focus: Pendente
+            </Badge>
+          )}
         </div>
       </div>
 
