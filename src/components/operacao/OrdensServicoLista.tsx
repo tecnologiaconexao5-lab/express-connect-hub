@@ -28,10 +28,11 @@ import OrdemServicoForm, { limparRascunhoNovaOS } from "./OrdemServicoForm";
 import OrdemServicoPreview from "./OrdemServicoPreview";
 import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes";
 import RastreamentoOSDialog from "@/components/operacao/RastreamentoOSDialog";
+import RadarRedeDialog from "@/components/operacao/RadarRedeDialog";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
 import { criarOrdemServico } from "@/services/ordemServicoService";
 import { HistoricoOS } from "./HistoricoOS";
-import { publicarOportunidade, reenviarAlertaRede, MSG_REDE_JA_EXISTE } from "@/services/operacao/redePrestadoresService";
+import { publicarOportunidade, reenviarAlertaRede } from "@/services/operacao/redePrestadoresService";
 import { notificarBaseAgregados, classificarSlaAlocacao, emRiscoSlaPendente, type NivelSlaAlocacao } from "@/services/operacao/osAlocacaoPendenteService";
 import {
   buscarSugestoesPrestadores,
@@ -40,6 +41,8 @@ import {
 } from "@/services/operacao/matchPrestadoresService";
 import { PERFORMANCE_CORES } from "@/lib/performancePrestador";
 import { formatarDataBR, formatarDataHoraSolicitacaoBR, hojeISOSP } from "@/lib/formatDates";
+import { formatarDistanciaKm } from "@/lib/formatNumbers";
+import { distanciaSincronaOS, calcularDistanciaOS } from "@/lib/geoDistancia";
 import { clienteVeioDeCotacao } from "@/lib/clienteCotacao";
 import { obterAgendamentoClienteOS } from "@/lib/cotacaoOS";
 import { resumoRotaOSDetalhado, rotuloPontoRotaDetalhado } from "@/lib/resumoRotaOS";
@@ -140,6 +143,11 @@ const OrdensServicoLista = () => {
   const [osPreview, setOsPreview] = useState<OrdemServico | null>(null);
   // Visão DEDICADA de comprovantes/POD (não abre o formulário da OS).
   const [osComprovantes, setOsComprovantes] = useState<OrdemServico | null>(null);
+  // Radar da Rede (prestadores notificados/visualização/distância até a coleta).
+  const [osRadar, setOsRadar] = useState<OrdemServico | null>(null);
+  // Distância estimada (km) para OS sem `distancia_km` no banco.
+  const [distanciaEstimadaPorOS, setDistanciaEstimadaPorOS] = useState<Record<string, number>>({});
+  const distanciasTentadasRef = useRef<Set<string>>(new Set());
   // Histórico rápido da OS (Dialog na coluna Ações).
   const [osHistorico, setOsHistorico] = useState<OrdemServico | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -235,7 +243,9 @@ const OrdensServicoLista = () => {
     };
   }, []);
 
-  // Status na Rede de Oportunidades da página atual (para habilitar o reenvio).
+  // Status na Rede de Oportunidades da página atual (para o botão "Reenviar na Rede").
+  // Considera QUALQUER status (publicada/visualizada/aceita/expirada/cancelada):
+  // se a OS já foi enviada alguma vez, o botão vira "Reenviar na Rede".
   useEffect(() => {
     const ids = ordens.map((o) => o.id).filter((id): id is string => Boolean(id));
     if (ids.length === 0) {
@@ -247,13 +257,13 @@ const OrdensServicoLista = () => {
       try {
         const { data } = await supabase
           .from("rede_oportunidades")
-          .select("os_id, status")
+          .select("os_id, status, created_at")
           .in("os_id", ids)
-          .in("status", ["publicada", "visualizada", "interessada"]);
+          .order("created_at", { ascending: false });
         if (!ativo) return;
         const mapa: Record<string, string> = {};
         for (const row of (data || []) as Array<{ os_id: string | null; status: string }>) {
-          if (row.os_id) mapa[row.os_id] = row.status;
+          if (row.os_id && !mapa[row.os_id]) mapa[row.os_id] = row.status;
         }
         setRedePorOS(mapa);
       } catch {
@@ -265,6 +275,41 @@ const OrdensServicoLista = () => {
     };
   }, [ordens]);
 
+
+  // Distância das OS da página: usa coords/`distancia_km` ou geocodifica os
+  // endereços (fator viário 1.35) para que nenhuma linha fique sem km.
+  useEffect(() => {
+    let ativo = true;
+    const pendentes = ordens.filter((os) => {
+      if (!os.id) return false;
+      if (Number(os.distanciaKm) > 0) return false;
+      if (distanciaEstimadaPorOS[os.id] != null) return false;
+      if (distanciasTentadasRef.current.has(os.id)) return false;
+      return true;
+    });
+    if (pendentes.length === 0) return;
+
+    (async () => {
+      for (const os of pendentes) {
+        if (!ativo || !os.id) return;
+        distanciasTentadasRef.current.add(os.id);
+        const sincrona = distanciaSincronaOS(os);
+        if (sincrona != null) {
+          setDistanciaEstimadaPorOS((prev) => ({ ...prev, [os.id as string]: sincrona }));
+          continue;
+        }
+        const calculada = await calcularDistanciaOS(os);
+        if (!ativo) return;
+        if (calculada != null) {
+          setDistanciaEstimadaPorOS((prev) => ({ ...prev, [os.id as string]: calculada }));
+        }
+      }
+    })();
+
+    return () => {
+      ativo = false;
+    };
+  }, [ordens, distanciaEstimadaPorOS]);
 
   useEffect(() => {
     if (searchParams.get("action") === "novo") {
@@ -890,29 +935,6 @@ const OrdensServicoLista = () => {
     }
   };
 
-  const handlePublicarNaRede = async (os: OrdemServico) => {
-    if (!os.id) return;
-    if (!(os.custoPrestador > 0)) {
-      toast.error("Defina o valor de repasse (custo do prestador) antes de publicar na Rede.");
-      return;
-    }
-    setAcaoOrfa({ osId: os.id, tipo: "rede" });
-    try {
-      const res = await publicarOportunidade({ os_id: os.id, valor_prestador: os.custoPrestador });
-        if (res.sucesso) {
-          toast.success(`OS ${os.numero} publicada na Rede de Prestadores.`);
-        } else {
-          const erro = res.erro || "";
-          const amigavel = /duplicate key|unique constraint|23505/i.test(erro)
-            ? MSG_REDE_JA_EXISTE
-            : erro || "Não foi possível publicar na Rede.";
-          toast.error(amigavel);
-        }
-    } finally {
-      setAcaoOrfa(null);
-    }
-  };
-
   const handleReenviarAlertaRede = async (os: OrdemServico) => {
     if (!os.id) return;
     setAcaoOrfa({ osId: os.id, tipo: "rede" });
@@ -920,13 +942,58 @@ const OrdensServicoLista = () => {
       const res = await reenviarAlertaRede(os.id, os.custoPrestador);
       if (res.sucesso) {
         const notificados = res.notificados ?? 0;
-        toast.success(`Alerta reenviado para ${notificados} prestador(es) ativo(s)`, {
-          description: `OS ${os.numero} notificada novamente aos prestadores elegíveis na Rede.`,
+        toast.success(`Reenvio confirmado na Rede para ${notificados} prestador(es) ativo(s)`, {
+          description: `OS ${os.numero} notificada novamente aos prestadores elegíveis.`,
         });
         setRedePorOS((prev) => ({ ...prev, [os.id as string]: "publicada" }));
       } else {
         toast.error(res.erro || "Não foi possível reenviar o alerta na Rede.");
       }
+    } finally {
+      setAcaoOrfa(null);
+    }
+  };
+
+  /**
+   * Publica a OS na Rede. Quando a OS já foi enviada alguma vez — inclusive
+   * nos casos em que o serviço devolveria `MSG_REDE_JA_EXISTE` — não bloqueia:
+   * converte a ação em reenvio do alerta aos prestadores elegíveis.
+   */
+  const handlePublicarNaRede = async (os: OrdemServico) => {
+    if (!os.id) return;
+    if (!(os.custoPrestador > 0)) {
+      toast.error("Defina o valor de repasse (custo do prestador) antes de publicar na Rede.");
+      return;
+    }
+    // A OS já foi enviada alguma vez → sempre reenvia (sem bloqueio).
+    if (redePorOS[os.id]) {
+      await handleReenviarAlertaRede(os);
+      return;
+    }
+    setAcaoOrfa({ osId: os.id, tipo: "rede" });
+    try {
+      const res = await publicarOportunidade({ os_id: os.id, valor_prestador: os.custoPrestador });
+      if (res.sucesso) {
+        toast.success(`OS ${os.numero} publicada na Rede de Prestadores.`);
+        setRedePorOS((prev) => ({ ...prev, [os.id as string]: "publicada" }));
+      } else {
+        const erro = res.erro || "";
+        // Sem bloqueio: se já existe oportunidade, cai no reenvio do alerta.
+        if (/já está na rede/i.test(erro) || /duplicate key|unique constraint|23505/i.test(erro)) {
+          setAcaoOrfa(null);
+          await handleReenviarAlertaRede(os);
+          return;
+        }
+        toast.error(erro || "Não foi possível publicar na Rede.");
+      }
+    } catch (err) {
+      const mensagem = err instanceof Error ? err.message : String(err);
+      if (/já está na rede/i.test(mensagem) || /duplicate key|unique constraint|23505/i.test(mensagem)) {
+        setAcaoOrfa(null);
+        await handleReenviarAlertaRede(os);
+        return;
+      }
+      toast.error(`Não foi possível publicar na Rede: ${mensagem}`);
     } finally {
       setAcaoOrfa(null);
     }
@@ -1417,6 +1484,7 @@ const OrdensServicoLista = () => {
                   const comOcorrencia = os.status === "ocorrencia";
                   const semPrestador = osSemPrestador(os);
                   const naRede = Boolean(os.id && redePorOS[os.id]);
+                  const redeAceita = Boolean(os.id && redePorOS[os.id] === "aceita");
                   const farolSla = classificarSlaAlocacao((os as OSComDataCriacao).createdAt, semPrestador);
                   const riscoSlaPendente = emRiscoSlaPendente(
                     os.status,
@@ -1436,6 +1504,14 @@ const OrdensServicoLista = () => {
                   );
                   const rotaOrigem = listaRota.length > 0 ? rotuloPontoRotaDetalhado(listaRota[0]) : "";
                   const rotaDestino = listaRota.length > 1 ? rotuloPontoRotaDetalhado(listaRota[listaRota.length - 1]) : "";
+                  // Distância total da OS (banco → coordenadas → geocodificação).
+                  const kmBanco = Number(os.distanciaKm);
+                  const kmOS =
+                    Number.isFinite(kmBanco) && kmBanco > 0
+                      ? kmBanco
+                      : os.id
+                        ? distanciaEstimadaPorOS[os.id] ?? distanciaSincronaOS(os)
+                        : distanciaSincronaOS(os);
 
                   return (
                     <TableRow
@@ -1499,11 +1575,20 @@ const OrdensServicoLista = () => {
                                <span className="min-w-0 break-words leading-snug">{rotaDestino}</span>
                              </div>
                            )}
-                           {resumoRota.multiplos && (
-                             <span className="mt-0.5 w-fit rounded-full bg-violet-100 px-1.5 py-0 text-[9px] font-bold uppercase tracking-tight text-violet-700">
-                               {resumoRota.paradas} paradas
-                             </span>
-                           )}
+                            {resumoRota.multiplos && (
+                              <span className="mt-0.5 w-fit rounded-full bg-violet-100 px-1.5 py-0 text-[9px] font-bold uppercase tracking-tight text-violet-700">
+                                {resumoRota.paradas} paradas
+                              </span>
+                            )}
+                            {kmOS != null && kmOS > 0 && (
+                              <span
+                                className="mt-1 inline-flex w-fit items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0 text-[9px] font-bold text-slate-600"
+                                title="Distância total estimada da OS"
+                              >
+                                <MapPin className="h-2.5 w-2.5 text-slate-400" />
+                                {formatarDistanciaKm(kmOS)} km
+                              </span>
+                            )}
                          </div>
                        </TableCell>
                        <TableCell>
@@ -1606,30 +1691,6 @@ const OrdensServicoLista = () => {
                               >
                                 <UserPlus className="w-3.5 h-3.5" /> Alocar Prestador
                               </Button>
-                              {naRede ? (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 gap-1 border-violet-200 bg-violet-50 px-2 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 hover:text-violet-800"
-                                  title="Reenviar alerta para os prestadores elegíveis na Rede"
-                                  disabled={acaoOrfa?.osId === os.id}
-                                  onClick={(e) => { e.stopPropagation(); void handleReenviarAlertaRede(os); }}
-                                >
-                                  {acaoOrfa?.osId === os.id && acaoOrfa?.tipo === "rede" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}
-                                  Reenviar Alerta na Rede
-                                </Button>
-                              ) : (
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-8 w-8 hover:bg-violet-50 hover:text-violet-600"
-                                  title="Publicar na Rede de Prestadores"
-                                  disabled={acaoOrfa?.osId === os.id}
-                                  onClick={(e) => { e.stopPropagation(); handlePublicarNaRede(os); }}
-                                >
-                                  {acaoOrfa?.osId === os.id && acaoOrfa?.tipo === "rede" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Network className="w-4 h-4" />}
-                                </Button>
-                              )}
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -1643,12 +1704,51 @@ const OrdensServicoLista = () => {
                               <div className="mx-1 h-6 w-px bg-border" />
                             </>
                           )}
+                          {!STATUS_ENCERRADOS.includes(String(os.status)) && !redeAceita && (semPrestador || naRede) && (
+                            <>
+                              {naRede ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 gap-1 border-violet-200 bg-violet-50 px-2 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 hover:text-violet-800"
+                                  title="Reenviar a oferta/alerta para os prestadores elegíveis na Rede"
+                                  disabled={acaoOrfa?.osId === os.id}
+                                  onClick={(e) => { e.stopPropagation(); void handleReenviarAlertaRede(os); }}
+                                >
+                                  {acaoOrfa?.osId === os.id && acaoOrfa?.tipo === "rede" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Network className="w-3.5 h-3.5" />}
+                                  Reenviar na Rede
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 gap-1 border-violet-200 bg-violet-50 px-2 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 hover:text-violet-800"
+                                  title="Publicar na Rede de Prestadores"
+                                  disabled={acaoOrfa?.osId === os.id}
+                                  onClick={(e) => { e.stopPropagation(); void handlePublicarNaRede(os); }}
+                                >
+                                  {acaoOrfa?.osId === os.id && acaoOrfa?.tipo === "rede" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Network className="w-3.5 h-3.5" />}
+                                  Publicar na Rede
+                                </Button>
+                              )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-8 gap-1 border-violet-200 bg-white px-2 text-[11px] font-semibold text-violet-700 hover:bg-violet-50 hover:text-violet-800"
+                                title="Radar da Rede — quem visualizou e distância até a coleta"
+                                onClick={(e) => { e.stopPropagation(); setOsRadar(os); }}
+                              >
+                                <Radar className="w-3.5 h-3.5" /> Radar da Rede
+                              </Button>
+                              <div className="mx-1 h-6 w-px bg-border" />
+                            </>
+                          )}
                           <Button
                             size="sm"
                             className="h-8 gap-1.5 bg-[#3B1E6D] px-2.5 text-[11px] font-bold text-white hover:bg-[#2E1065]"
                             title="Ver comprovantes" onClick={(e) => { e.stopPropagation(); setOsComprovantes(os); }}
                           >
-                            <FileCheck className="w-3.5 h-3.5" /> Dossiê & Comprovantes
+                            <FileCheck className="w-3.5 h-3.5" /> OS &amp; Comprovantes
                           </Button>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
@@ -1976,7 +2076,7 @@ const OrdensServicoLista = () => {
         <DialogContent className="w-[96vw] max-w-[1600px] h-[94vh] flex flex-col overflow-hidden">
           <DialogHeader className="border-b pb-3 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <FileCheck className="w-5 h-5 text-emerald-600" /> Dossiê &amp; Comprovantes
+              <FileCheck className="w-5 h-5 text-emerald-600" /> OS &amp; Comprovantes
             </DialogTitle>
             <p className="text-xs text-muted-foreground">
               OS {osComprovantes?.numero || "—"} · {osComprovantes?.cliente || "—"}
@@ -1992,6 +2092,13 @@ const OrdensServicoLista = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Radar da Rede — prestadores notificados, visualização e distância até a coleta */}
+      <RadarRedeDialog
+        open={!!osRadar}
+        onOpenChange={(open) => { if (!open) setOsRadar(null); }}
+        os={osRadar}
+      />
     </div>
   );
 };

@@ -47,7 +47,7 @@ function evidenciasDaEntrega(entrega: EntregaOS): { url: string; label: string }
 }
 
 /**
- * Visão ÚNICA e profissional de "Comprovantes e Dossiê da OS".
+ * Visão ÚNICA e profissional de "Comprovantes e Entrega da OS".
  *  - Cabeçalho resumido (OS, cliente, prestador/placa, status) + Baixar PDF;
  *  - Resumo por parada (Coleta + Entrega 1..N) com recebedor, horário,
  *    observação e grade de fotos/assinatura (ampliáveis) — cada parada exibe
@@ -211,7 +211,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
       <Tabs defaultValue="comprovantes" className="flex min-h-0 flex-1 flex-col">
         <TabsList className="grid w-full shrink-0 grid-cols-2">
           <TabsTrigger value="comprovantes" className="gap-1.5 text-xs">
-            <Camera className="w-3.5 h-3.5" /> Comprovantes & Dossiê
+            <Camera className="w-3.5 h-3.5" /> Comprovantes & Entrega
           </TabsTrigger>
           <TabsTrigger value="timeline" className="gap-1.5 text-xs">
             <Clock className="w-3.5 h-3.5" /> Linha do Tempo

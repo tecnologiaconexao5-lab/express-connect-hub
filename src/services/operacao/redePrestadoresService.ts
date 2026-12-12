@@ -213,6 +213,10 @@ export interface AlcancePrestadorRede {
   online: boolean;
   status: AlcanceStatus;
   em: string | null;
+  /** Última coordenada GPS conhecida do prestador (tracking/prestadores). */
+  latitude?: number | null;
+  longitude?: number | null;
+  gps_em?: string | null;
 }
 
 export interface AlcanceRede {
@@ -281,6 +285,118 @@ async function compativeisDaOportunidade(
         score_match: 0,
       } as PrestadorCompativel;
     });
+}
+
+interface CoordenadaPrestador {
+  latitude: number;
+  longitude: number;
+  em: string | null;
+}
+
+const numeroCoordenada = (valor: unknown): number | null => {
+  if (valor === null || valor === undefined || valor === "") return null;
+  const n = Number(valor);
+  if (!Number.isFinite(n) || n === 0) return null;
+  if (Math.abs(n) > 180) return null;
+  return n;
+};
+
+const coordenadaDoEnderecoJson = (endereco: unknown): { latitude: number; longitude: number } | null => {
+  if (!endereco) return null;
+  let obj: Record<string, unknown> | null = null;
+  if (typeof endereco === "string") {
+    try {
+      obj = JSON.parse(endereco) as Record<string, unknown>;
+    } catch {
+      obj = null;
+    }
+  } else if (typeof endereco === "object") {
+    obj = endereco as Record<string, unknown>;
+  }
+  if (!obj) return null;
+  const latitude = numeroCoordenada(obj.latitude ?? obj.lat);
+  const longitude = numeroCoordenada(obj.longitude ?? obj.lng ?? obj.lon);
+  if (latitude === null || longitude === null) return null;
+  return { latitude, longitude };
+};
+
+/**
+ * Carrega a última coordenada GPS conhecida de cada prestador, priorizando
+ * o tracking em tempo real (`portal_tracking_realtime` →
+ * `operacao_localizacao`) e, por fim, o cadastro (`prestadores.metadata` /
+ * `prestadores.endereco`). Retorna somente prestadores com coordenada válida.
+ */
+async function carregarCoordenadasPrestadores(
+  ids: string[],
+): Promise<Map<string, CoordenadaPrestador>> {
+  const mapa = new Map<string, CoordenadaPrestador>();
+  if (ids.length === 0) return mapa;
+
+  const registrar = (
+    prestadorId: unknown,
+    latitude: unknown,
+    longitude: unknown,
+    em: unknown,
+  ) => {
+    const id = prestadorId ? String(prestadorId) : "";
+    if (!id || mapa.has(id)) return;
+    const lat = numeroCoordenada(latitude);
+    const lng = numeroCoordenada(longitude);
+    if (lat === null || lng === null) return;
+    mapa.set(id, { latitude: lat, longitude: lng, em: em ? String(em) : null });
+  };
+
+  // 1) Tracking em tempo real (fonte mais fiel da última posição).
+  try {
+    const { data } = await supabase
+      .from("portal_tracking_realtime")
+      .select("prestador_id, latitude, longitude, updated_at, captured_at")
+      .in("prestador_id", ids)
+      .order("updated_at", { ascending: false });
+    for (const row of (data || []) as Array<Record<string, unknown>>) {
+      registrar(row.prestador_id, row.latitude, row.longitude, row.updated_at || row.captured_at);
+    }
+  } catch {
+    /* tracking indisponível — segue para as próximas fontes */
+  }
+
+  // 2) Localização operacional (RPC de posição do motorista).
+  try {
+    const { data } = await supabase
+      .from("operacao_localizacao")
+      .select("prestador_id, latitude, longitude, atualizado_em")
+      .in("prestador_id", ids)
+      .order("atualizado_em", { ascending: false });
+    for (const row of (data || []) as Array<Record<string, unknown>>) {
+      registrar(row.prestador_id, row.latitude, row.longitude, row.atualizado_em);
+    }
+  } catch {
+    /* tabela/rota indisponível */
+  }
+
+  // 3) Cadastro do prestador (metadata/endereço) como último recurso.
+  try {
+    const { data } = await supabase
+      .from("prestadores")
+      .select("id, metadata, endereco")
+      .in("id", ids);
+    for (const row of (data || []) as Array<Record<string, unknown>>) {
+      const meta = (row.metadata as Record<string, unknown> | null) || null;
+      const coordMeta = meta
+        ? { latitude: meta.latitude ?? meta.lat, longitude: meta.longitude ?? meta.lng ?? meta.lon }
+        : null;
+      if (coordMeta) {
+        registrar(row.id, coordMeta.latitude, coordMeta.longitude, meta?.gps_em ?? meta?.updated_at);
+        continue;
+      }
+      const coordEnd = coordenadaDoEnderecoJson(row.endereco);
+      if (coordEnd) registrar(row.id, coordEnd.latitude, coordEnd.longitude, null);
+    }
+  } catch {
+    /* sem colunas/rota de cadastro */
+  }
+
+  return mapa;
 }
 
 /** Monta o painel "Alcance na Rede de Oportunidades" para uma OS. */
@@ -360,6 +476,21 @@ export async function buscarAlcanceRede(osId: string): Promise<AlcanceRede | nul
       status: "aceitou",
       em: aceiteEm || (view?.visualizado_em as string) || (view?.created_at as string) || baseEm,
     });
+  }
+
+  // Anexa a última coordenada GPS conhecida (tracking → cadastro).
+  const coords = await carregarCoordenadasPrestadores(lista.map((l) => l.prestador_id));
+  for (const item of lista) {
+    const coord = coords.get(item.prestador_id);
+    if (coord) {
+      item.latitude = coord.latitude;
+      item.longitude = coord.longitude;
+      item.gps_em = coord.em;
+    } else {
+      item.latitude = null;
+      item.longitude = null;
+      item.gps_em = null;
+    }
   }
 
   const visualizados = lista.filter((l) =>

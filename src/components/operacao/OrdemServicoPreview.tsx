@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from "react";
-import { ArrowLeft, Download, FileText, Truck, MapPin, Package, Phone, Mail, Copy as CopyIcon, Send, Printer, Clock, User, Users, DollarSign, TrendingDown, Activity, Calendar, Route, CopyPlus, FileSpreadsheet, Stamp, ShieldCheck, AlertTriangle, Eye, Check } from "lucide-react";
+import { ArrowLeft, Download, FileText, Truck, MapPin, Package, Phone, Mail, Copy as CopyIcon, Send, Printer, Clock, User, Users, DollarSign, TrendingDown, Activity, Calendar, Route, CopyPlus, FileSpreadsheet, Stamp, ShieldCheck, AlertTriangle, Eye, Check, Radar } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import { obterAgendamentoClienteOS } from "@/lib/cotacaoOS";
 import { ehCadastroIncompletoCliente, ehCadastroIncompletoPrestador } from "@/lib/cadastroRapido";
 import { BadgeCadastroIncompleto } from "@/components/ui/BadgeCadastroIncompleto";
 import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes";
+import RadarRedeDialog from "@/components/operacao/RadarRedeDialog";
 
 interface Props {
   os: OrdemServico;
@@ -125,6 +126,7 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
   const { podeVerMargem } = usePermissaoFinanceira();
   const [fiscalData, setFiscalData] = useState<any>({ ctes: [], mdfes: [], nfses: [], xmls: [], timeline: [] });
   const [fiscalLoading, setFiscalLoading] = useState(true);
+  const [radarOpen, setRadarOpen] = useState(false);
   // FIX UUID — resolve nome do prestador/cliente quando o registro traz o id.
   const [nomesResolvidos, setNomesResolvidos] = useState<{
     prestador?: string;
@@ -361,6 +363,9 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
           <h1 className="text-lg font-bold">OS {os.numero}</h1>
         </div>
         <div className="flex gap-2">
+          <Button variant="outline" onClick={() => setRadarOpen(true)}>
+            <Radar className="w-4 h-4 mr-2" /> Radar da Rede
+          </Button>
           <Button variant="outline" onClick={copiarWhatsApp}>
             <CopyIcon className="w-4 h-4 mr-2" /> Copiar WhatsApp
           </Button>
@@ -852,6 +857,8 @@ export default function OrdemServicoPreview({ os, onVoltar }: Props) {
           )}
         </div>
       </div>
+
+      <RadarRedeDialog open={radarOpen} onOpenChange={setRadarOpen} os={os} />
     </div>
   );
 }
