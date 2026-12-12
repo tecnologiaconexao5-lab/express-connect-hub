@@ -1,11 +1,20 @@
 import { useState } from "react";
-import { Truck } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { ArrowLeft, Truck } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import VeiculosLista from "@/components/veiculos/VeiculosLista";
 import VeiculoDetalhe from "@/components/veiculos/VeiculoDetalhe";
 
 const CadastrosVeiculos = () => {
+  const navigate = useNavigate();
   const [view, setView] = useState<"lista" | "detalhe" | "novo">("lista");
   const [selectedId, setSelectedId] = useState<string | undefined>();
+
+  const voltar = () => {
+    const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+    if (idx > 0) navigate(-1);
+    else navigate("/cadastros");
+  };
 
   if (view === "detalhe" || view === "novo") {
     return (
@@ -19,7 +28,10 @@ const CadastrosVeiculos = () => {
   }
 
   return (
-    <div className="animate-fade-in max-w-7xl mx-auto space-y-4">
+    <div className="animate-fade-in w-full max-w-none space-y-4">
+      <Button variant="ghost" size="sm" onClick={voltar} className="gap-1 -ml-2">
+        <ArrowLeft className="w-4 h-4" /> Voltar
+      </Button>
       <div className="flex items-center gap-3 mb-6">
         <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
           <Truck className="w-5 h-5 text-primary" />

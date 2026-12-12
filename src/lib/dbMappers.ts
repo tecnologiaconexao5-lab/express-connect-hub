@@ -603,6 +603,9 @@ export interface ClienteForm {
 
   // Comercial
   tipoCobranca?: string;
+  cobrancaPersonalizadaPeriodicidade?: string;
+  cobrancaPersonalizadaFechamento?: string;
+  cobrancaPersonalizadaDescricao?: string;
   vencimentoPadrao?: number;
   agrupamentoFaturamento?: string;
   cteObrigatorio?: boolean;
@@ -658,6 +661,9 @@ export interface ClienteRow {
 
   // Comercial
   tipo_cobranca?: string;
+  cobranca_personalizada_periodicidade?: string;
+  cobranca_personalizada_fechamento?: string;
+  cobranca_personalizada_descricao?: string;
   vencimento_padrao?: number;
   agrupamento_faturamento?: string;
   cte_obrigatorio?: boolean;
@@ -721,6 +727,9 @@ export const toClienteInsert = (form: Partial<ClienteForm>): Record<string, unkn
 
   // Comercial
   if (has(form.tipoCobranca)) d.tipo_cobranca = form.tipoCobranca;
+  if (form.cobrancaPersonalizadaPeriodicidade !== undefined) d.cobranca_personalizada_periodicidade = form.cobrancaPersonalizadaPeriodicidade || null;
+  if (form.cobrancaPersonalizadaFechamento !== undefined) d.cobranca_personalizada_fechamento = form.cobrancaPersonalizadaFechamento || null;
+  if (form.cobrancaPersonalizadaDescricao !== undefined) d.cobranca_personalizada_descricao = form.cobrancaPersonalizadaDescricao || null;
   if (form.vencimentoPadrao !== undefined) d.vencimento_padrao = form.vencimentoPadrao;
   if (has(form.agrupamentoFaturamento)) d.agrupamento_faturamento = form.agrupamentoFaturamento;
   if (form.cteObrigatorio !== undefined) d.cte_obrigatorio = form.cteObrigatorio;
@@ -791,6 +800,9 @@ export const toClienteUpdate = (form: Partial<ClienteForm>): Record<string, unkn
 
   // Comercial
   if (has(form.tipoCobranca)) d.tipo_cobranca = form.tipoCobranca;
+  if (form.cobrancaPersonalizadaPeriodicidade !== undefined) d.cobranca_personalizada_periodicidade = form.cobrancaPersonalizadaPeriodicidade || null;
+  if (form.cobrancaPersonalizadaFechamento !== undefined) d.cobranca_personalizada_fechamento = form.cobrancaPersonalizadaFechamento || null;
+  if (form.cobrancaPersonalizadaDescricao !== undefined) d.cobranca_personalizada_descricao = form.cobrancaPersonalizadaDescricao || null;
   if (form.vencimentoPadrao !== undefined) d.vencimento_padrao = form.vencimentoPadrao;
   if (has(form.agrupamentoFaturamento)) d.agrupamento_faturamento = form.agrupamentoFaturamento;
   if (form.cteObrigatorio !== undefined) d.cte_obrigatorio = form.cteObrigatorio;
@@ -860,6 +872,9 @@ export const fromClienteRow = (item: ClienteRow): ClienteForm => ({
 
   // Comercial
   tipoCobranca: item.tipo_cobranca,
+  cobrancaPersonalizadaPeriodicidade: item.cobranca_personalizada_periodicidade,
+  cobrancaPersonalizadaFechamento: item.cobranca_personalizada_fechamento,
+  cobrancaPersonalizadaDescricao: item.cobranca_personalizada_descricao,
   vencimentoPadrao: item.vencimento_padrao,
   agrupamentoFaturamento: item.agrupamento_faturamento,
   cteObrigatorio: item.cte_obrigatorio ?? false,

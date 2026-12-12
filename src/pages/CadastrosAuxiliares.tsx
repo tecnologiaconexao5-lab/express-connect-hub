@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
-import { useSearchParams } from "react-router-dom";
-import { Database, MapPin, Building2, Store, CreditCard, List } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Database, MapPin, Building2, Store, CreditCard, List } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
 import { GenericCrud, FieldConfig } from "@/components/auxiliares/GenericCrud";
 
 const TABELAS_AUXILIARES = [
@@ -63,6 +64,7 @@ const CONFIG = {
 };
 
 const CadastrosAuxiliares = () => {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const currentTab = searchParams.get("tab") || "regioes";
 
@@ -70,8 +72,17 @@ const CadastrosAuxiliares = () => {
     setSearchParams({ tab: val });
   };
 
+  const voltar = () => {
+    const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+    if (idx > 0) navigate(-1);
+    else navigate("/cadastros");
+  };
+
   return (
-    <div className="animate-fade-in max-w-7xl mx-auto space-y-4">
+    <div className="animate-fade-in w-full max-w-none space-y-4">
+      <Button variant="ghost" size="sm" onClick={voltar} className="gap-1 -ml-2">
+        <ArrowLeft className="w-4 h-4" /> Voltar
+      </Button>
       <div className="flex items-center gap-3 mb-6">
         <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
           <Database className="w-5 h-5 text-primary" />

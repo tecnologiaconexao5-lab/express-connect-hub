@@ -81,7 +81,7 @@ export default function TabelaValoresForm({ tabela, modo, onVoltar, onSalvar }: 
 
 
   return (
-    <div className="space-y-4 max-w-[1400px] mx-auto pb-10">
+    <div className="space-y-4 w-full max-w-none pb-10">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="icon" onClick={handleExit}><ArrowLeft className="w-5 h-5" /></Button>

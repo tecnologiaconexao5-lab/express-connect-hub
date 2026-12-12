@@ -78,7 +78,7 @@ STATUS: ${STATUS_LABELS[orcamento.status] || orcamento.status}
       </div>
 
       <div className="flex-1 overflow-y-auto p-6">
-        <div className="max-w-4xl mx-auto space-y-6">
+        <div className="w-full max-w-none space-y-6">
           {/* Cabeçalho do Orçamento */}
           <Card className="border-none shadow-md rounded-2xl">
             <CardHeader className="bg-orange-50 border-b">

@@ -5435,3 +5435,39 @@ aprovado/reprovado no Redmi fica pendente (dispositivo não conectado).
 3. (dados) O POD invalido existente (`operation_id`/`os_id`/`driver_id` = URL onion) nao pode ser espelhado; se for residuo de teste/ataque, decidir quarentena/remocao fora desta missao.
 4. (deploy) `git push` (Vercel) para publicar o frontend; a migration ja esta aplicada no Supabase.
 
+
+---
+
+## MISSAO FULLWIDTH-COBRANCA-AUXILIARES-ORCAMENTOS - Telas full-width, voltar, cobranca personalizada, tabelas auxiliares e limpeza .onion (2026-12-12)
+
+**Status:** OK. Concluida (migration aplicada + UI + validacao). `npx tsc --noEmit` 0 erros; `npm run build` ok (1m23s); migration `20261212000002_auxiliares_cobranca_orcamentos_cleanup.sql` aplicada via `scripts/_apply_auxiliares_cobranca_orcamentos.cjs --apply`.
+
+### O que mudou
+1. **Full-width**: removidas restricoes `max-w-*` em ClienteDetalhe, FornecedorDetalhe, VeiculoDetalhe, CadastrosAuxiliares, AnaliseDocumentos, CadastrosVeiculos, SimuladorFrete, OrcamentoPreview, EditorProposta e TabelaValoresForm (agora `w-full max-w-none`).
+2. **Voltar**: adicionado `<- Voltar` em AnaliseDocumentos, CadastrosAuxiliares, CadastrosVeiculos, CadastrosFornecedores, CadastrosClientes, CadastrosPrestadores e Comercial; navega `navigate(-1)` com fallback `/cadastros` ou `/dashboard`.
+3. **Cliente - cobranca personalizada**: opcao `Personalizada` em Tipo de Cobranca Padrao; bloco com periodicidade, dia(s) de fechamento/corte e descricao da regra; persistencia em `clientes.cobranca_personalizada_periodicidade/fechamento/descricao` e mapeadores (`Cliente`, `ClienteForm`, `ClienteRow`, `fromClienteRow`, `toClienteInsert/Update`). Grid dos switches corrigido para nao cortar rotulos (`grid-cols-1 sm:grid-cols-2 xl:grid-cols-3`, labels `text-sm`).
+4. **Cadastros Auxiliares**: migration cria/ajusta `regioes`, `filiais`, `unidades`, `centros_custo`, `tipos_operacao`, `tipos_carga`, `motivos_ocorrencia`, `motivos_cancelamento`, `prioridades` com `id` default, `tenant_id`, `nome`, `descricao`, `codigo`, `uf`, `cidades`, `faixa_cep`, `tipo_operacao`, `cnpj`, `endereco`, `responsavel`, `contato`, `filial_vinculada`, `unidade`, `status`, `ativo`, `created_at`, `updated_at`; RLS staff (`f_app_is_staff()`) e grants para authenticated. Corrige o erro de `tipos_operacao` inexistente.
+5. **Veiculos**: tabela resolve o nome do prestador vinculado via `prestadores.nome_completo` (sem exibir UUID bruto) e busca por nome funciona.
+6. **Orcamentos/.onion**: migration remove registros com `.onion`/`visit http` em `orcamentos`, `delivery_proofs`, `propostas`, `solicitacoes_cotacao` e `leads`; cria trigger `trg_bloquear_spam_orcamentos` (BEFORE INSERT/UPDATE); RLS de `orcamentos` recriada com `f_app_is_staff()`; `anon` sem INSERT/UPDATE/DELETE; grants para authenticated.
+
+### Validacao
+- `_apply_auxiliares_cobranca_orcamentos.cjs --apply`: 9 tabelas auxiliares com colunas/RLS/policies, INSERT valido em `tipos_operacao`, trigger de spam OK, `anon` INSERT bloqueado, `orcamentos` 0 e `delivery_proofs` 0 registros .onion.
+- Reexecucao em dry-run: idempotente.
+- `npx tsc --noEmit` -> 0 erros; `npm run build` -> ok (1m23s).
+- Observacao: o unico registro de `orcamentos` existente era spam .onion e foi removido; a aba fica vazia ate surgir orcamento valido.
+
+### Arquivos
+- `supabase/migrations/20261212000002_auxiliares_cobranca_orcamentos_cleanup.sql` (NOVO, APLICADA)
+- `scripts/_apply_auxiliares_cobranca_orcamentos.cjs` (NOVO)
+- `src/components/clientes/ClienteDetalhe.tsx`, `src/components/clientes/types.ts`, `src/lib/dbMappers.ts`
+- `src/pages/CadastrosAuxiliares.tsx`, `src/pages/AnaliseDocumentos.tsx`, `src/pages/CadastrosVeiculos.tsx`, `src/pages/CadastrosFornecedores.tsx`, `src/pages/CadastrosClientes.tsx`, `src/pages/CadastrosPrestadores.tsx`, `src/pages/Comercial.tsx`
+- `src/components/veiculos/VeiculosLista.tsx`, `src/components/veiculos/VeiculoDetalhe.tsx`, `src/components/fornecedores/FornecedorDetalhe.tsx`
+- `src/components/comercial/SimuladorFrete.tsx`, `OrcamentoPreview.tsx`, `TabelaValoresForm.tsx`, `propostas/EditorProposta.tsx`
+- `AGENTS.md`
+
+### Pendencias
+1. (QA) Cliente -> Comercial: selecionar Personalizada, preencher os 3 campos, salvar, reabrir e conferir persistencia; conferir rotulos completos dos switches.
+2. (QA) Cadastros Auxiliares: criar/editar/excluir em Regioes, Filiais, Unidades, Centros de Custo e Tabelas Auxiliares; confirmar que o erro de `tipos_operacao` sumiu.
+3. (QA) Veiculos: conferir nome do prestador e busca por nome.
+4. (QA) Orcamentos: criar um orcamento valido e confirmar exibicao; tentar inserir `.onion` (deve bloquear).
+5. (deploy) `git push` (Vercel) para publicar o frontend; migration ja aplicada no Supabase.

@@ -108,7 +108,7 @@ const VeiculoDetalhe = ({ veiculoId, onBack }: Props) => {
   if (isLoading) return <div className="p-10 text-center animate-pulse">Carregando dados...</div>;
 
   return (
-    <div className="space-y-4 max-w-5xl mx-auto">
+    <div className="space-y-4 w-full max-w-none">
       <div className="flex items-center justify-between border-b pb-4">
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="icon" onClick={onBack}><ArrowLeft className="w-5 h-5" /></Button>

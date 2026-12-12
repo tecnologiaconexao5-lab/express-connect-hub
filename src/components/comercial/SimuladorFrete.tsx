@@ -66,7 +66,7 @@ export default function SimuladorFrete() {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 max-w-[1400px] mx-auto pb-10">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 w-full max-w-none pb-10">
       
       {/* FORMULÁRIO ENGINE */}
       <div className="lg:col-span-8 space-y-6">

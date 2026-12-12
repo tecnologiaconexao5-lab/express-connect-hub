@@ -403,7 +403,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
   if (isLoading) return <div className="p-10 text-center animate-pulse">Carregando dados do cliente...</div>;
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
+    <div className="space-y-4 w-full max-w-none">
       {/* Header */}
       <div className="flex items-center justify-between border-b pb-4">
         <div className="flex items-center gap-3">
@@ -678,7 +678,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
                   <Label>Tipo de Cobrança Padrão</Label>
-                  <Select value={c.tipoCobranca || ""} onValueChange={v => handleChange("tipoCobranca", v)}>
+                  <Select value={(c.tipoCobranca || "").toLowerCase()} onValueChange={v => handleChange("tipoCobranca", v)}>
                     <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="quinzenal">Quinzenal</SelectItem>
@@ -686,6 +686,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
                       <SelectItem value="por_cte">Por CT-e</SelectItem>
                       <SelectItem value="por_os">Por OS</SelectItem>
                       <SelectItem value="avulso">Avulso</SelectItem>
+                      <SelectItem value="personalizada">Personalizada</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -707,39 +708,84 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
                 </div>
               </div>
 
+              {(c.tipoCobranca || "").toLowerCase() === "personalizada" && (
+                <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 space-y-4">
+                  <div>
+                    <h4 className="font-semibold text-sm">Regra de Cobrança Personalizada</h4>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Defina a periodicidade, os cortes e as condições comerciais específicas deste cliente.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <Label>Periodicidade / Regra Personalizada</Label>
+                      <Input
+                        list="cobranca-periodicidade-opcoes"
+                        value={c.cobrancaPersonalizadaPeriodicidade || ""}
+                        onChange={e => handleChange("cobrancaPersonalizadaPeriodicidade", e.target.value)}
+                        placeholder="Ex.: Semanal, Decendial, Datas fixas no mês..."
+                      />
+                      <datalist id="cobranca-periodicidade-opcoes">
+                        <option value="Semanal" />
+                        <option value="Decendial" />
+                        <option value="Datas fixas no mês" />
+                        <option value="Por fechamento de lote" />
+                      </datalist>
+                    </div>
+                    <div>
+                      <Label>Dia(s) de Fechamento / Corte</Label>
+                      <Input
+                        value={c.cobrancaPersonalizadaFechamento || ""}
+                        onChange={e => handleChange("cobrancaPersonalizadaFechamento", e.target.value)}
+                        placeholder="Ex.: Todo dia 10 e 25 ou toda sexta-feira"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <Label>Descrição da Regra Comercial Personalizada</Label>
+                    <Textarea
+                      value={c.cobrancaPersonalizadaDescricao || ""}
+                      onChange={e => handleChange("cobrancaPersonalizadaDescricao", e.target.value)}
+                      placeholder="Ex.: faturamento mínimo garantido, hora parada, pedágio, reajuste por lote..."
+                      rows={3}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="border-t pt-4">
                 <h4 className="font-semibold text-sm mb-3 flex items-center gap-2">
                   <CheckCircle className="w-4 h-4 text-emerald-500" />
                   Exigências Operacionais
                 </h4>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-muted/30 rounded-lg border">
-                  <div className="flex items-center gap-2">
-                    <Switch checked={!!c.cteObrigatorio} onCheckedChange={v => handleChange("cteObrigatorio", v)} />
-                    <Label className="text-xs">CT-e obrigatório</Label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 p-4 bg-muted/30 rounded-lg border">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Switch checked={!!c.cteObrigatorio} onCheckedChange={v => handleChange("cteObrigatorio", v)} className="shrink-0" />
+                    <Label className="text-sm leading-snug">CT-e obrigatório</Label>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={!!c.xmlObrigatorio} onCheckedChange={v => handleChange("xmlObrigatorio", v)} />
-                    <Label className="text-xs">XML obrigatório</Label>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Switch checked={!!c.xmlObrigatorio} onCheckedChange={v => handleChange("xmlObrigatorio", v)} className="shrink-0" />
+                    <Label className="text-sm leading-snug">XML obrigatório</Label>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={!!c.comprovanteObrigatorio} onCheckedChange={v => handleChange("comprovanteObrigatorio", v)} />
-                    <Label className="text-xs">Comprovante obrigatório</Label>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Switch checked={!!c.comprovanteObrigatorio} onCheckedChange={v => handleChange("comprovanteObrigatorio", v)} className="shrink-0" />
+                    <Label className="text-sm leading-snug">Comprovante obrigatório</Label>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={!!c.canhotoObrigatorio} onCheckedChange={v => handleChange("canhotoObrigatorio", v)} />
-                    <Label className="text-xs">Canhoto obrigatório</Label>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Switch checked={!!c.canhotoObrigatorio} onCheckedChange={v => handleChange("canhotoObrigatorio", v)} className="shrink-0" />
+                    <Label className="text-sm leading-snug">Canhoto obrigatório</Label>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={!!c.assinaturaLegivel} onCheckedChange={v => handleChange("assinaturaLegivel", v)} />
-                    <Label className="text-xs">Assinatura legível</Label>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Switch checked={!!c.assinaturaLegivel} onCheckedChange={v => handleChange("assinaturaLegivel", v)} className="shrink-0" />
+                    <Label className="text-sm leading-snug">Assinatura legível</Label>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={!!c.protocoloObrigatorio} onCheckedChange={v => handleChange("protocoloObrigatorio", v)} />
-                    <Label className="text-xs">Protocolo obrigatório</Label>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Switch checked={!!c.protocoloObrigatorio} onCheckedChange={v => handleChange("protocoloObrigatorio", v)} className="shrink-0" />
+                    <Label className="text-sm leading-snug">Protocolo obrigatório</Label>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={!!c.geolocalizacao} onCheckedChange={v => handleChange("geolocalizacao", v)} />
-                    <Label className="text-xs">Geolocalização</Label>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Switch checked={!!c.geolocalizacao} onCheckedChange={v => handleChange("geolocalizacao", v)} className="shrink-0" />
+                    <Label className="text-sm leading-snug">Geolocalização</Label>
                   </div>
                 </div>
               </div>

@@ -16,10 +16,13 @@ interface Props {
   onNew: () => void;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const VeiculosLista = ({ onSelect, onNew }: Props) => {
   const [busca, setBusca] = useState("");
   const [tipoCargaFilter, setTipoCargaFilter] = useState("todos");
   const [veiculos, setVeiculos] = useState<Veiculo[]>([]);
+  const [prestadorNomes, setPrestadorNomes] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [page, setPage] = useState(1);
   const [totalCount, setTotalCount] = useState<number | null>(null);
@@ -37,7 +40,29 @@ const VeiculosLista = ({ onSelect, onNew }: Props) => {
       const { data, error, count } = await supabase.from("veiculos").select("*", { count: "exact" }).order("placa").range(from, to);
       if (count !== null) setTotalCount(count);
       if (error) throw error;
-      setVeiculos((data as VeiculoRow[] || []).map(fromVeiculoRow) as Veiculo[]);
+      const rows = ((data as VeiculoRow[]) || []).map(fromVeiculoRow) as Veiculo[];
+      setVeiculos(rows);
+
+      const idsPrestadores = Array.from(
+        new Set(
+          rows
+            .map((v) => String(v.prestadorVinculado || ""))
+            .filter((id) => UUID_RE.test(id)),
+        ),
+      );
+      if (idsPrestadores.length > 0) {
+        const { data: prestadores } = await supabase
+          .from("prestadores")
+          .select("id, nome_completo")
+          .in("id", idsPrestadores);
+        if (prestadores) {
+          const mapa: Record<string, string> = {};
+          (prestadores as Array<{ id: string; nome_completo?: string | null }>).forEach((p) => {
+            if (p.id) mapa[p.id] = p.nome_completo || "Prestador";
+          });
+          setPrestadorNomes((prev) => ({ ...prev, ...mapa }));
+        }
+      }
     } catch (error) {
       console.error("Erro ao buscar veículos no Supabase, usando localStorage:", error);
       const localData = localStorage.getItem("veiculos_fallback");
@@ -51,9 +76,17 @@ const VeiculosLista = ({ onSelect, onNew }: Props) => {
     }
   };
 
+  const nomePrestador = (v: Veiculo): string => {
+    const bruto = String(v.prestadorVinculado || "");
+    if (!bruto) return "—";
+    if (prestadorNomes[bruto]) return prestadorNomes[bruto];
+    return UUID_RE.test(bruto) ? "—" : bruto;
+  };
+
   const filtered = veiculos.filter((v) => {
-    const matchBusca = (v.placa || "").toLowerCase().includes(busca.toLowerCase()) ||
-      (v.prestadorVinculado || "").toLowerCase().includes(busca.toLowerCase());
+    const termo = busca.toLowerCase();
+    const matchBusca = (v.placa || "").toLowerCase().includes(termo) ||
+      nomePrestador(v).toLowerCase().includes(termo);
     const matchTipoCarga = tipoCargaFilter === "todos" || v.tipoCarga === tipoCargaFilter;
     return matchBusca && matchTipoCarga;
   });
@@ -124,7 +157,7 @@ const VeiculosLista = ({ onSelect, onNew }: Props) => {
                     </TableCell>
                     <TableCell className="text-sm">{v.marca} {v.modelo}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{v.anoFabricacao}/{v.anoModelo}</TableCell>
-                    <TableCell className="text-sm truncate max-w-[150px]">{v.prestadorVinculado || "—"}</TableCell>
+                    <TableCell className="text-sm truncate max-w-[180px]" title={nomePrestador(v)}>{nomePrestador(v)}</TableCell>
                     <TableCell>
                       <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${v.status === "Ativo" ? "bg-green-100 text-green-700" : v.status === "Manutenção" ? "bg-yellow-100 text-yellow-700" : "bg-red-100 text-red-700"}`}>
                         {v.status || "Ativo"}

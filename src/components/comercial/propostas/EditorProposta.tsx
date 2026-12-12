@@ -148,7 +148,7 @@ export default function EditorProposta({ proposta, modo, onBack }: EditorPropost
   };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto pb-12">
+    <div className="space-y-6 w-full max-w-none pb-12">
        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-slate-50 p-4 rounded-xl border">
           <div className="flex items-center gap-3">
              <Button variant="ghost" size="icon" onClick={onBack}><ArrowLeft className="w-5 h-5 text-slate-600" /></Button>

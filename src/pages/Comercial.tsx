@@ -1,6 +1,7 @@
-import { useSearchParams } from "react-router-dom";
-import { Briefcase, Users, Calculator, BarChart3, FileText, Megaphone, Inbox } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Briefcase, Users, Calculator, BarChart3, FileText, Megaphone, Inbox } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
 import PlaceholderPage from "@/components/PlaceholderPage";
 import OrcamentosLista from "@/components/comercial/OrcamentosLista";
 import LeadsCotacoesLista from "@/components/comercial/cotacoes/LeadsCotacoesLista";
@@ -15,11 +16,21 @@ import { Zap } from "lucide-react";
 import { MonitoramentoCombustivelCard } from "@/components/financeiro/MonitoramentoCombustivel";
 
 const Comercial = () => {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get("tab") || "orcamentos";
 
+  const voltar = () => {
+    const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+    if (idx > 0) navigate(-1);
+    else navigate("/dashboard");
+  };
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full max-w-none">
+      <Button variant="ghost" size="sm" onClick={voltar} className="gap-1 -ml-2">
+        <ArrowLeft className="w-4 h-4" /> Voltar
+      </Button>
       <div>
         <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
           <Briefcase className="w-6 h-6 text-primary" /> Comercial

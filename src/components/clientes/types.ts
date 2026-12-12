@@ -30,6 +30,9 @@ export interface Cliente {
 
   // Comercial
   tipoCobranca?: string;
+  cobrancaPersonalizadaPeriodicidade?: string;
+  cobrancaPersonalizadaFechamento?: string;
+  cobrancaPersonalizadaDescricao?: string;
   vencimentoPadrao?: number;
   agrupamentoFaturamento?: string;
   cteObrigatorio?: boolean;
