@@ -36,12 +36,13 @@ const corsHeaders = {
   "Content-Type": "application/json",
 };
 
-type Marco = "saiu_para_entrega" | "chegou_no_local" | "entrega_concluida" | "teste";
+type Marco = "saiu_para_entrega" | "chegou_no_local" | "entrega_concluida" | "proxima_entrega" | "teste";
 type Acao = "status_config" | "sincronizar" | "salvar_config" | "testar_conexao";
 
 interface Body {
   os_id?: string | null;
   alocacao_id?: string | null;
+  parada_id?: string | null;
   marco?: Marco;
   telefone?: string | null;
   numero_os?: string | null;
@@ -184,6 +185,16 @@ export function montarMensagemRastreio(marco: Marco, body: Body): string {
       `✅ *Conexão Express — Entrega concluída (${numero})*`,
       `Sua encomenda foi entregue com sucesso${recebedor ? ` para *${recebedor}*` : ""} às ${hora}.`,
     ].join("\n");
+  }
+  if (marco === "proxima_entrega") {
+    const destino = limpar(body.destino);
+    const link = limpar(body.link_rastreio);
+    const linhas = [
+      `🚚 *Conexão Express — Sua entrega é a próxima (${numero})*`,
+      `O motorista concluiu a entrega anterior e está a caminho${destino ? ` de *${destino}*` : ""}.`,
+    ];
+    if (link) linhas.push(`📍 Acompanhe ao vivo: ${link}`);
+    return linhas.join("\n");
   }
   return [
     `🧪 *Conexão Express — Teste de rastreio (${numero})*`,
@@ -706,7 +717,7 @@ serve(async (req) => {
 
   // ===== Fluxo de envio de rastreio =====
   const marco = (body.marco || "teste") as Marco;
-  if (!["saiu_para_entrega", "chegou_no_local", "entrega_concluida", "teste"].includes(marco)) {
+  if (!["saiu_para_entrega", "chegou_no_local", "entrega_concluida", "proxima_entrega", "teste"].includes(marco)) {
     return json({ ok: false, error: "Marco inválido" }, 400);
   }
 
@@ -718,23 +729,33 @@ serve(async (req) => {
   const osId = limpar(body.os_id) || null;
   const evento = `rastreio_${marco}`;
 
-  // Deduplicação por marco (nunca para o teste forçado).
+  // Deduplicação por marco (nunca para o teste forçado). Quando há parada_id,
+  // a deduplicação é por parada (várias "próxima entrega" na mesma OS).
   if (!body.forcar && marco !== "teste" && osId) {
     const { data: jaEnviado } = await supabase
       .from("communication_events")
-      .select("id,sent_at,created_at")
+      .select("id,sent_at,created_at,payload")
       .eq("os_id", osId)
       .eq("evento", evento)
       .eq("publico", "destinatario")
       .eq("status_envio", "enviado")
       .order("created_at", { ascending: false })
-      .limit(1);
-    if (jaEnviado && jaEnviado.length > 0) {
+      .limit(20);
+
+    const paradaId = limpar(body.parada_id);
+    const correspondentes = ((jaEnviado || []) as Array<Record<string, unknown>>).filter((row) => {
+      if (!paradaId) return true;
+      const payload = (row.payload || {}) as Record<string, unknown>;
+      return limpar(payload["parada_id"]) === paradaId;
+    });
+
+    if (correspondentes.length > 0) {
+      const row = correspondentes[0];
       return json({
         ok: true,
         status: "ignorado",
         motivo: "Rastreio já enviado para este marco.",
-        sent_at: jaEnviado[0].sent_at || jaEnviado[0].created_at,
+        sent_at: row.sent_at || row.created_at,
       });
     }
   }
@@ -758,7 +779,7 @@ serve(async (req) => {
       mensagem,
       destinatario_contato: numero,
       erro: motivo,
-      payload: { marco, origem: "edge:whatsapp-rastreio", fontes: fontes },
+      payload: { marco, parada_id: limpar(body.parada_id) || null, origem: "edge:whatsapp-rastreio", fontes: fontes },
     });
     return json({ ok: false, status: "falhou", motivo, instancias: descoberta.instancias }, 503);
   }
@@ -779,6 +800,7 @@ serve(async (req) => {
     sent_at: envio.ok ? sentAt : null,
     payload: {
       marco,
+      parada_id: limpar(body.parada_id) || null,
       origem: `edge:whatsapp-rastreio:${cfg.origem}`,
       instancia: cfg.instance,
       provider_message_id: envio.messageId || null,

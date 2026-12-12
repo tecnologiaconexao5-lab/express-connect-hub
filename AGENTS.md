@@ -1,5 +1,36 @@
 ﻿# Summary
 
+## MISSÃO GEOFENCE-ETAPA4 — Notificações automáticas e watchdogs server-side (2026-12-12)
+
+**Status:** ✅ Concluída (código + banco + Edge + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (2m53s) · `deno check` (geofence-watchdog e whatsapp-rastreio) exit 0 · migration `20261212000004_geofence_etapa4_notificacoes_watchdogs.sql` **aplicada** via `scripts/_apply_geofence_etapa4.cjs --apply`.
+
+### Entregas
+1. **Geometria planejada**: `rota_polyline jsonb` em `ordens_servico` e `alocacoes_escala`; `persistirRotaPolyline` grava a geometria a partir do Roteirizador (`[lng,lat]` ou `{lat,lng}`).
+2. **Notificação na resposta da Torre**: `f_autorizar_excecao_geofence` insere `portal_notificacoes` para o motorista (trigger enfileira push) de forma idempotente e retorna `notificacao_id`.
+3. **Chegada**: `f_registrar_evento_geofence` enfileira `communication_events` (`rastreio_chegou_no_local`) conforme `notificar_chegada_coleta`/`notificar_chegada_cliente` + marco em `eventos_oficiais`.
+4. **Próxima entrega**: trigger `trg_geofence_proxima_entrega` em `rota_paradas` → `f_processar_proxima_entrega` enfileira WhatsApp (`rastreio_proxima_entrega`) para a próxima parada e notifica o motorista (push), respeitando `notificar_proxima_entrega`.
+5. **Watchdogs server-side**: `f_executar_watchdogs_geofence()` avalia `gps_ausente`, `desvio_rota` (haversine vs polyline/paradas), `atraso_sla` e `parada_prolongada`, gravando em `operacao_alertas` com `chave_dedup watchdog:{tipo}:{alocacao}:{YYYYMMDDHH}` + notificação ao motorista.
+6. **Edge/UI**: `whatsapp-rastreio` ganhou o marco `proxima_entrega` (dedup por `payload.parada_id`); Edge `geofence-watchdog` executa os watchdogs, drena a fila WhatsApp pendente e aciona `enviar-push`; painel da Torre com botão **"Verificar Alertas Agora"** e heartbeat (180s) via `geofenceNotificacaoService`.
+
+### Arquivos
+- `supabase/migrations/20261212000004_geofence_etapa4_notificacoes_watchdogs.sql` (NOVA, APLICADA) · `scripts/_apply_geofence_etapa4.cjs` (NOVO)
+- `supabase/functions/geofence-watchdog/index.ts` (NOVA) · `supabase/functions/whatsapp-rastreio/index.ts` · `supabase/config.toml`
+- `src/services/operacao/geofenceNotificacaoService.ts` (NOVO) · `src/components/torre-controle/GeofenceAlertasPanel.tsx` · `src/pages/TorreControle.tsx` · `src/components/operacao/RoteirizadorWeb.tsx` · `AGENTS.md`
+
+### Validação script (SAVEPOINT, rollback)
+- Autorização → `portal_notificacoes` + `push_notificacoes_fila` (idempotente na repetição).
+- `f_geofence_enfileirar_whatsapp` idempotente (mesmo id na repetição).
+- Alocação de teste sem GPS → 1 alerta `watchdog:gps_ausente` + notificação ao motorista; 2ª execução **não duplica**.
+- Contagens de `portal_notificacoes`/`push`/`communication_events`/`operacao_alertas` voltam ao baseline (rollback).
+
+### Pendências
+1. (deploy) `git push` (Vercel) do frontend e `supabase functions deploy geofence-watchdog whatsapp-rastreio`.
+2. (ops) Agendar Cron externo chamando `geofence-watchdog` (ou manter o heartbeat da Torre).
+3. (QA) Baixa/chegada fora do raio, chegada ao cliente e conclusão de parada → conferir WhatsApp `chegou_no_local`/`proxima_entrega` e pushes.
+4. (QA) Watchdogs: simular GPS antigo, desvio, SLA vencido e parada prolongada → alertas deduplicados na Torre + notificação ao motorista.
+
+---
+
 ## MISSÃO GEOFENCE-ETAPA2 — Ledger de alertas, autorização de exceções e painel na Torre (2026-12-12)
 
 **Status:** ✅ Concluída (código + banco + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m12s) · migration `20261212000003_geofence_etapa2_ledger_excecoes.sql` **aplicada** via `scripts/_apply_geofence_etapa2.cjs --apply` (ciclo validado em SAVEPOINT: solicitar → autorizar → alerta resolvido; evento fora do raio → alerta → resolução).

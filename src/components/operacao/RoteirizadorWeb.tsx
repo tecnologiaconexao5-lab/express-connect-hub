@@ -87,6 +87,7 @@ import {
 import { calcularDistanciaTempoRota, geocodificarEndereco, temCoordenadaValida, calcularDistanciaHaversine } from "@/services/roteirizacaoMapbox";
 import { despacharRotaParaApp, despacharRotaParaRede } from "@/services/roteirizacaoDespachoService";
 import type { DespachoRotaResultado, DespachoRedeResultado } from "@/services/roteirizacaoDespachoService";
+import { persistirRotaPolyline } from "@/services/operacao/geofenceNotificacaoService";
 
 type ComposicaoItem = {
   tipo: TipoVeiculo;
@@ -861,6 +862,22 @@ const RoteirizadorWeb = () => {
 
       const { error: paradasError } = await supabase.from("rota_paradas").insert(paradasToInsert);
       if (paradasError) throw paradasError;
+
+      // ETAPA 4 — persiste a geometria planejada da rota (rota_polyline) nas OS
+      // e alocações para os watchdogs de desvio de rota (best-effort).
+      const pontos = calculo?.routeCoordinates;
+      if (pontos && pontos.length >= 2) {
+        const osIds = new Set<string>();
+        for (const p of resultado.pedidos as Array<{ id?: string }>) {
+          const prefixo = String(p.id || "").split("-ent-")[0];
+          if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prefixo)) {
+            osIds.add(prefixo);
+          }
+        }
+        for (const osId of osIds) {
+          await persistirRotaPolyline({ osId, pontos });
+        }
+      }
 
       toast.success("Rota salva no banco com sucesso!");
     } catch (e: any) {

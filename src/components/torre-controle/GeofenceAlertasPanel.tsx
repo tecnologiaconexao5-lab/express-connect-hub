@@ -11,7 +11,9 @@ import {
   Ruler,
   MessageSquareWarning,
   Crosshair,
+  RefreshCw,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +39,7 @@ import {
   type GeofenceAutorizacao,
   type OperacaoAlerta,
 } from "@/services/operacao/geofenceAlertService";
+import { acionarGeofenceWatchdog } from "@/services/operacao/geofenceNotificacaoService";
 
 interface GeofenceAlertasPanelProps {
   /** Quando informado, restringe os alertas/exceções à OS. */
@@ -96,6 +99,7 @@ export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: Geofen
   const [autorizacoes, setAutorizacoes] = useState<GeofenceAutorizacao[]>([]);
   const [loading, setLoading] = useState(true);
   const [processandoId, setProcessandoId] = useState<string | null>(null);
+  const [verificando, setVerificando] = useState(false);
   const [decisao, setDecisao] = useState<DecisaoPendente | null>(null);
   const [parecer, setParecer] = useState("");
   const montadoRef = useRef(true);
@@ -173,6 +177,27 @@ export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: Geofen
     if (res.ok) await carregar();
   };
 
+  const verificarAgora = async () => {
+    setVerificando(true);
+    try {
+      const res = await acionarGeofenceWatchdog();
+      const wd = res.watchdog;
+      if (!wd.ok) {
+        toast.error("Não foi possível executar os watchdogs de geofencing.");
+      } else if (wd.alertas > 0) {
+        toast.success(
+          `Watchdogs executados: ${wd.alertas} alerta(s) na janela (${wd.operacoes_avaliadas} operação(ões)).`,
+        );
+      } else {
+        toast.success("Watchdogs executados. Nenhum alerta novo.");
+      }
+      if (res.aviso) toast.info(res.aviso);
+      await carregar();
+    } finally {
+      setVerificando(false);
+    }
+  };
+
   const cardPadding = compact ? "p-2.5" : "p-3";
 
   const vazio = autorizacoes.length === 0 && alertas.length === 0;
@@ -192,7 +217,18 @@ export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: Geofen
               </CardDescription>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-[10px] gap-1 border-indigo-300 text-indigo-700 hover:bg-indigo-50"
+              onClick={verificarAgora}
+              disabled={verificando}
+              title="Executa os watchdogs (GPS, desvio, SLA, parada) e dispara notificações pendentes"
+            >
+              {verificando ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+              Verificar Alertas Agora
+            </Button>
             {resumo.excecoes > 0 && (
               <Badge className="bg-orange-500 text-white text-[9px]">Exceções: {resumo.excecoes}</Badge>
             )}

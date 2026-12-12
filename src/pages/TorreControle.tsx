@@ -43,6 +43,7 @@ import {
   type OperacaoAlerta,
   type GeofenceAutorizacao,
 } from "@/services/operacao/geofenceAlertService";
+import { executarWatchdogsGeofence } from "@/services/operacao/geofenceNotificacaoService";
 import AlertaSOSPanel from "@/components/torre-controle/AlertaSOSPanel";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 
@@ -370,6 +371,23 @@ const TorreControle = () => {
       channelsRef.current.forEach((ch) => ch.unsubscribe());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ETAPA 4 — heartbeat controlado dos watchdogs de geofencing enquanto a Torre
+  // estiver aberta (caso o cron externo ainda não esteja agendado). Leve: só RPC.
+  useEffect(() => {
+    let ativo = true;
+    const rodar = async () => {
+      if (!ativo || document.visibilityState !== "visible") return;
+      await executarWatchdogsGeofence();
+    };
+    const primeira = setTimeout(rodar, 15000);
+    const interval = setInterval(rodar, 180000);
+    return () => {
+      ativo = false;
+      clearTimeout(primeira);
+      clearInterval(interval);
+    };
   }, []);
 
   useEffect(() => {

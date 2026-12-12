@@ -435,3 +435,7 @@ verify_jwt = true
 # PROMPT 5A — OCR + IA multimodal de romaneios/notas fiscais (JWT do usuário)
 [functions.extrair-romaneio-rota]
 verify_jwt = true
+
+# ETAPA 4 - Watchdogs de geofencing (Cron/autenticado; valida service role/internal token na funcao)
+[functions.geofence-watchdog]
+verify_jwt = false
