@@ -1,11 +1,12 @@
 import { useState, useEffect } from "react";
-import { ArrowLeft, Plus, CheckCircle, Save, Calendar, Copy, MapPin, Trash2, Edit, AlertTriangle, FileText, Download, Eye, Loader2, Upload, Paperclip } from "lucide-react";
+import { ArrowLeft, Plus, CheckCircle, Save, Calendar, Copy, MapPin, Trash2, Edit, AlertTriangle, FileText, Download, Eye, Loader2, Upload, Paperclip, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ClienteRegrasOperacaoTab from "@/components/cadastros/ClienteRegrasOperacaoTab";
+import { GeofenceConfigPanel } from "@/components/configuracoes/GeofenceConfigPanel";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -422,7 +423,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
 
       {/* Abas */}
       <Tabs defaultValue="gerais" className="w-full">
-        <TabsList className="grid grid-cols-2 md:grid-cols-7 bg-muted/60 mb-6 h-auto p-1">
+        <TabsList className="grid grid-cols-2 md:grid-cols-8 bg-muted/60 mb-6 h-auto p-1">
           <TabsTrigger value="gerais" className="py-2.5">Dados Gerais</TabsTrigger>
           <TabsTrigger value="enderecos" className="py-2.5">Endereços</TabsTrigger>
           <TabsTrigger value="estrutura" className="py-2.5">Estrutura</TabsTrigger>
@@ -430,6 +431,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
           <TabsTrigger value="fiscal" className="py-2.5">Fiscal</TabsTrigger>
           <TabsTrigger value="contratos" className="py-2.5">Contratos</TabsTrigger>
           <TabsTrigger value="regras_operacao" className="py-2.5">Procedimentos</TabsTrigger>
+          <TabsTrigger value="geofencing" className="py-2.5">Geofencing</TabsTrigger>
         </TabsList>
 
         <TabsContent value="gerais" className="space-y-6">
@@ -908,6 +910,10 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
 
         <TabsContent value="regras_operacao">
           <ClienteRegrasOperacaoTab clienteId={clienteId} />
+        </TabsContent>
+
+        <TabsContent value="geofencing">
+          <GeofenceConfigPanel escopo="cliente" clienteId={clienteId || c.id} />
         </TabsContent>
 
         <TabsContent value="contratos">

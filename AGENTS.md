@@ -1,4 +1,4 @@
-# Summary
+﻿# Summary
 
 ## MISSÃO DANFSE-404-DIAG — Estratégias em paralelo, causa raiz (ADN HTTP 404) e resposta rápida (2026-11-22)
 
@@ -5401,4 +5401,37 @@ aprovado/reprovado no Redmi fica pendente (dispositivo não conectado).
 - `ADM-APP-G3-RELATORIO.txt` (APP, NOVO)
 - `AGENTS.md` (APP, NOVO — checkpoints 02D.2 + G3)
 
+
+
+---
+
+## MISSAO GEOFENCE-FASE0-FASE1 - Estabilizacao de ingestao + configuracao hierarquica de geofencing (2026-12-12)
+
+**Status:** OK. Concluida (migration aplicada + frontend + validacao). `npx tsc --noEmit` 0 erros; `npm run build` ok (58,55s); migration `20261212000001_geofence_fase0_fase1.sql` aplicada via `scripts/_apply_geofence_fase0_fase1.cjs --apply` com RPC validada nos 3 niveis.
+
+### O que mudou
+1. **FASE 0 - POD (`delivery_proofs` -> `entregas_protocolo`)**: `entregas_protocolo.idempotency_key` + indice unico; helper `f_espelhar_delivery_proof(uuid)` (resiliente a `operation_id`/`os_id`/`driver_id` legados) e trigger `trg_sync_delivery_proof_to_entregas` recriada; backfill executado. O unico POD existente em producao e invalido (URL onion em todos os campos), portanto nao gera espelho - comportamento seguro e registrado.
+2. **FASE 0 - `rota_paradas` georreferenciadas**: `f_garantir_rota_paradas_os(os, alocacao, tenant)` + triggers em `ordens_servico.enderecos` e `alocacoes_escala` (`ordem_servico_id`/enderecos/status). Backfill: 7 -> 41 paradas com lat/lng. Helper frontend `rotaParadasGeoService.ts` usa `geoDistancia.ts` para geocodificar e e chamado (best-effort) em `criarOrdemServico` e `escalaService.criarAlocacao`.
+3. **FASE 0 - RLS**: `portal_tracking_realtime`, `operacao_localizacao` e `motorista_push_tokens` recriadas com `f_app_prestador_id()`/staff; adicionadas policies de `rota_paradas` para o prestador ler/escrever as proprias paradas (romaneio/status) por `alocacao_id`/`os_id`; grants reaplicados.
+4. **FASE 1 - Tabela/RPC**: `public.geofence_configuracoes` com hierarquia transportadora -> cliente -> unidade (default 250/250, `permitir_com_justificativa`, notificacoes, GPS/desvio/atraso/parada), indice unico por escopo normalizado e registro padrao da transportadora. RPC `f_geofence_config_efetiva` (SECURITY DEFINER, STABLE) resolve Unidade -> Cliente -> Transportadora e devolve `escopo_aplicado`; RLS leitura staff/prestador ativo e escrita apenas staff.
+5. **Frontend**: `geofenceConfigService.ts` (ler/salvar/resolver, unidades do cliente) e `GeofenceConfigPanel.tsx` (global em Configuracoes; aba Geofencing no Cliente com gestao por unidade e opcao de usar o padrao superior).
+
+### Validacao
+- Migration aplicada: POD 1/0 (sem espelho do POD invalido), paradas_geo 7 -> 41, RPC: cliente OK | unidade OK, POD trigger: OK (teste em SAVEPOINT), 13 policies e grants validados.
+- `npx tsc --noEmit` -> 0 erros; `npm run build` -> ok (58,55s).
+
+### Arquivos
+- `supabase/migrations/20261212000001_geofence_fase0_fase1.sql` (NOVO, APLICADA)
+- `scripts/_apply_geofence_fase0_fase1.cjs` (NOVO)
+- `src/services/operacao/geofenceConfigService.ts` (NOVO)
+- `src/services/operacao/rotaParadasGeoService.ts` (NOVO)
+- `src/components/configuracoes/GeofenceConfigPanel.tsx` (NOVO)
+- `src/pages/Configuracoes.tsx`; `src/components/clientes/ClienteDetalhe.tsx`; `src/services/ordemServicoService.ts`; `src/services/escala/escalaService.ts`
+- `AGENTS.md`
+
+### Pendencias
+1. (QA) Configuracoes -> Geofencing & Torre: salvar padrao global; Cliente -> aba Geofencing: criar regra do cliente e regra por unidade; validar precedencia no banco.
+2. (QA) Romaneio/App: confirmar leitura/escrita de `rota_paradas` pelo prestador (policies novas) e criacao automatica de paradas com lat/lng ao criar OS/alocar.
+3. (dados) O POD invalido existente (`operation_id`/`os_id`/`driver_id` = URL onion) nao pode ser espelhado; se for residuo de teste/ataque, decidir quarentena/remocao fora desta missao.
+4. (deploy) `git push` (Vercel) para publicar o frontend; a migration ja esta aplicada no Supabase.
 

@@ -1,6 +1,7 @@
 import { supabase } from "@/lib/supabase";
 import { agoraSaoPauloISO, hojeISOSP } from "@/lib/formatDates";
 import { buscarTabelaPrestador } from "./precificacao/buscarTabelasService";
+import { garantirParadasGeorreferenciadas } from "./operacao/rotaParadasGeoService";
 // M104: Eventos publicados automaticamente por SQL triggers no banco
 // import { publicarEvento } from "./eventBus/eventBusService";
 
@@ -472,6 +473,11 @@ export async function criarOrdemServico(input: CriarOSInput): Promise<CriarOSRes
         await supabase.from("os_enderecos").insert(endInsert);
       }
     }
+
+    // FASE 0 — best-effort: garante paradas georreferenciadas na OS criada.
+    void garantirParadasGeorreferenciadas(os.id).catch((e) => {
+      console.warn("[criarOrdemServico] Falha ao georreferenciar paradas:", e?.message ?? e);
+    });
 
     // M104: Evento os.ordem_servico.criada publicado pelo trigger SQL trg_evento_os_criada
 

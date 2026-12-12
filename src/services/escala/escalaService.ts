@@ -12,6 +12,7 @@
 import { supabase } from '@/lib/supabase';
 import { agoraSaoPauloISO } from '@/lib/formatDates';
 import { mapearStatusEscalaParaAppPrestador } from './escalaAppPrestadorAdapter';
+import { garantirParadasGeorreferenciadas } from '@/services/operacao/rotaParadasGeoService';
 // M104: Eventos publicados automaticamente por SQL triggers no banco
 // import { publicarEvento } from '@/services/eventBus/eventBusService';
 import type {
@@ -441,6 +442,13 @@ export async function criarAlocacao(
         erro: error.message,
         mensagem: 'Erro ao criar alocação',
       };
+    }
+
+    // FASE 0 — best-effort: garante paradas georreferenciadas da OS alocada.
+    if (data?.ordem_servico_id) {
+      void garantirParadasGeorreferenciadas(String(data.ordem_servico_id), String(data.id)).catch((e) => {
+        console.warn('[EscalaService] Falha ao georreferenciar paradas:', e?.message ?? e);
+      });
     }
 
     return {

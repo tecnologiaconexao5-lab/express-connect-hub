@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useLogo } from "@/hooks/useLogo";
 import { CentralIntegracoes } from "@/components/configuracoes/CentralIntegracoes";
+import { GeofenceConfigPanel } from "@/components/configuracoes/GeofenceConfigPanel";
 import VeiculoCapacidadesConfig from "@/components/comercial/VeiculoCapacidadesConfig";
 import FatorCubagemConfig from "@/components/comercial/FatorCubagemConfig";
 import { MonitoramentoCombustivelCard } from "@/components/financeiro/MonitoramentoCombustivel";
@@ -367,6 +368,7 @@ export default function Configuracoes() {
            <TabsTrigger value="integracoes" className="gap-2"><LinkIcon className="w-4 h-4"/>Integrações Básicas</TabsTrigger>
            <TabsTrigger value="central-integracoes" className="gap-2"><AppWindow className="w-4 h-4"/>Central de Integrações</TabsTrigger>
            <TabsTrigger value="notificacoes" className="gap-2"><Bell className="w-4 h-4"/>Notificações</TabsTrigger>
+           <TabsTrigger value="geofencing" className="gap-2"><Shield className="w-4 h-4"/>Geofencing & Torre</TabsTrigger>
         </TabsList>
 
         {/* --- EMPRESA --- */}
@@ -824,6 +826,11 @@ export default function Configuracoes() {
                 </Table>
              </CardContent>
            </Card>
+         </TabsContent>
+
+        {/* --- GEOFENCING & TORRE --- */}
+        <TabsContent value="geofencing" className="pt-4">
+          <GeofenceConfigPanel escopo="transportadora" />
         </TabsContent>
 
       </Tabs>
