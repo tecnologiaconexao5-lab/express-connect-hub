@@ -110,6 +110,12 @@ export interface Prestador {
   tipoParceiro: TipoParceiro;
   status: StatusPrestador;
   liberadoApp?: boolean;
+  authUserId?: string;
+  osAvulsa?: boolean;
+  programacaoDedicada?: boolean;
+  roteiroEcommerce?: boolean;
+  categoriaVeiculo?: string;
+  placa?: string;
   endereco: {
     cep: string;
     rua: string;
@@ -219,6 +225,7 @@ export const STATUS_LABEL: Record<string, string> = {
   aprovado: "Aprovado",
   analise: "Em análise",
   em_analise: "Em análise",
+  aguardando_validacao: "Aguardando Validação",
   inativo: "Inativo",
   bloqueado: "Bloqueado",
 };
@@ -228,6 +235,7 @@ export const STATUS_COR: Record<string, string> = {
   aprovado: "bg-green-500 text-white",
   analise: "bg-yellow-500 text-black",
   em_analise: "bg-yellow-500 text-black",
+  aguardando_validacao: "bg-amber-500 text-black",
   inativo: "bg-gray-400 text-white",
   bloqueado: "bg-red-500 text-white",
 };
@@ -239,6 +247,7 @@ export const STATUS_OPCOES_CANONICAS: StatusPrestador[] = ["ativo", "analise", "
 export function normalizarStatusPrestador(status?: string | null): StatusPrestador {
   const s = String(status || "").toLowerCase().trim();
   if (s === "em_analise") return "analise";
+  if (s === "aguardando_validacao") return "analise";
   if (s === "aprovado") return "ativo";
   if (s === "ativo" || s === "analise" || s === "inativo" || s === "bloqueado") {
     return s;
@@ -248,7 +257,7 @@ export function normalizarStatusPrestador(status?: string | null): StatusPrestad
 
 /** Aliases de status que representam o MESMO estado canônico (para filtros `.in`). */
 export function statusAliases(filter: string): string[] {
-  if (filter === "analise") return ["analise", "em_analise"];
+  if (filter === "analise") return ["analise", "em_analise", "aguardando_validacao"];
   if (filter === "ativo") return ["ativo", "aprovado"];
   return [filter];
 }

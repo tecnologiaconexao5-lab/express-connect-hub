@@ -71,6 +71,12 @@ export interface PrestadorForm {
   tipoParceiro?: string;
   status?: string;
   liberadoApp?: boolean;
+  authUserId?: string;
+  osAvulsa?: boolean;
+  programacaoDedicada?: boolean;
+  roteiroEcommerce?: boolean;
+  categoriaVeiculo?: string;
+  placa?: string;
   endereco?: {
     cep?: string;
     rua?: string;
@@ -165,6 +171,12 @@ export interface PrestadorRow {
   tipo_parceiro?: string;
   status?: string;
   liberado_app?: boolean;
+  auth_user_id?: string | null;
+  os_avulsa?: boolean;
+  programacao_dedicada?: boolean;
+  roteiro_ecommerce?: boolean;
+  categoria_veiculo?: string | null;
+  placa?: string | null;
   endereco?: string;
   regiao_principal?: string;
   regioes_secundarias?: string[];
@@ -231,6 +243,9 @@ const PRESTADOR_ALLOWLIST: string[] = [
   'telefone', 'whatsapp', 'email',
   // Dados operacionais
   'tipo_parceiro', 'status', 'liberado_app', 'regiao_principal', 'regioes_secundarias',
+  // Vínculo do App + modalidades liberadas
+  'auth_user_id', 'os_avulsa', 'programacao_dedicada', 'roteiro_ecommerce',
+  'categoria_veiculo', 'placa',
   // Endereço
   'endereco', 'origem_cadastro', 'indicacao', 'disponibilidade',
   'turnos_preferenciais', 'restricoes_operacionais',
@@ -297,6 +312,11 @@ export const toPrestadorInsert = (form: Partial<PrestadorForm>): Record<string, 
   if (has(form.tipoParceiro)) raw.tipo_parceiro = String(form.tipoParceiro);
   if (has(form.status)) raw.status = String(form.status);
   if (form.liberadoApp !== undefined) raw.liberado_app = Boolean(form.liberadoApp);
+  if (form.osAvulsa !== undefined) raw.os_avulsa = Boolean(form.osAvulsa);
+  if (form.programacaoDedicada !== undefined) raw.programacao_dedicada = Boolean(form.programacaoDedicada);
+  if (form.roteiroEcommerce !== undefined) raw.roteiro_ecommerce = Boolean(form.roteiroEcommerce);
+  if (has(form.categoriaVeiculo)) raw.categoria_veiculo = String(form.categoriaVeiculo);
+  if (has(form.placa)) raw.placa = String(form.placa);
   if (has(form.scoreInterno)) raw.score_interno = Number(form.scoreInterno);
   
   if (has(form.regiaoPrincipal)) raw.regiao_principal = String(form.regiaoPrincipal);
@@ -382,6 +402,11 @@ export const toPrestadorUpdate = (form: Partial<PrestadorForm>): Record<string, 
   if (has(form.tipoParceiro)) raw.tipo_parceiro = String(form.tipoParceiro);
   if (has(form.status)) raw.status = String(form.status);
   if (form.liberadoApp !== undefined) raw.liberado_app = Boolean(form.liberadoApp);
+  if (form.osAvulsa !== undefined) raw.os_avulsa = Boolean(form.osAvulsa);
+  if (form.programacaoDedicada !== undefined) raw.programacao_dedicada = Boolean(form.programacaoDedicada);
+  if (form.roteiroEcommerce !== undefined) raw.roteiro_ecommerce = Boolean(form.roteiroEcommerce);
+  if (has(form.categoriaVeiculo)) raw.categoria_veiculo = String(form.categoriaVeiculo);
+  if (has(form.placa)) raw.placa = String(form.placa);
   if (has(form.scoreInterno)) raw.score_interno = Number(form.scoreInterno);
   
   if (has(form.regiaoPrincipal)) raw.regiao_principal = String(form.regiaoPrincipal);
@@ -480,6 +505,12 @@ export const fromPrestadorRow = (item: PrestadorRow): PrestadorForm => {
     tipoParceiro: item.tipo_parceiro || "autonomo",
     status: item.status || "analise",
     liberadoApp: item.liberado_app ?? false,
+    authUserId: item.auth_user_id || undefined,
+    osAvulsa: item.os_avulsa ?? false,
+    programacaoDedicada: item.programacao_dedicada ?? false,
+    roteiroEcommerce: item.roteiro_ecommerce ?? false,
+    categoriaVeiculo: item.categoria_veiculo || undefined,
+    placa: item.placa || undefined,
     metadata,
     permissoes:
       permissoesApp && typeof permissoesApp === "object"

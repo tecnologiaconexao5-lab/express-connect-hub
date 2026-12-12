@@ -279,6 +279,9 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   const [consultandoContaAcesso, setConsultandoContaAcesso] = useState(false);
   const [acaoAcessoEmCurso, setAcaoAcessoEmCurso] = useState<AcaoGestaoAcessoPrestador | null>(null);
   const [senhaTemporaria, setSenhaTemporaria] = useState<string | null>(null);
+  const [novaSenhaManual, setNovaSenhaManual] = useState("");
+  const [salvandoSenhaManual, setSalvandoSenhaManual] = useState(false);
+  const [enviandoLinkSenha, setEnviandoLinkSenha] = useState(false);
   const [modalAprovarOpen, setModalAprovarOpen] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
@@ -444,6 +447,86 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       "Baixe o aplicativo da Conexão Express e troque a senha no primeiro acesso.",
     ].join("\n");
     window.open(`https://wa.me/${numero}?text=${encodeURIComponent(texto)}`, "_blank", "noopener,noreferrer");
+  };
+
+  // PROMPT 4 — gestão profissional de senha/acesso.
+  const enviarLinkRedefinicaoSenha = async () => {
+    const email = emailAcesso.trim();
+    if (!email) {
+      toast.error("Informe o e-mail de acesso do aplicativo.");
+      return;
+    }
+    setEnviandoLinkSenha(true);
+    try {
+      const redirectTo = `${window.location.origin}/reset-password`;
+      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+      if (error) throw error;
+      toast.success(`Link de redefinição enviado para ${email}.`);
+    } catch (error: unknown) {
+      const mensagem = error instanceof Error ? error.message : "Falha ao enviar o link de redefinição.";
+      toast.error(mensagem);
+    } finally {
+      setEnviandoLinkSenha(false);
+    }
+  };
+
+  const definirSenhaManual = async () => {
+    if (!p.id) {
+      toast.error("Salve o prestador antes de definir a senha.");
+      return;
+    }
+    const senha = novaSenhaManual.trim();
+    if (senha.length < 8) {
+      toast.error("A senha deve ter pelo menos 8 caracteres.");
+      return;
+    }
+    setSalvandoSenhaManual(true);
+    try {
+      const { error } = await supabase.rpc("f_definir_senha_prestador", {
+        p_prestador_id: p.id,
+        p_nova_senha: senha,
+      });
+      if (error) throw error;
+      setSenhaTemporaria(senha);
+      setNovaSenhaManual("");
+      toast.success("Nova senha definida. Use “Copiar Acesso para WhatsApp” para enviar.");
+    } catch (error: unknown) {
+      const mensagem = error instanceof Error ? error.message : "Falha ao definir a nova senha.";
+      toast.error(mensagem);
+    } finally {
+      setSalvandoSenhaManual(false);
+    }
+  };
+
+  const copiarAcessoWhatsApp = async () => {
+    const email = emailAcesso.trim();
+    if (!email) {
+      toast.error("Informe o e-mail de acesso do aplicativo.");
+      return;
+    }
+    const senha = novaSenhaManual.trim() || senhaTemporaria || "";
+    const texto = [
+      "*Conexão Express* 🟠",
+      "*Acesso ao App do Motorista*",
+      `*E-mail:* ${email}`,
+      senha ? `*Senha:* ${senha}` : "Use a opção “Esqueci minha senha” no app para criar sua senha.",
+      "",
+      "Baixe o aplicativo da Conexão Express e altere a senha no primeiro acesso.",
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(texto);
+      toast.success("Acesso copiado para WhatsApp.");
+    } catch (error: unknown) {
+      console.error("Erro ao copiar acesso:", error);
+      toast.error("Não foi possível copiar o acesso.");
+    }
+  };
+
+  const toggleModalidadeApp = (
+    campo: "osAvulsa" | "programacaoDedicada" | "roteiroEcommerce",
+  ) => {
+    setP((prev) => ({ ...prev, [campo]: !prev[campo] }));
+    setIsDirty(true);
   };
 
   // === TALENT INTELLIGENCE (perfil, disponibilidade e avaliação situacional) ===
@@ -2363,30 +2446,48 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
           <TabsContent value="permissoes" className="space-y-4 mt-4">
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Controle de Acesso do Aplicativo</CardTitle>
-                <p className="text-xs text-muted-foreground mt-1">Estas permissões controlam o que o prestador pode visualizar e fazer no aplicativo mobile.</p>
+                <CardTitle className="text-sm">Modalidades Liberadas no App</CardTitle>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Cada chave libera uma área independente do aplicativo do motorista.
+                </p>
               </CardHeader>
-              <CardContent className="space-y-4">
-                {PERMISSOES_APP.map((item) => (
-                  <div key={item.field} className="flex items-center justify-between p-4 border rounded-xl hover:bg-muted/30 transition-colors">
-                    <div className="flex items-center gap-4">
-                      <div className="p-2 bg-primary/10 rounded-lg">
-                        <item.icon className="w-4 h-4 text-primary" />
+              <CardContent className="space-y-3">
+                {[
+                  {
+                    campo: "osAvulsa" as const,
+                    titulo: "OS Avulsa / Rede de Oportunidades",
+                    descricao: "Receber e aceitar OS avulsas publicadas na Rede de Oportunidades.",
+                    icon: Truck,
+                  },
+                  {
+                    campo: "programacaoDedicada" as const,
+                    titulo: "Programação Operacional (Escala Dedicada)",
+                    descricao: "Visualizar a escala dedicada e as operações programadas pela Torre.",
+                    icon: CalendarDays,
+                  },
+                  {
+                    campo: "roteiroEcommerce" as const,
+                    titulo: "Roteiro E-commerce (Multi-paradas)",
+                    descricao: "Executar roteiros de e-commerce com múltiplas paradas.",
+                    icon: List,
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.campo}
+                    className="flex items-center justify-between gap-3 rounded-xl border p-4 transition-colors hover:bg-muted/30"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="rounded-lg bg-primary/10 p-2">
+                        <item.icon className="h-4 w-4 text-primary" />
                       </div>
                       <div className="flex flex-col">
-                        <span className="text-sm font-bold text-foreground">{item.label}</span>
-                        <span className="text-[10px] text-muted-foreground">Acesso exclusivo ao perfil vinculado</span>
+                        <span className="text-sm font-bold text-foreground">{item.titulo}</span>
+                        <span className="text-[11px] text-muted-foreground">{item.descricao}</span>
                       </div>
                     </div>
-                    <Switch 
-                      checked={p.permissoes?.[item.field] ?? false}
-                      onCheckedChange={(val) => {
-                        setP((prev) => ({
-                          ...prev,
-                          permissoes: { ...prev.permissoes, [item.field]: val },
-                        }));
-                        setIsDirty(true);
-                      }}
+                    <Switch
+                      checked={Boolean(p[item.campo])}
+                      onCheckedChange={() => toggleModalidadeApp(item.campo)}
                     />
                   </div>
                 ))}
@@ -2394,12 +2495,17 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
             </Card>
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Gerenciamento de Acesso</CardTitle>
+                <CardTitle className="text-sm">Conta do Aplicativo</CardTitle>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Painel de ativação e acesso do prestador ao aplicativo. O e-mail de login é independente do contato comercial.
+                  E-mail vinculado pelo motorista no auto-cadastro. O e-mail de login é independente do contato comercial.
                 </p>
               </CardHeader>
               <CardContent className="space-y-4">
+                {!p.authUserId && (
+                  <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-600">
+                    Nenhuma conta do aplicativo vinculada ainda. Use “Criar/Vincular Conta” para gerar a credencial.
+                  </div>
+                )}
                 <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${
                   motoristaAtivo
                     ? "border-emerald-200 bg-emerald-50"
@@ -2498,28 +2604,16 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                 </div>
                 <div className="flex flex-wrap gap-3">
                   {motoristaAtivo ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        className="gap-2"
-                        onClick={() => void executarAcaoAcesso("bloquear")}
-                        disabled={!!acaoAcessoEmCurso || consultandoContaAcesso}
-                      >
-                        {acaoAcessoEmCurso === "bloquear" ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldAlert className="h-4 w-4" />}
-                        Bloquear Acesso
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="gap-2"
-                        onClick={() => void executarAcaoAcesso("reenviar_credenciais")}
-                        disabled={!!acaoAcessoEmCurso || consultandoContaAcesso || !contaAcessoExiste || !emailAcesso.trim()}
-                      >
-                        {acaoAcessoEmCurso === "reenviar_credenciais" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-                        Reenviar Senha
-                      </Button>
-                    </>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      className="gap-2"
+                      onClick={() => void executarAcaoAcesso("bloquear")}
+                      disabled={!!acaoAcessoEmCurso || consultandoContaAcesso}
+                    >
+                      {acaoAcessoEmCurso === "bloquear" ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldAlert className="h-4 w-4" />}
+                      Bloquear Acesso
+                    </Button>
                   ) : (
                     <Button
                       type="button"
@@ -2529,12 +2623,65 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       disabled={!!acaoAcessoEmCurso || consultandoContaAcesso || !p.id}
                     >
                       <KeyRound className="h-5 w-5" />
-                      Ativar Prestador e Gerar Credencial
+                      Criar / Vincular Conta
                     </Button>
                   )}
                 </div>
+
+                {/* Gestão de Senha */}
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                  <div>
+                    <p className="text-sm font-bold text-foreground">Gestão de Senha</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Envie o link oficial por e-mail ou defina uma nova senha manualmente.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="gap-2"
+                      onClick={() => void enviarLinkRedefinicaoSenha()}
+                      disabled={enviandoLinkSenha || !emailAcesso.trim()}
+                    >
+                      {enviandoLinkSenha ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                      Enviar Link de Redefinição de Senha
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="gap-2"
+                      onClick={() => void copiarAcessoWhatsApp()}
+                      disabled={!emailAcesso.trim()}
+                    >
+                      <Copy className="h-4 w-4" /> Copiar Acesso para WhatsApp
+                    </Button>
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input
+                      type="password"
+                      autoComplete="new-password"
+                      value={novaSenhaManual}
+                      onChange={(event) => setNovaSenhaManual(event.target.value)}
+                      placeholder="Definir nova senha (mín. 8 caracteres)"
+                      disabled={salvandoSenhaManual}
+                    />
+                    <Button
+                      type="button"
+                      className="gap-2"
+                      onClick={() => void definirSenhaManual()}
+                      disabled={salvandoSenhaManual || novaSenhaManual.trim().length < 8 || !p.id}
+                    >
+                      {salvandoSenhaManual ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                      Definir Nova Senha Manualmente
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    A senha manual é aplicada diretamente na conta do app (RPC administrativa para staff).
+                  </p>
+                </div>
                 <p className="text-xs text-muted-foreground">
-                  A ativação atualiza o status do cadastro, libera o login e gera uma senha temporária exibida somente nesta tela.
+                  Ao criar/vincular a conta, o status é ativado e a credencial fica pronta para envio.
                 </p>
                 {senhaTemporaria && (
                   <div className="space-y-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4">
@@ -2553,7 +2700,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       </div>
                     </div>
                     <p className="text-[11px] text-emerald-800">
-                      Exibida somente nesta tela. Compartilhe por canal seguro e solicite a troca no primeiro acesso.
+                      Senha gerada agora. Use “Copiar Acesso para WhatsApp” para enviar ao motorista; recomende a troca no primeiro acesso.
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <Button type="button" size="sm" variant="outline" className="gap-2" onClick={() => void copiarCredenciaisAcesso()}>

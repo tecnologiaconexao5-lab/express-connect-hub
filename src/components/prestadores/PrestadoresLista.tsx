@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Search, Plus, Star, ChevronLeft, ChevronRight, Filter, Copy, Check, Eye, Trash2, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { Search, Plus, Star, ChevronLeft, ChevronRight, Filter, Copy, Check, Eye, Trash2, AlertTriangle, CheckCircle2, Smartphone, Phone, Clock, Truck } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -71,6 +71,14 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
   const [adminPassword, setAdminPassword] = useState("");
   // Contador de cadastros aguardando validação (regra única do Dashboard/lista).
   const [appPendingCount, setAppPendingCount] = useState(0);
+  const [pendentesApp, setPendentesApp] = useState<Array<{
+    id: string;
+    nome: string;
+    telefone: string;
+    veiculo: string;
+    placa: string;
+    criadoEm: string;
+  }>>([]);
   const [prestadorAprovar, setPrestadorAprovar] = useState<Prestador | null>(null);
 
   const fetchPrestadores = useCallback(async () => {
@@ -148,23 +156,64 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
       // compartilhada com o banner do Dashboard (ver prestadoresPendentes.ts).
       // Falha aqui NÃO pode derrubar a listagem: try/catch isolado.
       try {
-        const [pendentesApp, totalAguardando] = await Promise.all([
+        const [pendentesAppRes, totalAguardando] = await Promise.all([
           supabase
             .from("prestadores")
-            .select("*", { count: "exact", head: true })
-            .eq("origem_cadastro", "app_motorista")
-            .in("status", ["analise", "em_analise"]),
+            .select(
+              "id, nome_completo, telefone, whatsapp, created_at, status, origem, origem_cadastro, auth_user_id, categoria_veiculo, placa",
+            )
+            .or("origem_cadastro.eq.app_motorista,origem.eq.app_prestador,auth_user_id.not.is.null")
+            .in("status", ["analise", "em_analise", "aguardando_validacao", "pendente"])
+            .order("created_at", { ascending: false })
+            .limit(12),
           supabase
             .from("prestadores")
             .select("*", { count: "exact", head: true })
             .or(FILTRO_AGUARDANDO_VALIDACAO),
         ]);
-        if (pendentesApp.error) throw pendentesApp.error;
+        if (pendentesAppRes.error) throw pendentesAppRes.error;
         if (totalAguardando.error) throw totalAguardando.error;
-        const appCount = pendentesApp.count ?? 0;
+        const rows = (pendentesAppRes.data || []) as Array<Record<string, unknown>>;
+        const appCount = rows.length;
         const unifiedCount = totalAguardando.count ?? 0;
         // A regra unificada é um superconjunto da regra do App.
         setAppPendingCount(Math.max(appCount, unifiedCount));
+
+        // Veículos dos pendentes (para exibir modelo/placa no banner).
+        const ids = rows.map((r) => String(r.id));
+        const veicPorPrestador = new Map<string, { tipo: string; placa: string }>();
+        if (ids.length > 0) {
+          const { data: veics } = await supabase
+            .from("veiculos")
+            .select("prestador_vinculado, tipo_veiculo, tipo, placa, principal")
+            .in("prestador_vinculado", ids)
+            .order("principal", { ascending: false });
+          for (const v of veics || []) {
+            const pid = String((v as Record<string, unknown>).prestador_vinculado || "");
+            if (pid && !veicPorPrestador.has(pid)) {
+              const veic = v as Record<string, unknown>;
+              veicPorPrestador.set(pid, {
+                tipo: String(veic.tipo_veiculo || veic.tipo || ""),
+                placa: String(veic.placa || ""),
+              });
+            }
+          }
+        }
+
+        setPendentesApp(
+          rows.map((r) => {
+            const id = String(r.id);
+            const veic = veicPorPrestador.get(id);
+            return {
+              id,
+              nome: String(r.nome_completo || "Nome não informado"),
+              telefone: String(r.telefone || r.whatsapp || ""),
+              veiculo: String(r.categoria_veiculo || veic?.tipo || ""),
+              placa: String(r.placa || veic?.placa || ""),
+              criadoEm: String(r.created_at || ""),
+            };
+          }),
+        );
       } catch (contadorErro: any) {
         console.warn("Erro ao contar cadastros aguardando validação:", contadorErro?.message || contadorErro);
       }
@@ -437,22 +486,71 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         })}
       </div>
 
-      {/* Alerta de cadastros aguardando validação (contagem unificada do banco) */}
+      {/* Banner destacado — cadastros vindos do App aguardando validação */}
       {appPendingCount > 0 && (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-          <p className="text-xs font-semibold text-amber-800">
-            {appPendingCount} novo(s) cadastro(s) aguardando validação
-          </p>
-          <Button
-            size="sm"
-            variant="outline"
-            className="ml-auto h-7 text-[11px] border-amber-300 text-amber-800 hover:bg-amber-100"
-            onClick={() => aplicarFiltroRapido(STATUS_VALIDACAO_QUERY)}
-          >
-            Ver pendentes
-          </Button>
-        </div>
+        <Card className="overflow-hidden border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-white shadow-md">
+          <CardContent className="p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500 text-white shadow-md shadow-amber-500/30">
+                  <Smartphone className="h-5 w-5" />
+                </span>
+                <div>
+                  <p className="text-sm font-black text-amber-950">Novos cadastros via App</p>
+                  <p className="text-xs font-medium text-amber-800">
+                    {appPendingCount} cadastro(s) aguardando validação — confira nome, telefone, veículo e data de envio.
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                className="gap-1.5 bg-amber-600 font-semibold text-white hover:bg-amber-700"
+                onClick={() => aplicarFiltroRapido(STATUS_VALIDACAO_QUERY)}
+              >
+                <Eye className="h-3.5 w-3.5" /> Ver todos
+              </Button>
+            </div>
+
+            {pendentesApp.length > 0 && (
+              <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                {pendentesApp.slice(0, 6).map((item) => {
+                  const veiculoLabel =
+                    TIPO_VEICULO_LABEL[item.veiculo.toLowerCase() as keyof typeof TIPO_VEICULO_LABEL] ||
+                    item.veiculo ||
+                    "Veículo não informado";
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-start justify-between gap-2 rounded-xl border border-amber-200 bg-white/95 p-2.5 shadow-sm"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <p className="truncate text-sm font-bold text-slate-800">{item.nome}</p>
+                        <p className="flex items-center gap-1 text-[11px] text-slate-600">
+                          <Phone className="h-3 w-3 shrink-0 text-amber-600" />
+                          {item.telefone ? formatarTelefone(item.telefone) : "Telefone não informado"}
+                        </p>
+                        <p className="flex items-center gap-1 text-[11px] text-slate-600">
+                          <Truck className="h-3 w-3 shrink-0 text-amber-600" />
+                          {veiculoLabel}
+                          {item.placa ? ` • ${item.placa}` : ""}
+                        </p>
+                        <p className="flex items-center gap-1 text-[10px] text-slate-500">
+                          <Clock className="h-3 w-3 shrink-0" />
+                          {[formatarDataBR(item.criadoEm), formatarHoraBR(item.criadoEm)]
+                            .filter((v) => v && v !== "—")
+                            .join(" ") || "Data não informada"}
+                        </p>
+                      </div>
+                      <Badge className="shrink-0 border border-amber-300 bg-amber-100 px-2 py-0.5 text-[9px] font-bold uppercase text-amber-900">
+                        Novo Cadastro via App
+                      </Badge>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {/* Busca + toggle filtros */}
@@ -660,9 +758,9 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
                         <Badge className={`text-[9px] uppercase font-bold px-2 ${STATUS_COR[normalizarStatusPrestador(p.status)] || "bg-gray-100 text-gray-600"}`}>
                           {STATUS_LABEL[normalizarStatusPrestador(p.status)] || "—"}
                         </Badge>
-                        {p.origemCadastro === "app_motorista" && normalizarStatusPrestador(p.status) === "analise" && (
+                        {(p.origemCadastro === "app_motorista" || p.origemCadastro === "app_prestador" || Boolean(p.authUserId)) && normalizarStatusPrestador(p.status) === "analise" && (
                           <Badge className="text-[9px] uppercase font-bold px-2 bg-amber-100 text-amber-800 border border-amber-300">
-                            📱 Via App
+                            Novo Cadastro via App
                           </Badge>
                         )}
                       </div>

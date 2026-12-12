@@ -3,6 +3,10 @@ import { sincronizarComEscala } from "@/services/ordemServicoService";
 import { gerarLinkRastreio } from "@/services/rastreamento/trackingService";
 import { veiculoCompativel, tiposVeiculoDoPrestador } from "@/services/operacao/redeVeiculoFiltro";
 import { bairroComSigla, type EnderecoResumoRota } from "@/lib/resumoRotaOS";
+import {
+  codigoDeCondicaoRepasse,
+  obterOpcaoCondicaoPagamento,
+} from "@/lib/condicaoPagamentoPrestador";
 
 // ============================================================
 // Tipos
@@ -539,7 +543,9 @@ export async function notificarOportunidadeRede(
 
     const { data: osData } = await supabase
       .from("ordens_servico")
-      .select("id, numero, veiculo_tipo, custo_prestador, enderecos")
+      .select(
+        "id, numero, veiculo_tipo, custo_prestador, enderecos, distancia_km, condicao_repasse_prestador, periodo_repasse, data_previsao_repasse",
+      )
       .eq("id", osId)
       .maybeSingle();
 
@@ -572,15 +578,42 @@ export async function notificarOportunidadeRede(
       ? ` Repasse: R$ ${valor.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
       : "";
 
+    // Payload completo para push/realtime (número, km, origem/destino e pagamento).
+    const cidadeOrigem = String(coleta?.cidade || "").trim();
+    const cidadeDestino = String(entrega?.cidade || "").trim();
+    const origemTexto = [String(coleta?.bairro || "").trim(), cidadeOrigem]
+      .filter(Boolean)
+      .join(" - ");
+    const destinoTexto = [String(entrega?.bairro || "").trim(), cidadeDestino]
+      .filter(Boolean)
+      .join(" - ");
+    const km = Number(osRow?.distancia_km);
+    const codigoPagamento = codigoDeCondicaoRepasse(
+      String(osRow?.condicao_repasse_prestador || ""),
+      String(osRow?.periodo_repasse || ""),
+    );
+    const opcaoPagamento = obterOpcaoCondicaoPagamento(codigoPagamento);
+    const dataPrev = String(osRow?.data_previsao_repasse || "").slice(0, 10);
+    const previsaoPagamento = dataPrev && !/pix|24h/i.test(opcaoPagamento.previsaoTexto)
+      ? `${opcaoPagamento.previsaoTexto} (prev. ${dataPrev.split("-").reverse().join("/")})`
+      : opcaoPagamento.previsaoTexto;
+
     const titulo = "Nova OS disponível na Rede";
-    const mensagem = `OS ${numero}${rota ? ` • ${rota}` : ""}${valorTexto} Abra a Rede de Oportunidades para aceitar.`;
+    const mensagem = `OS ${numero}${rota ? ` • ${rota}` : ""}${Number.isFinite(km) && km > 0 ? ` • ${km.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km` : ""}${valorTexto} Abra a Rede de Oportunidades para aceitar.`;
 
     const alertaPayload = {
       os_id: osId,
       oportunidade_id: oportunidadeId || null,
       numero,
       rota,
+      km: Number.isFinite(km) && km > 0 ? km : null,
+      cidade_origem: cidadeOrigem || null,
+      cidade_destino: cidadeDestino || null,
+      origem: origemTexto || rota,
+      destino: destinoTexto || null,
       valor_prestador: valor,
+      condicao_pagamento: opcaoPagamento.label,
+      previsao_pagamento: previsaoPagamento,
       click_action: "FLUTTER_NOTIFICATION_CLICK",
       routing: "/rede",
     };

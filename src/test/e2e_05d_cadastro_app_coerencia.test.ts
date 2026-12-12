@@ -34,7 +34,7 @@ describe("E2E-05D — status canônico (aliases)", () => {
   });
 
   it("statusAliases cobre os pares canônicos", () => {
-    expect(statusAliases("analise")).toEqual(["analise", "em_analise"]);
+    expect(statusAliases("analise")).toEqual(["analise", "em_analise", "aguardando_validacao"]);
     expect(statusAliases("ativo")).toEqual(["ativo", "aprovado"]);
     expect(statusAliases("bloqueado")).toEqual(["bloqueado"]);
   });
@@ -54,13 +54,13 @@ describe("E2E-05D — status canônico (aliases)", () => {
 describe("E2E-05D — cadastro APP pendente visível + contador", () => {
   it("lista identifica cadastro APP aguardando validação", () => {
     expect(LISTA).toMatch(/origemCadastro === "app_motorista"/);
-    expect(LISTA).toMatch(/Via App/);
+    expect(LISTA).toMatch(/Novo Cadastro via App/);
     expect(LISTA).not.toMatch(/Novo cadastro APP · Aguardando validação/);
   });
 
   it("contador vem do banco (origem_cadastro=app_motorista + status pendente)", () => {
-    expect(LISTA).toMatch(/\.eq\("origem_cadastro",\s*"app_motorista"\)/);
-    expect(LISTA).toMatch(/\.in\("status",\s*\["analise",\s*"em_analise"\]\)/);
+    expect(LISTA).toMatch(/\.or\("origem_cadastro\.eq\.app_motorista,origem\.eq\.app_prestador/);
+    expect(LISTA).toMatch(/\.in\("status",\s*\["analise",\s*"em_analise",\s*"aguardando_validacao"/);
     expect(LISTA).toMatch(/appPendingCount/);
     expect(LISTA).toMatch(/aguardando validação/);
   });

@@ -115,7 +115,7 @@ async function obterFcmAuth(): Promise<FcmAuth | null> {
 
   const chave = await crypto.subtle.importKey(
     "pkcs8",
-    pemParaDer(privateKey),
+    pemParaDer(privateKey) as unknown as BufferSource,
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
     false,
     ["sign"],
@@ -185,9 +185,15 @@ async function enviarFcm(
         tipo: String(item.tipo || "nova_os"),
         os_id: osId,
         notificacao_id: item.notificacao_id ? String(item.notificacao_id) : "",
+        numero: String(p.numero || ""),
+        km: p.km != null ? String(p.km) : "",
         cidade_origem: cidadeOrigem,
         cidade_destino: cidadeDestino,
+        origem: String(p.origem || cidadeOrigem || ""),
+        destino: String(p.destino || cidadeDestino || ""),
         valor_prestador: valorPrestador,
+        condicao_pagamento: String(p.condicao_pagamento || ""),
+        previsao_pagamento: String(p.previsao_pagamento || ""),
         rota,
         click_action: "FLUTTER_NOTIFICATION_CLICK",
       },
@@ -215,6 +221,83 @@ async function enviarFcm(
   return { ok: false, erro: texto.slice(0, 500), tokenInvalido };
 }
 
+async function enriquecerPayload(
+  supabase: any,
+  item: FilaItem,
+): Promise<Record<string, unknown>> {
+  const payload: Record<string, unknown> = { ...(item.payload || {}) };
+  if (!item.os_id) return payload;
+
+  try {
+    const { data: os } = await supabase
+      .from("ordens_servico")
+      .select(
+        "numero, distancia_km, custo_prestador, origem, destino, enderecos, condicao_repasse_prestador, periodo_repasse, data_previsao_repasse, carga",
+      )
+      .eq("id", item.os_id)
+      .maybeSingle();
+    if (!os) return payload;
+
+    const row = os as Record<string, unknown>;
+    const enderecos = Array.isArray(row.enderecos)
+      ? (row.enderecos as Record<string, unknown>[])
+      : [];
+    const coleta =
+      enderecos.find((e) => String(e?.tipo || "").includes("coleta")) || enderecos[0];
+    const entrega =
+      [...enderecos]
+        .reverse()
+        .find((e) => String(e?.tipo || "").includes("entrega")) ||
+      enderecos[enderecos.length - 1];
+
+    const cidadeOrigem = String(coleta?.cidade || row.origem || payload.cidade_origem || "");
+    const cidadeDestino = String(entrega?.cidade || row.destino || payload.cidade_destino || "");
+    const origem = [String(coleta?.bairro || ""), cidadeOrigem].filter(Boolean).join(" - ");
+    const destino = [String(entrega?.bairro || ""), cidadeDestino].filter(Boolean).join(" - ");
+
+    const cond = String(row.condicao_repasse_prestador || "");
+    const periodo = String(row.periodo_repasse || "");
+    const condicao =
+      cond === "avista"
+        ? "À vista / PIX após entrega"
+        : periodo === "semanal"
+          ? "Semanal (toda sexta-feira)"
+          : periodo === "quinzenal"
+            ? "Quinzenal (dias 15 e 30)"
+            : periodo === "d15"
+              ? "Faturado 15 dias"
+              : cond === "faturado"
+                ? "Faturado"
+                : String(payload.condicao_pagamento || "");
+
+    const dataPrev = String(row.data_previsao_repasse || "").slice(0, 10);
+    const previsao =
+      String(payload.previsao_pagamento || "") ||
+      (dataPrev ? `Vencimento ${dataPrev.split("-").reverse().join("/")}` : "");
+
+    const rota = [origem || cidadeOrigem, destino || cidadeDestino]
+      .filter(Boolean)
+      .join(" ➜ ");
+
+    return {
+      ...payload,
+      numero: row.numero || payload.numero || "",
+      km: row.distancia_km != null ? row.distancia_km : payload.km,
+      cidade_origem: cidadeOrigem,
+      cidade_destino: cidadeDestino,
+      origem,
+      destino,
+      rota: payload.rota || rota,
+      condicao_pagamento: condicao,
+      previsao_pagamento: previsao,
+      valor_prestador: payload.valor_prestador ?? row.custo_prestador,
+    };
+  } catch (erro) {
+    console.warn("[enviar-push] Falha ao enriquecer payload da OS:", erro);
+    return payload;
+  }
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -227,20 +310,19 @@ serve(async (req) => {
   const authHeader = req.headers.get("Authorization") || "";
   const internal = req.headers.get("x-internal-token") || "";
   const shared = Deno.env.get("PUSH_INTERNAL_TOKEN") || "";
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
   const autorizadoServico =
     authHeader === `Bearer ${serviceKey}` || (Boolean(shared) && internal === shared);
 
-  // Permite que o TMS (usuário autenticado) acione o processamento da fila
-  // pelo botão "Notificar base/agregados", sem expor a service role no browser.
+  // Valida o usuário autenticado do TMS sem depender do SUPABASE_ANON_KEY
+  // (usa o próprio cliente service role para validar o bearer recebido).
+  const serviceClient = createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false },
+  });
   let autorizadoUsuario = false;
-  if (!autorizadoServico && anonKey && authHeader.startsWith("Bearer ")) {
+  if (!autorizadoServico && authHeader.startsWith("Bearer ")) {
     try {
-      const clienteUsuario = createClient(supabaseUrl, anonKey, {
-        global: { headers: { Authorization: authHeader } },
-        auth: { persistSession: false },
-      });
-      const { data } = await clienteUsuario.auth.getUser();
+      const token = authHeader.slice("Bearer ".length).trim();
+      const { data } = await serviceClient.auth.getUser(token);
       autorizadoUsuario = Boolean(data?.user);
     } catch {
       autorizadoUsuario = false;
@@ -255,9 +337,7 @@ serve(async (req) => {
     const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
     const filaId = body && typeof body.fila_id === "string" ? body.fila_id : null;
 
-    const supabase = createClient(supabaseUrl, serviceKey, {
-      auth: { persistSession: false },
-    });
+    const supabase = serviceClient;
 
     let consulta = supabase
       .from("push_notificacoes_fila")
@@ -273,14 +353,17 @@ serve(async (req) => {
 
     const fcm = await obterFcmAuth();
     if (!fcm) {
-      return json(
-        {
-          error: "FCM_NAO_CONFIGURADO",
-          message:
-            "Configure o secret FCM_SERVICE_ACCOUNT_JSON (ou FCM_ACCESS_TOKEN + FCM_PROJECT_ID) no Supabase.",
-        },
-        503,
-      );
+      // Sem FCM configurado não é erro para o TMS: a publicação/reenvio na
+      // Rede continua funcionando (realtime + portal_notificacoes) e a fila
+      // permanece pendente para quando as credenciais forem configuradas.
+      return json({
+        ok: true,
+        configurado: false,
+        processados: 0,
+        motivo: "FCM_NAO_CONFIGURADO",
+        message:
+          "Configure o secret FCM_SERVICE_ACCOUNT_JSON (ou FCM_ACCESS_TOKEN + FCM_PROJECT_ID) no Supabase.",
+      });
     }
 
     let enviados = 0;
@@ -288,6 +371,10 @@ serve(async (req) => {
     let semToken = 0;
 
     for (const item of fila as FilaItem[]) {
+      const itemEnriquecido: FilaItem = {
+        ...item,
+        payload: await enriquecerPayload(supabase, item),
+      };
       await supabase
         .from("push_notificacoes_fila")
         .update({ status: "enviando" })
@@ -312,7 +399,7 @@ serve(async (req) => {
       let ultimoErro = "";
 
       for (const t of tokens as TokenItem[]) {
-        const resultado = await enviarFcm(fcm, t.token, item);
+        const resultado = await enviarFcm(fcm, t.token, itemEnriquecido);
         if (resultado.ok) {
           algumOk = true;
           enviados++;

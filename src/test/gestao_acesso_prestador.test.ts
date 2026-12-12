@@ -37,7 +37,7 @@ describe("Gestão de acesso de prestadores", () => {
   it("usa uma Edge Function autenticada para operações de Auth sem expor service role", () => {
     const edge = ler("supabase/functions/gestao-acesso-prestador/index.ts");
     const config = ler("supabase/config.toml");
-    expect(config).toContain("[functions.gestao-acesso-prestador]\nverify_jwt = true");
+    expect(config).toMatch(/\[functions\.gestao-acesso-prestador\]\r?\nverify_jwt = true/);
     expect(edge).toContain("tenant_usuarios");
     expect(edge).toContain("PAPEIS_GESTAO_ACESSO");
     expect(edge).toContain("admin.auth.admin.updateUserById");
@@ -47,14 +47,19 @@ describe("Gestão de acesso de prestadores", () => {
 
   it("exibe painel de ativação, preferências do App e ações sincronizadas com o status", () => {
     const source = ler("src/components/prestadores/PrestadorDetalhe.tsx");
-    expect(source).toContain("Gerenciamento de Acesso");
+    expect(source).toContain("Conta do Aplicativo");
+    expect(source).toContain("Modalidades Liberadas no App");
     expect(source).toContain("Preferências escolhidas no app");
     expect(source).toContain("Ambos (Contrato e Esporádico)");
-    expect(source).toContain("Ativar Prestador e Gerar Credencial");
+    expect(source).toContain("Criar / Vincular Conta");
+    expect(source).toContain("Enviar Link de Redefinição de Senha");
+    expect(source).toContain("Definir Nova Senha Manualmente");
+    expect(source).toContain("Copiar Acesso para WhatsApp");
+    expect(source).toContain("f_definir_senha_prestador");
+    expect(source).toContain("toggleModalidadeApp");
     expect(source).toContain("setModalAprovarOpen(true)");
     expect(source).toContain("AprovarPrestadorModal");
     expect(source).toContain('executarAcaoAcesso("bloquear")');
-    expect(source).toContain('executarAcaoAcesso("reenviar_credenciais")');
     expect(source).toContain("motoristaAtivo ? (");
     expect(source).toContain("Prestador Ativo");
     expect(source).not.toContain("onClick={liberarAcessoApp}");

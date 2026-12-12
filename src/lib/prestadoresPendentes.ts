@@ -10,7 +10,7 @@
  *  - cadastro do App (app_motorista) ainda não liberado (liberado_app = false);
  *  - cadastro do App (app_motorista) sem a flag liberado_app (null).
  */
-export const STATUS_AGUARDANDO_VALIDACAO = ["analise", "em_analise"] as const;
+export const STATUS_AGUARDANDO_VALIDACAO = ["analise", "em_analise", "aguardando_validacao", "pendente"] as const;
 
 /** Condições PostgREST (cada item é um grupo válido dentro de `.or(...)`). */
 export const CONDICOES_AGUARDANDO_VALIDACAO: string[] = [
