@@ -1,0 +1,383 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  Upload,
+  Sparkles,
+  FileSpreadsheet,
+  Trash2,
+  Plus,
+  Loader2,
+  Download,
+  Route,
+  Image as ImageIcon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  exportarRomaneioExcel,
+  extrairRomaneioIA,
+  baixarModeloRomaneio,
+  paradaVazia,
+  cabecalhoVazio,
+  aceitaArquivo,
+  type RomaneioCabecalho,
+  type RomaneioExtraido,
+  type RomaneioParada,
+} from "@/services/operacao/romaneioImportService";
+
+export interface ImportadorRotaInteligenteProps {
+  onAplicar: (dados: RomaneioExtraido) => void;
+  valor?: RomaneioParada[];
+  onChangeParadas?: (paradas: RomaneioParada[]) => void;
+  valorCabecalho?: RomaneioCabecalho;
+  onChangeCabecalho?: (cabecalho: RomaneioCabecalho) => void;
+  compacto?: boolean;
+  titulo?: string;
+  descricao?: string;
+}
+
+function money(v: number): string {
+  return (Number.isFinite(v) ? v : 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+const COLUNAS: Array<{ key: keyof RomaneioParada; label: string; type?: string; width?: string }> = [
+  { key: "numero_nota", label: "NF", width: "w-24" },
+  { key: "numero_pedido", label: "Pedido", width: "w-28" },
+  { key: "destinatario", label: "Destinatário", width: "w-44" },
+  { key: "endereco", label: "Endereço", width: "w-52" },
+  { key: "numero", label: "Nº", width: "w-16" },
+  { key: "bairro", label: "Bairro", width: "w-32" },
+  { key: "cidade", label: "Cidade", width: "w-32" },
+  { key: "uf", label: "UF", width: "w-14" },
+  { key: "cep", label: "CEP", width: "w-24" },
+  { key: "volumes", label: "Vol.", type: "number", width: "w-16" },
+  { key: "peso_kg", label: "Peso", type: "number", width: "w-20" },
+  { key: "valor_nf", label: "Vlr NF", type: "number", width: "w-24" },
+  { key: "distancia_km", label: "KM", type: "number", width: "w-18" },
+  { key: "frete_item", label: "Frete", type: "number", width: "w-24" },
+];
+
+export default function ImportadorRotaInteligente({
+  onAplicar,
+  valor,
+  onChangeParadas,
+  valorCabecalho,
+  onChangeCabecalho,
+  compacto = false,
+  titulo = "Importar Romaneio / Rota (Foto, PDF ou Planilha)",
+  descricao = "Envie a autorização de carregamento, romaneio ou planilha. A IA lê e monta a grade editável.",
+}: ImportadorRotaInteligenteProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [paradas, setParadas] = useState<RomaneioParada[]>(valor || []);
+  const [cabecalho, setCabecalho] = useState<RomaneioCabecalho>(valorCabecalho || cabecalhoVazio());
+  const [processando, setProcessando] = useState(false);
+  const [arrastando, setArrastando] = useState(false);
+  const [arquivosNomes, setArquivosNomes] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (valor) setParadas(valor);
+  }, [valor]);
+
+  useEffect(() => {
+    if (valorCabecalho) setCabecalho(valorCabecalho);
+  }, [valorCabecalho]);
+
+  const aplicarParadas = (lista: RomaneioParada[]) => {
+    setParadas(lista);
+    onChangeParadas?.(lista);
+  };
+
+  const aplicarCabecalho = (c: RomaneioCabecalho) => {
+    setCabecalho(c);
+    onChangeCabecalho?.(c);
+  };
+
+  const totais = useMemo(() => {
+    return paradas.reduce(
+      (acc, p) => {
+        acc.volumes += Number(p.volumes) || 0;
+        acc.peso += Number(p.peso_kg) || 0;
+        acc.valorNf += Number(p.valor_nf) || 0;
+        acc.frete += Number(p.frete_item) || 0;
+        acc.km += Number(p.distancia_km) || 0;
+        return acc;
+      },
+      { volumes: 0, peso: 0, valorNf: 0, frete: 0, km: 0 },
+    );
+  }, [paradas]);
+
+  const processarArquivos = async (files: File[]) => {
+    if (!files.length) return;
+    setProcessando(true);
+    setArquivosNomes(files.map((f) => f.name));
+    try {
+      const resultado = await extrairRomaneioIA(files);
+      if (!resultado.ok || !resultado.dados) {
+        toast.error(resultado.erro || "Não foi possível ler o arquivo.");
+        return;
+      }
+      const dados = resultado.dados;
+      if (dados.paradas.length === 0) {
+        toast.warning("A IA não encontrou paradas legíveis. Adicione manualmente ou tente outro arquivo.");
+      } else {
+        toast.success(`${dados.paradas.length} parada(s) extraída(s) por IA.`);
+      }
+      aplicarParadas(dados.paradas);
+      aplicarCabecalho(dados.cabecalho);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Falha ao processar os arquivos.");
+    } finally {
+      setProcessando(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  };
+
+  const onSelecionarArquivos = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    const invalidos = files.filter((f) => !aceitaArquivo(f));
+    if (invalidos.length) {
+      toast.error(`Formato não suportado: ${invalidos.map((f) => f.name).join(", ")}`);
+    }
+    const validos = files.filter((f) => aceitaArquivo(f));
+    if (validos.length) void processarArquivos(validos);
+  };
+
+  const onDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setArrastando(false);
+    const files = Array.from(e.dataTransfer.files || []).filter((f) => aceitaArquivo(f));
+    if (files.length) void processarArquivos(files);
+    else toast.error("Arraste uma foto, PDF ou planilha válida.");
+  };
+
+  const atualizar = (id: string, key: keyof RomaneioParada, raw: string) => {
+    const numericos: Array<keyof RomaneioParada> = ["volumes", "peso_kg", "valor_nf", "distancia_km", "frete_item", "sequencia"];
+    const valorConvertido = numericos.includes(key) ? Number(raw) || 0 : raw;
+    const lista = paradas.map((p) => (p.id === id ? { ...p, [key]: valorConvertido } : p));
+    aplicarParadas(lista);
+  };
+
+  const atualizarCabecalho = (key: keyof RomaneioCabecalho, raw: string) => {
+    const numericos: Array<keyof RomaneioCabecalho> = ["km_total", "valor_frete_cliente"];
+    const valorConvertido = numericos.includes(key) ? Number(raw) || 0 : raw;
+    aplicarCabecalho({ ...cabecalho, [key]: valorConvertido });
+  };
+
+  const adicionarLinha = () => {
+    aplicarParadas([...paradas, paradaVazia(paradas.length + 1)]);
+  };
+
+  const removerLinha = (id: string) => {
+    aplicarParadas(paradas.filter((p) => p.id !== id).map((p, idx) => ({ ...p, sequencia: idx + 1 })));
+  };
+
+  const exportar = () => {
+    if (!paradas.length) {
+      toast.warning("Nada para exportar.");
+      return;
+    }
+    exportarRomaneioExcel(paradas, cabecalho);
+    toast.success("Planilha .xlsx gerada.");
+  };
+
+  return (
+    <Card className="w-full border-dashed">
+      <CardHeader className={compacto ? "pb-2" : undefined}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-indigo-600" />
+              {titulo}
+            </CardTitle>
+            <CardDescription className="text-xs">{descricao}</CardDescription>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={baixarModeloRomaneio}>
+              <Download className="w-3.5 h-3.5 mr-1" /> Modelo
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={exportar} disabled={!paradas.length}>
+              <FileSpreadsheet className="w-3.5 h-3.5 mr-1" /> Exportar Planilha
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div
+          onDragOver={(e) => { e.preventDefault(); setArrastando(true); }}
+          onDragLeave={() => setArrastando(false)}
+          onDrop={onDrop}
+          className={`relative rounded-xl border-2 border-dashed p-4 text-center transition-colors ${
+            arrastando ? "border-indigo-500 bg-indigo-50" : "border-slate-300 bg-slate-50"
+          }`}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            accept=".jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv,image/*,application/pdf"
+            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            onChange={onSelecionarArquivos}
+            disabled={processando}
+          />
+          <div className="flex flex-col items-center gap-1">
+            {processando ? (
+              <Loader2 className="w-10 h-10 text-indigo-500 animate-spin" />
+            ) : (
+              <div className="flex items-center gap-2 text-slate-500">
+                <ImageIcon className="w-7 h-7" />
+                <Upload className="w-7 h-7" />
+                <FileSpreadsheet className="w-7 h-7" />
+              </div>
+            )}
+            <p className="text-sm font-semibold text-slate-700">
+              {processando ? "Lendo com IA..." : "Arraste aqui ou clique para enviar"}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Foto/print (JPG, PNG, WEBP), PDF ou planilha (XLSX, XLS, CSV) · até 10 arquivos · 20 MB cada
+            </p>
+            {arquivosNomes.length > 0 && !processando && (
+              <div className="mt-1 flex flex-wrap justify-center gap-1">
+                {arquivosNomes.map((n) => (
+                  <Badge key={n} variant="secondary" className="text-[10px]">{n}</Badge>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold uppercase text-slate-500">Romaneio / OC</label>
+            <Input
+              value={cabecalho.numero_romaneio}
+              onChange={(e) => atualizarCabecalho("numero_romaneio", e.target.value)}
+              placeholder="Ex.: OC-2026-001"
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold uppercase text-slate-500">Data</label>
+            <Input
+              type="date"
+              value={cabecalho.data}
+              onChange={(e) => atualizarCabecalho("data", e.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold uppercase text-slate-500">Veículo / Placa</label>
+            <Input
+              value={cabecalho.veiculo_placa}
+              onChange={(e) => atualizarCabecalho("veiculo_placa", e.target.value)}
+              placeholder="Ex.: Fiorino · ABC1D23"
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-slate-500">KM total</label>
+              <Input
+                type="number"
+                value={cabecalho.km_total}
+                onChange={(e) => atualizarCabecalho("km_total", e.target.value)}
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-emerald-600">Frete cliente (R$)</label>
+              <Input
+                type="number"
+                value={cabecalho.valor_frete_cliente}
+                onChange={(e) => atualizarCabecalho("valor_frete_cliente", e.target.value)}
+                className="h-8 text-xs border-emerald-200"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-[11px]">
+            <thead className="bg-slate-100 text-slate-600">
+              <tr>
+                <th className="px-1 py-1 text-left">#</th>
+                {COLUNAS.map((c) => (
+                  <th key={c.key} className="px-1 py-1 text-left whitespace-nowrap">{c.label}</th>
+                ))}
+                <th className="px-1 py-1" />
+              </tr>
+            </thead>
+            <tbody>
+              {paradas.length === 0 ? (
+                <tr>
+                  <td colSpan={COLUNAS.length + 2} className="px-3 py-6 text-center text-slate-400">
+                    Nenhuma parada. Importe um arquivo ou adicione linhas manualmente.
+                  </td>
+                </tr>
+              ) : (
+                paradas.map((p) => (
+                  <tr key={p.id} className="border-t hover:bg-slate-50">
+                    <td className="px-1 py-1 text-slate-400">{p.sequencia}</td>
+                    {COLUNAS.map((c) => (
+                      <td key={c.key} className="px-1 py-1">
+                        <Input
+                          type={c.type || "text"}
+                          value={String(p[c.key] ?? "")}
+                          onChange={(e) => atualizar(p.id, c.key, e.target.value)}
+                          className={`h-7 px-1 py-0 text-[11px] ${c.width || ""}`}
+                        />
+                      </td>
+                    ))}
+                    <td className="px-1 py-1">
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-rose-500"
+                        onClick={() => removerLinha(p.id)}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+            <Badge variant="outline">{paradas.length} parada(s)</Badge>
+            <Badge variant="outline">{totais.volumes} vol.</Badge>
+            <Badge variant="outline">{totais.peso.toFixed(1)} kg</Badge>
+            <Badge variant="outline">NF R$ {money(totais.valorNf)}</Badge>
+            <Badge variant="outline">Frete itens R$ {money(totais.frete)}</Badge>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={adicionarLinha}>
+              <Plus className="w-3.5 h-3.5 mr-1" /> Adicionar linha
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              disabled={paradas.length === 0}
+              onClick={() => {
+                if (!paradas.length) {
+                  toast.warning("Adicione ou importe paradas antes de aplicar.");
+                  return;
+                }
+                onAplicar({ cabecalho, paradas, provider: "manual", arquivos_processados: 0, planilhas_processadas: 0, gerado_em: new Date().toISOString() });
+                toast.success("Paradas aplicadas na rota/alocação.");
+              }}
+            >
+              <Route className="w-3.5 h-3.5 mr-1" /> Aplicar Paradas na Rota / Alocação
+            </Button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

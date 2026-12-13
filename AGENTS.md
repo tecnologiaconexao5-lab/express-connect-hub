@@ -1,5 +1,35 @@
 ﻿# Summary
 
+## MISSÃO ROTEIROS-PROGRAMACAO-EXTRATOR — Roteiro & Paradas, importador IA e despacho ao App (2026-12-13)
+
+**Status:** ✅ Concluída (código + migration + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (50,30s) · `npx vitest run src/test/roteiros_programacao_extrator.test.ts` **15/15** · regressão `escala_os_01` 5/5, `escala_os_03` 6/6, `escala_e2e_08h` 7/7, `refino_operacao_premium` 22/22 · migration **já aplicada** em produção (`roteiros_planejados` + 7 colunas em `alocacoes_escala` + metadados NF/valor/km em `rota_paradas`; dry-run idempotente **5/5**).
+
+### Entregas
+1. **Migration** `20261213000000_roteiros_programacao_extrator.sql`: tabela `roteiros_planejados` (paradas jsonb, valores cliente/prestador, romaneio, data, status, RLS staff/prestador); colunas em `alocacoes_escala` (`modalidade`, `enderecos`, `total_paradas`, `romaneio_cliente`, `valor_cliente`, `valor_prestador`, `roteiro_planejado_id`); expansão de `rota_paradas` (`numero_nota`, `numero_pedido`, `valor_nf`, `distancia_km`, `frete_item`, `romaneio_id`, `roteiro_planejado_id`) com RLS.
+2. **Extrator IA** `supabase/functions/extrair-romaneio-ia` (JWT, fotos/PDF/planilha, fallback de modelo; frete do cliente nunca vira repasse).
+3. **Serviços**: `romaneioImportService` (`extrairRomaneioIA`, `exportarRomaneioExcel`, `mapearParadasParaPedidos`, `baixarModeloRomaneio`), `programacaoOperacionalService` (`salvarRoteiroDaAlocacao` → `rota_paradas` + `alocacoes_escala` + notificação; `salvarRoteiroPlanejado`/`listarRoteirosPlanejados`/`excluirRoteiroPlanejado`), `tabelaFaixaKmService` (`faturamentoClientePorKm` pela faixa de KM).
+4. **Aba "Roteiro & Paradas"** (`RoteiroParadasTab`) na Escala: origem do cliente (ViaCEP + **geocodificação** via `geocodificarEndereco`, coords exibidas e invalidadas ao editar o endereço), importador inteligente, faturamento por faixa de KM com "Usar no faturamento" e exportação `.xlsx`.
+5. **Importador** `ImportadorRotaInteligente`: IA + planilha editável (colunas do romaneio) + exportar planilha + aplicar na rota.
+6. **Roteirizador Web** em 3 passos (Importação → Rotas → **Roteiros Salvos & Despacho**) com `RoteirosPlanejadosPanel` (despachar para o App / salvar roteiro da alocação).
+7. **Tabela de valores** por faixa de KM com `tipoVeiculo` e `valorFixo` (`tabelaValoresTypes`/`TabelaValoresForm`).
+8. **Guarda de despacho**: `EscalaLista` bloqueia salvar rota **sem origem** definida (mensagem explícita) e a aba sinaliza origem incompleta.
+
+### Arquivos
+- `supabase/migrations/20261213000000_roteiros_programacao_extrator.sql` · `scripts/_apply_roteiros_programacao_extrator.cjs`
+- `supabase/functions/extrair-romaneio-ia/` · `supabase/config.toml`
+- `src/services/operacao/{romaneioImportService,programacaoOperacionalService,tabelaFaixaKmService}.ts`
+- `src/components/operacao/{RoteiroParadasTab,ImportadorRotaInteligente,RoteirosPlanejadosPanel,RoteirizadorWeb,EscalaLista}.tsx`
+- `src/components/comercial/{TabelaValoresForm.tsx,tabelaValoresTypes.ts}` · `src/test/roteiros_programacao_extrator.test.ts` · `AGENTS.md`
+
+### Pendências
+1. (deploy) `git push` (Vercel) e `supabase functions deploy extrair-romaneio-ia`.
+2. (QA) Escala → aba Roteiro & Paradas: CEP preenche via ViaCEP e geocodifica a origem; editar o endereço limpa/recalcula as coordenadas; importar foto/PDF/planilha; buscar faixa de KM e "Usar no faturamento"; exportar `.xlsx`.
+3. (QA) Roteirizador: salvar roteiro planejado e despachar para o App; conferir `rota_paradas`/`alocacoes_escala` e notificação.
+4. (QA) Despacho sem origem → mensagem de bloqueio "sem origem".
+5. (produto) Confirmar provedor/modelo do extrator IA e limites de arquivo no ambiente.
+
+---
+
 ## MISSÃO GEOFENCE-ETAPA6 — Relatório de auditoria, exceções e SLA (Excel/PDF) (2026-12-12)
 
 **Status:** ✅ Concluída (código + testes + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m36s) · `npx vitest run src/test/geofence_relatorio.test.ts` **12/12**.

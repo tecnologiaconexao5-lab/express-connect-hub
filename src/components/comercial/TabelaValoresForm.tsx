@@ -73,7 +73,7 @@ export default function TabelaValoresForm({ tabela, modo, onVoltar, onSalvar }: 
 
   const addFaixa = () => {
     const f: RegraFaixa = {
-      id: String(Date.now()), pesoIni: 0, pesoFim: 0, kmIni: 0, kmFim: 0, cubagemIni: 0, cubagemFim: 0, regioesDestino: [], cepIni: "", cepFim: "", cidadeUF: "", prazoEstimado: 24, valorBase: 0, adicionalValor: 0, restricaoVeiculo: "", prioridade: 1, obs: ""
+      id: String(Date.now()), pesoIni: 0, pesoFim: 0, kmIni: 0, kmFim: 0, tipoVeiculo: "", valorFixo: 0, cubagemIni: 0, cubagemFim: 0, regioesDestino: [], cepIni: "", cepFim: "", cidadeUF: "", prazoEstimado: 24, valorBase: 0, adicionalValor: 0, restricaoVeiculo: "", prioridade: 1, obs: ""
     };
     update("faixas", [...(data.faixas || []), f]);
   };
@@ -221,6 +221,8 @@ export default function TabelaValoresForm({ tabela, modo, onVoltar, onSalvar }: 
                      <TableRow className="bg-slate-100/50">
                         <TableHead className="text-xs">Peso (Ini - Fim)</TableHead>
                         <TableHead className="text-xs">Km (Ini - Fim)</TableHead>
+                        <TableHead className="text-xs">Veículo</TableHead>
+                        <TableHead className="text-xs">Valor Fixo (R$)</TableHead>
                         <TableHead className="text-xs">CEP (Máscara Reduzida)</TableHead>
                         <TableHead className="text-xs">Adicional (R$)</TableHead>
                         <TableHead className="text-xs">Prioridade</TableHead>
@@ -228,10 +230,12 @@ export default function TabelaValoresForm({ tabela, modo, onVoltar, onSalvar }: 
                      </TableRow>
                   </TableHeader>
                   <TableBody>
-                     {(data.faixas || []).length === 0 ? <TableRow><TableCell colSpan={6} className="text-center py-6 text-muted-foreground text-sm">Sem regras condicionais cadastradas. Use o valor base ou faixas se necessário.</TableCell></TableRow> : (data.faixas || []).map((f, i) => (
+                     {(data.faixas || []).length === 0 ? <TableRow><TableCell colSpan={8} className="text-center py-6 text-muted-foreground text-sm">Sem regras condicionais cadastradas. Use o valor base ou faixas se necessário.</TableCell></TableRow> : (data.faixas || []).map((f, i) => (
                         <TableRow key={f.id}>
                            <TableCell><div className="flex gap-1 items-center"><Input className="w-16 h-8 text-xs p-1" value={f.pesoIni} onChange={e => {const t=[...(data.faixas || [])]; t[i].pesoIni = Number(e.target.value); update("faixas", t)}}/>- <Input className="w-16 h-8 text-xs p-1" value={f.pesoFim} onChange={e => {const t=[...(data.faixas || [])]; t[i].pesoFim = Number(e.target.value); update("faixas", t)}}/></div></TableCell>
                            <TableCell><div className="flex gap-1 items-center"><Input className="w-16 h-8 text-xs p-1" value={f.kmIni} onChange={e => {const t=[...(data.faixas || [])]; t[i].kmIni = Number(e.target.value); update("faixas", t)}}/>- <Input className="w-16 h-8 text-xs p-1" value={f.kmFim} onChange={e => {const t=[...(data.faixas || [])]; t[i].kmFim = Number(e.target.value); update("faixas", t)}}/></div></TableCell>
+                           <TableCell><Input className="w-24 h-8 text-xs p-1" placeholder="Qualquer" value={f.tipoVeiculo || ""} onChange={e => {const t=[...(data.faixas || [])]; t[i].tipoVeiculo = e.target.value; update("faixas", t)}}/></TableCell>
+                           <TableCell><Input className="w-24 h-8 text-xs p-1 font-bold text-blue-700 bg-blue-50" type="number" value={f.valorFixo || 0} onChange={e => {const t=[...(data.faixas || [])]; t[i].valorFixo = Number(e.target.value); update("faixas", t)}}/></TableCell>
                            <TableCell><div className="flex gap-1 items-center"><Input className="w-20 h-8 text-xs p-1" placeholder="CEP Ini" value={f.cepIni} onChange={e => {const t=[...(data.faixas || [])]; t[i].cepIni = e.target.value; update("faixas", t)}}/>- <Input className="w-20 h-8 text-xs p-1" placeholder="CEP Fim" value={f.cepFim} onChange={e => {const t=[...(data.faixas || [])]; t[i].cepFim = e.target.value; update("faixas", t)}}/></div></TableCell>
                            <TableCell><Input className="w-24 h-8 text-xs font-bold text-green-700 bg-green-50" type="number" value={f.adicionalValor} onChange={e => {const t=[...(data.faixas || [])]; t[i].adicionalValor = Number(e.target.value); update("faixas", t)}}/></TableCell>
                            <TableCell><Input className="w-14 h-8 text-xs text-center" type="number" value={f.prioridade} onChange={e => {const t=[...(data.faixas || [])]; t[i].prioridade = Number(e.target.value); update("faixas", t)}}/></TableCell>

@@ -1,0 +1,326 @@
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { MapPin, Search, Loader2, FileSpreadsheet, Wallet } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import ImportadorRotaInteligente from "./ImportadorRotaInteligente";
+import {
+  exportarRomaneioExcel,
+  type RomaneioCabecalho,
+  type RomaneioParada,
+} from "@/services/operacao/romaneioImportService";
+import {
+  faturamentoClientePorKm,
+  type FaixaKmCliente,
+} from "@/services/operacao/tabelaFaixaKmService";
+import type { OrigemCliente } from "@/services/operacao/programacaoOperacionalService";
+import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
+
+export interface RoteiroParadasTabProps {
+  clienteId: string;
+  clienteNome: string;
+  tipoVeiculo?: string;
+  kmTotal: number;
+  origem: OrigemCliente | null;
+  onOrigemChange: (origem: OrigemCliente) => void;
+  paradas: RomaneioParada[];
+  onParadasChange: (paradas: RomaneioParada[]) => void;
+  cabecalho: RomaneioCabecalho;
+  onCabecalhoChange: (cabecalho: RomaneioCabecalho) => void;
+  onUsarValorCliente?: (valor: number) => void;
+}
+
+export default function RoteiroParadasTab({
+  clienteId,
+  clienteNome,
+  tipoVeiculo,
+  kmTotal,
+  origem,
+  onOrigemChange,
+  paradas,
+  onParadasChange,
+  cabecalho,
+  onCabecalhoChange,
+  onUsarValorCliente,
+}: RoteiroParadasTabProps) {
+  const [buscandoCep, setBuscandoCep] = useState(false);
+  const [buscandoFaixa, setBuscandoFaixa] = useState(false);
+  const [geocodificando, setGeocodificando] = useState(false);
+  const [faixa, setFaixa] = useState<FaixaKmCliente | null>(null);
+  const [valorSugerido, setValorSugerido] = useState(0);
+  const [detalheFaixa, setDetalheFaixa] = useState("");
+  const ultimaConsultaGeoRef = useRef("");
+
+  useEffect(() => {
+    setFaixa(null);
+    setValorSugerido(0);
+    setDetalheFaixa("");
+  }, [clienteId, tipoVeiculo]);
+
+  const o = origem || {};
+
+  const consultaOrigem = (atual: OrigemCliente) =>
+    [atual.logradouro, atual.numero, atual.bairro, atual.cidade, atual.uf, atual.cep]
+      .filter(Boolean)
+      .join(", ");
+
+  const setOrigemCampo = (campo: keyof OrigemCliente, valor: string) => {
+    // editar qualquer campo do endereço invalida as coordenadas antigas
+    onOrigemChange({ ...o, [campo]: valor, latitude: null, longitude: null });
+  };
+
+  // Geocodifica a origem para que a rota seja despachada com coordenadas reais.
+  useEffect(() => {
+    if (!o.logradouro || !o.cidade) return;
+    if (o.latitude != null && o.longitude != null) return;
+    const consulta = consultaOrigem(o);
+    if (!consulta || consulta === ultimaConsultaGeoRef.current) return;
+
+    const timer = setTimeout(() => {
+      ultimaConsultaGeoRef.current = consulta;
+      setGeocodificando(true);
+      geocodificarEndereco(consulta)
+        .then((coord) => {
+          if (coord) {
+            onOrigemChange({ ...o, latitude: coord.latitude, longitude: coord.longitude });
+          }
+        })
+        .catch(() => {})
+        .finally(() => setGeocodificando(false));
+    }, 600);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [o.logradouro, o.numero, o.bairro, o.cidade, o.uf, o.cep, o.latitude, o.longitude]);
+
+  const buscarCep = async () => {
+    const cep = String(o.cep || "").replace(/\D/g, "");
+    if (cep.length !== 8) {
+      toast.error("Informe um CEP com 8 dígitos.");
+      return;
+    }
+    setBuscandoCep(true);
+    try {
+      const resp = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+      const json = (await resp.json()) as {
+        erro?: boolean;
+        logradouro?: string;
+        bairro?: string;
+        localidade?: string;
+        uf?: string;
+      };
+      if (json?.erro) {
+        toast.error("CEP não encontrado.");
+        return;
+      }
+      const enderecoCompleto: OrigemCliente = {
+        ...o,
+        cep: `${cep.slice(0, 5)}-${cep.slice(5)}`,
+        logradouro: json.logradouro || o.logradouro || "",
+        bairro: json.bairro || o.bairro || "",
+        cidade: json.localidade || o.cidade || "",
+        uf: json.uf || o.uf || "",
+        latitude: null,
+        longitude: null,
+      };
+      onOrigemChange(enderecoCompleto);
+
+      const consulta = consultaOrigem(enderecoCompleto);
+      if (consulta) {
+        ultimaConsultaGeoRef.current = consulta;
+        setGeocodificando(true);
+        const coord = await geocodificarEndereco(consulta).catch(() => null);
+        if (coord) {
+          onOrigemChange({
+            ...enderecoCompleto,
+            latitude: coord.latitude,
+            longitude: coord.longitude,
+          });
+        }
+        setGeocodificando(false);
+      }
+
+      toast.success("Endereço de origem preenchido via ViaCEP.");
+    } catch {
+      toast.error("Não foi possível consultar o CEP agora.");
+    } finally {
+      setBuscandoCep(false);
+    }
+  };
+
+  const buscarFaixa = async () => {
+    setBuscandoFaixa(true);
+    try {
+      const res = await faturamentoClientePorKm({
+        clienteId,
+        clienteNome,
+        tipoVeiculo,
+        km: Number(kmTotal) || 0,
+      });
+      setFaixa(res.faixa);
+      setValorSugerido(res.valorSugerido);
+      setDetalheFaixa(res.detalhe);
+      if (!res.faixa) toast.warning("Nenhuma faixa de KM ativa encontrada para este cliente/veículo.");
+      else toast.success("Faixa de KM localizada.");
+    } finally {
+      setBuscandoFaixa(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-bold flex items-center gap-2">
+            <MapPin className="w-4 h-4 text-primary" /> Origem do Cliente (Local de Coleta)
+          </CardTitle>
+          <CardDescription className="text-xs">
+            Preenchida automaticamente pelo cadastro do cliente. Confirme o CEP para completar via ViaCEP; as coordenadas são geocodificadas para despachar a rota.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div className="space-y-1">
+              <Label className="text-xs">CEP</Label>
+              <div className="flex gap-1">
+                <Input value={String(o.cep || "")} onChange={(e) => setOrigemCampo("cep", e.target.value)} className="h-8 text-xs" />
+                <Button type="button" size="icon" variant="outline" className="h-8 w-8" onClick={buscarCep} disabled={buscandoCep}>
+                  {buscandoCep ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                </Button>
+              </div>
+            </div>
+            <div className="space-y-1 md:col-span-2">
+              <Label className="text-xs">Logradouro</Label>
+              <Input value={String(o.logradouro || "")} onChange={(e) => setOrigemCampo("logradouro", e.target.value)} className="h-8 text-xs" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Número</Label>
+              <Input value={String(o.numero || "")} onChange={(e) => setOrigemCampo("numero", e.target.value)} className="h-8 text-xs" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Bairro</Label>
+              <Input value={String(o.bairro || "")} onChange={(e) => setOrigemCampo("bairro", e.target.value)} className="h-8 text-xs" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Cidade</Label>
+              <Input value={String(o.cidade || "")} onChange={(e) => setOrigemCampo("cidade", e.target.value)} className="h-8 text-xs" />
+            </div>
+            <div className="space-y-1 w-24">
+              <Label className="text-xs">UF</Label>
+              <Input value={String(o.uf || "")} onChange={(e) => setOrigemCampo("uf", e.target.value.toUpperCase().slice(0, 2))} className="h-8 text-xs" />
+            </div>
+          </div>
+          {(!o.cidade || !o.logradouro) && (
+            <p className="text-[11px] text-rose-600">
+              Origem incompleta. Informe ao menos Logradouro e Cidade para despachar a rota.
+            </p>
+          )}
+          {o.latitude != null && o.longitude != null ? (
+            <p className="text-[11px] text-emerald-600">
+              Origem geocodificada: {Number(o.latitude).toFixed(5)}, {Number(o.longitude).toFixed(5)}
+            </p>
+          ) : geocodificando ? (
+            <p className="text-[11px] text-slate-500 flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" /> Geocodificando origem...
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <ImportadorRotaInteligente
+        valor={paradas}
+        valorCabecalho={cabecalho}
+        onChangeParadas={onParadasChange}
+        onChangeCabecalho={onCabecalhoChange}
+        onAplicar={(dados) => {
+          onParadasChange(dados.paradas);
+          onCabecalhoChange(dados.cabecalho);
+          if (dados.cabecalho.km_total > 0 && Number(kmTotal) <= 0) {
+            toast.info("KM total do romaneio identificado. Ajuste os campos KM Inicial/Final no bloco de KM.");
+          }
+        }}
+        titulo="Importar Rota da Alocação (Foto, PDF ou Planilha)"
+        descricao="A grade abaixo alimenta o Roteiro & Paradas e o App do motorista."
+        compacto
+      />
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-bold flex items-center gap-2">
+            <Wallet className="w-4 h-4 text-emerald-600" /> Faturamento do Cliente por Faixa de KM
+          </CardTitle>
+          <CardDescription className="text-xs">
+            Consulta a tabela de preços do cliente pela faixa de KM total. O repasse do prestador é independente.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span className="rounded-lg border bg-slate-50 px-3 py-1.5">
+              KM total da rota: <strong>{Number(kmTotal || 0).toFixed(1)} km</strong>
+            </span>
+            <Button type="button" size="sm" variant="outline" onClick={buscarFaixa} disabled={buscandoFaixa}>
+              {buscandoFaixa ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <Search className="w-3.5 h-3.5 mr-1" />}
+              Buscar faixa de KM
+            </Button>
+            {cabecalho.valor_frete_cliente > 0 && (
+              <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-emerald-800">
+                Frete informado no romaneio: <strong>R$ {Number(cabecalho.valor_frete_cliente).toFixed(2)}</strong>
+              </span>
+            )}
+          </div>
+
+          {faixa && (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 text-xs text-indigo-900">
+              <p className="font-bold">
+                {faixa.tabelaNome} · faixa {faixa.kmInicial}–{faixa.kmFinal === Number.MAX_SAFE_INTEGER ? "∞" : faixa.kmFinal} km
+              </p>
+              <p className="text-[11px] mt-0.5">{detalheFaixa}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className="rounded-md bg-white px-2 py-1 font-bold text-indigo-700">
+                  Faturamento sugerido: R$ {valorSugerido.toFixed(2)}
+                </span>
+                {onUsarValorCliente && (
+                  <Button type="button" size="sm" className="h-7 bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => onUsarValorCliente(valorSugerido)}>
+                    Usar no faturamento
+                  </Button>
+                )}
+                {onUsarValorCliente && cabecalho.valor_frete_cliente > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7"
+                    onClick={() => onUsarValorCliente(Number(cabecalho.valor_frete_cliente))}
+                  >
+                    Usar frete do romaneio (R$ {Number(cabecalho.valor_frete_cliente).toFixed(2)})
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (!paradas.length) {
+                  toast.warning("Nada para exportar.");
+                  return;
+                }
+                exportarRomaneioExcel(paradas, cabecalho, `rota-${clienteNome || "alocacao"}`);
+                toast.success("Rota exportada em .xlsx.");
+              }}
+              disabled={!paradas.length}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 mr-1" /> Exportar rota (.xlsx)
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

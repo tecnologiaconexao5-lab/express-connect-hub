@@ -38,6 +38,10 @@ import SubstituicaoInteligenteModal from "./SubstituicaoInteligenteModal";
 import { ColetaReversaFields, emptyReversaFields, dbToReversaFields, hasReversaData, REVERSA_STATUS_LABELS, type ReversaFields } from "./ColetaReversaFields";
 import { ColetaReversaFinanceiro } from "./ColetaReversaFinanceiro";
 import { useEscalaRealtime } from "@/hooks/useEscalaRealtime";
+import RoteiroParadasTab from "./RoteiroParadasTab";
+import { salvarRoteiroDaAlocacao, type OrigemCliente } from "@/services/operacao/programacaoOperacionalService";
+import { cabecalhoVazio, type RomaneioCabecalho, type RomaneioParada } from "@/services/operacao/romaneioImportService";
+import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
 
 
 import jsPDF from "jspdf";
@@ -385,6 +389,10 @@ export default function EscalaLista() {
   const [horarioFim, setHorarioFim] = useState("");
   const [kmInicial, setKmInicial] = useState<number>(0);
   const [kmFinal, setKmFinal] = useState<number>(0);
+  // Roteiro & Paradas (Programação Operacional integrada ao App).
+  const [origemCliente, setOrigemCliente] = useState<OrigemCliente | null>(null);
+  const [roteiroParadas, setRoteiroParadas] = useState<RomaneioParada[]>([]);
+  const [roteiroCabecalho, setRoteiroCabecalho] = useState<RomaneioCabecalho>(cabecalhoVazio());
   const [statusOperacional, setStatusOperacional] = useState("planejado");
   const [observacaoOperacional, setObservacaoOperacional] = useState("");
   // Tempos operacionais começam VAZIOS — só exibem valores reais (metadata/App).
@@ -413,6 +421,64 @@ export default function EscalaLista() {
       }, 500); // Wait for initial render and data load
     }
   }, []);
+
+  // Origem Obrigatória do Cliente — preenche automaticamente ao selecionar o cliente.
+  useEffect(() => {
+    let ativo = true;
+    if (!novoClienteId) {
+      setOrigemCliente(null);
+      return () => { ativo = false; };
+    }
+    (async () => {
+      const { data } = await supabase
+        .from("clientes")
+        .select("cep, logradouro, numero, complemento, bairro, cidade, uf")
+        .eq("id", novoClienteId)
+        .maybeSingle();
+      if (!ativo) return;
+      const c = (data || {}) as {
+        cep?: string; logradouro?: string; numero?: string; complemento?: string;
+        bairro?: string; cidade?: string; uf?: string;
+      };
+      const origem: OrigemCliente = {
+        cep: c.cep || "",
+        logradouro: c.logradouro || "",
+        numero: c.numero || "",
+        complemento: c.complemento || "",
+        bairro: c.bairro || "",
+        cidade: c.cidade || "",
+        uf: c.uf || "",
+        latitude: null,
+        longitude: null,
+      };
+      const temEndereco = !!(origem.logradouro || origem.cidade || origem.cep);
+      if (!temEndereco) {
+        setOrigemCliente(null);
+        return;
+      }
+      setOrigemCliente(origem);
+      const resumo = [
+        [origem.logradouro, origem.numero].filter(Boolean).join(", "),
+        origem.bairro,
+        origem.cidade && `${origem.cidade}${origem.uf ? `/${origem.uf}` : ""}`,
+      ].filter(Boolean).join(" - ");
+      if (resumo) setNovaOrigem(resumo);
+
+      const consulta = [origem.logradouro, origem.numero, origem.bairro, origem.cidade, origem.uf, origem.cep]
+        .filter(Boolean)
+        .join(", ");
+      if (consulta) {
+        geocodificarEndereco(consulta)
+          .then((coord) => {
+            if (ativo && coord) {
+              setOrigemCliente((prev) => (prev ? { ...prev, latitude: coord.latitude, longitude: coord.longitude } : prev));
+            }
+          })
+          .catch(() => {});
+      }
+    })();
+    return () => { ativo = false; };
+  }, [novoClienteId]);
 
   // Função para buscar tabela de valores do cliente
   const buscarTabelaValoresCliente = useCallback(async (clienteId: string, clienteNome: string, tipoVeiculo: string, dataEscalaStr?: string, condicaoTerica?: string) => {
@@ -1253,6 +1319,39 @@ export default function EscalaLista() {
       // A31-H — tempos REAIS derivados dos eventos do App (fonte única eventos_oficiais)
       if (existing.id && typeof existing.id === 'string' && existing.id.includes('-')) {
         buscarTemposReaisAlocacao(existing.id).then((t) => { if (t) setTemposReais(t); });
+        // Carrega o roteiro salvo (rota_paradas) para reabrir/editar.
+        supabase
+          .from("rota_paradas")
+          .select("sequencia, tipo, destinatario, cliente_nome, endereco, logradouro, numero, complemento, bairro, cidade, uf, cep, volumes, peso, numero_nota, numero_pedido, valor_nf, distancia_km, frete_item, observacoes")
+          .eq("alocacao_id", existing.id)
+          .order("sequencia", { ascending: true })
+          .then(({ data: paradasSalvas }) => {
+            if (!paradasSalvas || paradasSalvas.length === 0) {
+              setRoteiroParadas([]);
+              return;
+            }
+            const entregas = paradasSalvas.filter((p) => (p.tipo || "entrega") !== "coleta");
+            setRoteiroParadas(entregas.map((p, idx) => ({
+              id: `rota-${existing.id}-${idx}`,
+              sequencia: idx + 1,
+              numero_nota: p.numero_nota || "",
+              numero_pedido: p.numero_pedido || "",
+              destinatario: p.destinatario || p.cliente_nome || "",
+              endereco: p.logradouro || p.endereco || "",
+              numero: p.numero || "",
+              complemento: p.complemento || "",
+              bairro: p.bairro || "",
+              cep: p.cep || "",
+              cidade: p.cidade || "",
+              uf: p.uf || "",
+              volumes: Number(p.volumes || 0),
+              peso_kg: Number(p.peso || 0),
+              valor_nf: Number(p.valor_nf || 0),
+              distancia_km: Number(p.distancia_km || 0),
+              frete_item: Number(p.frete_item || 0),
+              observacao: p.observacoes || "",
+            })));
+          });
       }
       setNovoPrestadorId(existing.prestadorId);
       setNovoPrestadorNome(existing.prestadorNome || "");
@@ -1330,6 +1429,9 @@ export default function EscalaLista() {
       setNovoPrestadorNome(prest?.nome || "");
       setNovoClienteId("");
       setNovoClienteNome("");
+      setRoteiroParadas([]);
+      setRoteiroCabecalho(cabecalhoVazio());
+      setOrigemCliente(null);
       setNovoTurno("integral");
       setNovoTipo("reserva");
       setNovaOS("");
@@ -1611,6 +1713,11 @@ export default function EscalaLista() {
     if (!dataAlocacaoModal) {      return toast.error("Informe a data da alocação.");
     }
 
+    // Origem Obrigatória do Cliente: a rota não é despachada sem origem definida.
+    if (roteiroParadas.length > 0 && !origemCliente?.logradouro && !origemCliente?.cidade && !origemCliente?.cep) {
+      return toast.error("Defina a Origem do Cliente (Local de Coleta) na aba Roteiro & Paradas: não despacha rota sem origem definida.");
+    }
+
     // Evita dupla alocação: mesmo prestador + data + turno em alocação ativa distinta.
     if (conflitoAgenda) {
       return toast.error("Conflito de agenda: este prestador já possui alocação ativa nesta data/turno.");
@@ -1774,6 +1881,31 @@ export default function EscalaLista() {
         return { valor_frete: d.valorFrete, valor_desconto: d.valorDescontoCliente, valor_desconto_prestador: d.valorDescontoPrestador };
       })(),
       km_realizados: Math.max((kmFinal || 0) - (kmInicial || 0), 0),
+      // Roteiro & Paradas — separação Cliente × Prestador e integração com o App.
+      modalidade: roteiroParadas.length > 1 ? 'roteiro_ecommerce' : 'programacao_dedicada',
+      enderecos: [
+        ...(origemCliente ? [{ tipo: 'coleta', ...origemCliente }] : []),
+        ...roteiroParadas.map((p, idx) => ({
+          tipo: 'entrega',
+          sequencia: p.sequencia || idx + 1,
+          logradouro: p.endereco,
+          numero: p.numero,
+          complemento: p.complemento,
+          bairro: p.bairro,
+          cidade: p.cidade,
+          uf: p.uf,
+          cep: p.cep,
+          destinatario: p.destinatario,
+          numero_nota: p.numero_nota,
+          volumes: p.volumes,
+          peso_kg: p.peso_kg,
+        })),
+      ],
+      total_paradas: roteiroParadas.length + (origemCliente ? 1 : 0),
+      romaneio_cliente: roteiroCabecalho.numero_romaneio || numeroOC || null,
+      valor_cliente: roteiroCabecalho.valor_frete_cliente > 0 ? roteiroCabecalho.valor_frete_cliente : totals.cliente.total,
+      valor_prestador: totals.prestador.total,
+      ...(origemCliente ? { endereco_origem: origemCliente } : {}),
       // Coleta Reversa
       ...(showReversa ? {
         tipo_reversa: reversaFields.tipo_reversa,
@@ -1982,6 +2114,42 @@ export default function EscalaLista() {
         const avisoConflito = conflitos > 0 ? ` · ${conflitos} conflito(s) ignorado(s)` : "";
         const avisoFalha = falhas.length > 0 ? ` · ${falhas.length} falha(s)` : "";
         toast.success(`Alocação criada com sucesso!${extra}${avisoConflito}${avisoFalha}`);
+      }
+
+      // Roteiro & Paradas — grava rota_paradas + atualiza a alocação + notifica o App.
+      if (roteiroParadas.length > 0 || origemCliente) {
+        let alocacaoIdSalva = existing?.id || "";
+        if (!alocacaoIdSalva) {
+          const { data: novaAloc } = await supabase
+            .from("alocacoes_escala")
+            .select("id")
+            .eq("data_escala", dataAlocacaoModal)
+            .eq("prestador_id", novoPrestadorId)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          alocacaoIdSalva = (novaAloc as { id?: string } | null)?.id || "";
+        }
+        if (alocacaoIdSalva) {
+          const resultadoRoteiro = await salvarRoteiroDaAlocacao({
+            alocacaoId: alocacaoIdSalva,
+            osId: novaOSId || null,
+            clienteId: novoClienteId || null,
+            prestadorId: novoPrestadorId || null,
+            paradas: roteiroParadas,
+            origem: origemCliente,
+            romaneio: roteiroCabecalho.numero_romaneio || numeroOC || null,
+            modalidade: roteiroParadas.length > 1 ? "roteiro_ecommerce" : "programacao_dedicada",
+            valorCliente: roteiroCabecalho.valor_frete_cliente > 0 ? roteiroCabecalho.valor_frete_cliente : totals.cliente.total,
+            valorPrestador: totals.prestador.total,
+            notificarMotorista: true,
+          });
+          if (!resultadoRoteiro.sucesso) {
+            toast.warning(`Alocação salva, mas o roteiro não foi sincronizado: ${resultadoRoteiro.erro || "falha"}`);
+          } else if (resultadoRoteiro.paradasGravadas > 0) {
+            toast.success(`${resultadoRoteiro.paradasGravadas} parada(s) salva(s) para o App do motorista.`);
+          }
+        }
       }
 
       // Sucesso confirmado — fechar modal e refetch
@@ -3519,16 +3687,17 @@ export default function EscalaLista() {
                <div className="flex-1 overflow-y-auto custom-scrollbar p-6 flex flex-col">
                  <Tabs defaultValue="dados" className="w-full flex flex-col min-h-0">
               <div className="mb-4">
-                <TabsList className="grid grid-cols-4 w-full">
+                 <TabsList className="grid grid-cols-5 w-full">
                 <TabsTrigger value="dados" className="text-xs"><FileText className="w-3 h-3 mr-1"/>Dados da Alocação</TabsTrigger>
                 <TabsTrigger value="financeiro" className="text-xs"><DollarSign className="w-3 h-3 mr-1"/>Dados Financeiros</TabsTrigger>
+                <TabsTrigger value="roteiro" className="text-xs"><MapPin className="w-3 h-3 mr-1"/>Roteiro & Paradas</TabsTrigger>
                 <TabsTrigger value="resumo" className="text-xs"><Check className="w-3 h-3 mr-1"/>Resumo do Dia</TabsTrigger>
                 <TabsTrigger value="status" className="text-xs"><Play className="w-3 h-3 mr-1"/>Status da Entrega</TabsTrigger>
               </TabsList>
               </div>
                  
 
-<TabsContent value="dados" className="space-y-6">
+<TabsContent value="dados" className="space-y-6 max-h-[62vh] overflow-y-auto custom-scrollbar pr-1">
 <div className="border-t pt-4 mt-4 space-y-3">
                    <div className="space-y-1 mb-4">
                      <div className="flex items-center gap-1.5">
@@ -3950,6 +4119,35 @@ export default function EscalaLista() {
                     </div>
                   </div>
                 </div>
+              </TabsContent>
+              
+              <TabsContent value="roteiro" className="py-4 space-y-4 max-h-[62vh] overflow-y-auto custom-scrollbar pr-1">
+                <RoteiroParadasTab
+                  clienteId={novoClienteId}
+                  clienteNome={novoClienteNome}
+                  tipoVeiculo={prestadorVeiculo?.tipo_veiculo}
+                  kmTotal={Math.max((kmFinal || 0) - (kmInicial || 0), 0)}
+                  origem={origemCliente}
+                  onOrigemChange={(org) => {
+                    setOrigemCliente(org);
+                    const resumo = [
+                      [org.logradouro, org.numero].filter(Boolean).join(", "),
+                      org.bairro,
+                      org.cidade && `${org.cidade}${org.uf ? `/${org.uf}` : ""}`,
+                    ].filter(Boolean).join(" - ");
+                    if (resumo) setNovaOrigem(resumo);
+                  }}
+                  paradas={roteiroParadas}
+                  onParadasChange={setRoteiroParadas}
+                  cabecalho={roteiroCabecalho}
+                  onCabecalhoChange={setRoteiroCabecalho}
+                  onUsarValorCliente={(valor) => {
+                    const base = Number(calcularTotalAlocacao().cliente.valorBase) || 0;
+                    setAjusteClienteValor(Number((valor - base).toFixed(2)));
+                    setAjusteClienteMotivo("Valor definido pelo frete/faixa de KM do cliente");
+                    toast.success(`Faturamento do cliente ajustado para R$ ${valor.toFixed(2)}.`);
+                  }}
+                />
               </TabsContent>
               
               <TabsContent value="resumo" className="py-4 space-y-4 max-h-[60vh] overflow-y-auto pr-1">

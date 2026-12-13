@@ -436,6 +436,10 @@ verify_jwt = true
 [functions.extrair-romaneio-rota]
 verify_jwt = true
 
+[functions.extrair-romaneio-ia]
+verify_jwt = true
+
+
 # ETAPA 4 - Watchdogs de geofencing (Cron/autenticado; valida service role/internal token na funcao)
 [functions.geofence-watchdog]
 verify_jwt = false

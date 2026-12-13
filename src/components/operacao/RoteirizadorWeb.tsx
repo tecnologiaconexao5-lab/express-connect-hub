@@ -88,6 +88,10 @@ import { calcularDistanciaTempoRota, geocodificarEndereco, temCoordenadaValida, 
 import { despacharRotaParaApp, despacharRotaParaRede } from "@/services/roteirizacaoDespachoService";
 import type { DespachoRotaResultado, DespachoRedeResultado } from "@/services/roteirizacaoDespachoService";
 import { persistirRotaPolyline } from "@/services/operacao/geofenceNotificacaoService";
+import ImportadorRotaInteligente from "./ImportadorRotaInteligente";
+import RoteirosPlanejadosPanel from "./RoteirosPlanejadosPanel";
+import { mapearParadasParaPedidos } from "@/services/operacao/romaneioImportService";
+import { salvarRoteiroPlanejado } from "@/services/operacao/programacaoOperacionalService";
 
 type ComposicaoItem = {
   tipo: TipoVeiculo;
@@ -862,6 +866,47 @@ const RoteirizadorWeb = () => {
 
       const { error: paradasError } = await supabase.from("rota_paradas").insert(paradasToInsert);
       if (paradasError) throw paradasError;
+
+      // Persiste o roteiro em roteiros_planejados (Passo 3 — Roteiros Salvos & Despacho).
+      const paradasRomaneio = resultado.pedidos.map((p: PedidoRoteirizacao, i: number) => ({
+        id: `rot-${Date.now()}-${i}`,
+        sequencia: i + 1,
+        numero_nota: p.numeroPedido || "",
+        numero_pedido: p.numeroPedido || "",
+        destinatario: p.destinatario || p.cliente || "",
+        endereco: p.endereco || p.enderecoCompleto || "",
+        numero: p.numero || "",
+        complemento: p.complemento || "",
+        bairro: p.bairro || "",
+        cidade: p.cidade || "",
+        uf: p.estado || "",
+        cep: p.cep || "",
+        volumes: p.quantidadeVolumes || 0,
+        peso_kg: p.pesoKg || 0,
+        valor_nf: 0,
+        distancia_km: 0,
+        frete_item: 0,
+        observacao: p.observacoes || "",
+        confianca_leitura: "alta",
+        campos_pendentes: [],
+      }));
+      const clienteUuid = resultado.pedidos
+        .map((p: PedidoRoteirizacao) => (p.clienteId || "").trim())
+        .find((id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) || null;
+      const salvoPlanejado = await salvarRoteiroPlanejado({
+        nome: `Rota ${getNomeTipoVeiculo(resultado.veiculo.tipoVeiculo)} - ${resultado.veiculo.placa || "Sem Placa"}`,
+        clienteId: clienteUuid,
+        prestadorId: resultado.veiculo.prestadorId || null,
+        veiculoTipo: resultado.veiculo.tipoVeiculo,
+        placa: resultado.veiculo.placa || null,
+        distanciaKm: calculo?.distanciaKm || 0,
+        romaneioCliente: null,
+        paradas: paradasRomaneio,
+        metadata: { origem: "roteirizador_web", rota_id: rotaData.id, origemCalculo: calculo?.origem },
+      });
+      if (!salvoPlanejado.sucesso) {
+        console.warn("[Roteirizador] Roteiro salvo, mas não persistiu em roteiros_planejados:", salvoPlanejado.erro);
+      }
 
       // ETAPA 4 — persiste a geometria planejada da rota (rota_polyline) nas OS
       // e alocações para os watchdogs de desvio de rota (best-effort).
@@ -1939,7 +1984,7 @@ const RoteirizadorWeb = () => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="w-full max-w-none space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
@@ -2135,6 +2180,38 @@ const RoteirizadorWeb = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <Card className="border-slate-200 bg-white">
+        <CardContent className="grid gap-3 p-3 md:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab("importar")}
+            className={`rounded-xl border p-3 text-left transition ${["visao_geral", "importar"].includes(activeTab) ? "border-indigo-500 bg-indigo-50" : "border-slate-200 hover:border-slate-300"}`}
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Passo 1</span>
+            <p className="text-sm font-bold text-slate-800">Origem do Cliente & Carga</p>
+            <p className="text-[11px] text-slate-500">Importação por Foto/PDF/IA, planilha ou OS pendentes + grade editável e Excel.</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("agrupamento")}
+            className={`rounded-xl border p-3 text-left transition ${["agrupamento", "veiculos", "mapa"].includes(activeTab) ? "border-indigo-500 bg-indigo-50" : "border-slate-200 hover:border-slate-300"}`}
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Passo 2</span>
+            <p className="text-sm font-bold text-slate-800">Separação por Região, Veículos & Mapa</p>
+            <p className="text-[11px] text-slate-500">Agrupe por região/CEP, atribua veículo/motorista e visualize no mapa.</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("roteiros")}
+            className={`rounded-xl border p-3 text-left transition ${["roteiros", "auditoria"].includes(activeTab) ? "border-indigo-500 bg-indigo-50" : "border-slate-200 hover:border-slate-300"}`}
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Passo 3</span>
+            <p className="text-sm font-bold text-slate-800">Roteiros Salvos & Despacho</p>
+            <p className="text-[11px] text-slate-500">Roteiros persistidos no banco e envio direto à Programação Operacional & App.</p>
+          </button>
+        </CardContent>
+      </Card>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="bg-card border w-full justify-start overflow-x-auto flex-wrap">
@@ -2382,6 +2459,15 @@ const RoteirizadorWeb = () => {
         </TabsContent>
 
         <TabsContent value="importar" className="space-y-4">
+          <ImportadorRotaInteligente
+            onAplicar={(dados) => {
+              const pedidosImportados = mapearParadasParaPedidos(dados.paradas, dados.cabecalho);
+              setImportedPedidos(pedidosImportados);
+              toast.success(`${pedidosImportados.length} parada(s) prontas para conferir e importar.`);
+            }}
+            titulo="Importar Romaneio (Foto, PDF ou Planilha) — IA"
+            descricao="Leitura universal do romaneio/OC do cliente. A grade editável alimenta a importação do roteirizador."
+          />
           <Card>
             <CardHeader>
               <CardTitle>Adicionar Parada Manual</CardTitle>
@@ -2866,6 +2952,7 @@ const RoteirizadorWeb = () => {
 
         
         <TabsContent value="roteiros" className="space-y-4">
+          <RoteirosPlanejadosPanel onChange={() => setActiveTab("roteiros")} />
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
               <div>

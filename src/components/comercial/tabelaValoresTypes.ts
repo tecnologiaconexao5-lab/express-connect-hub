@@ -6,6 +6,10 @@ export interface RegraFaixa {
   pesoFim: number;
   kmIni: number;
   kmFim: number;
+  /** Faixa por tipo de veículo (opcional — vazio = qualquer). */
+  tipoVeiculo?: string;
+  /** Valor fixo cobrado quando o KM cai nesta faixa (receita do cliente). */
+  valorFixo?: number;
   cubagemIni: number;
   cubagemFim: number;
   regioesDestino: string[];
