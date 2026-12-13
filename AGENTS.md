@@ -1,5 +1,26 @@
 ﻿# Summary
 
+## MISSÃO REFINO-MODAL-ALOCACAO-FULLSCREEN — Tela cheia, regras do App e romaneio 7Oliveiras (2026-12-13)
+
+**Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m36s) · `npx vitest run src/test/roteiros_programacao_extrator.test.ts` 15/15 + regressão `escala_os_01` 5/5, `escala_os_03` 6/6, `escala_e2e_08h` 7/7, `refino_operacao_premium` 22/22 (55/55) · ESLint 0 erros nos arquivos novos.
+
+### Entregas
+1. **Modal Gerenciar Alocação em tela cheia responsiva**: `DialogContent` agora `w-[98vw] max-w-[98vw] h-[94vh] max-h-[94vh] flex flex-col p-0 overflow-hidden`; cabeçalho fixo, coluna esquerda com scroll próprio, coluna direita sem scroll externo com **barra de abas fixa** e cada `TabsContent` com scroll independente; rodapé fixo com **Confirmar via WA**, **Despachar para App** (salva + despacha a rota, exige paradas) e **Salvar na Grade**. Os campos soltos de **Origem/Destino** do Setup da Viagem ficam ocultos quando a aba **Roteiro & Paradas** está ativa (abas agora controladas por `modalTab`).
+2. **Regras de Execução no App do Motorista**: bloco com switches na aba **Dados da Alocação** e resumo em **Roteiro & Paradas**: `exigir_foto_canhoto`, `exigir_assinatura`, `validar_geofencing`, `notificar_whatsapp`, `disponibilizar_app` — todos padrão `true`, persistidos em `alocacoes_escala.metadata.regras_app` (tipos `RegrasExecucaoApp`/`REGRAS_EXECUCAO_APP_PADRAO`). `salvarRoteiroDaAlocacao` passa a usar `regras_app.disponibilizar_app` como `notificarMotorista` (portal_notificacoes → push_notificacoes_fila via trigger).
+3. **Botão "Carregar Romaneio Modelo (7Oliveiras - 9 Entregas)"** em Roteiro & Paradas: preenche romaneio `050.757`, KM total `76` (ajusta KM Inicial/Final e o KM rodados), frete do cliente `R$ 312,00` (ajuste no faturamento do cliente sem tocar no repasse), as **9 entregas reais** (NFs 205333/205252/205339/205293/205317/205245/205269/205335/205229 com volumes/pesos) e **geocodifica cada endereço** (`geocodificarEndereco`), gravando `latitude`/`longitude` nas paradas para mapa/geofencing. A Parada 1 de coleta continua sendo a Origem do Cliente.
+
+### Arquivos
+- `src/components/operacao/EscalaLista.tsx` · `src/components/operacao/RoteiroParadasTab.tsx`
+- `src/services/operacao/programacaoOperacionalService.ts` (tipos/padrão das regras) · `src/services/operacao/romaneioImportService.ts` (`RomaneioParada.latitude/longitude`, `romaneioModelo7Oliveiras`) · `AGENTS.md`
+
+### Pendências
+1. (QA) Layout do modal em 1366×768 e 1920×1080: abas fixas, scroll só na área central e rodapé sempre visível.
+2. (QA) Alternar regras do App, salvar e reabrir a alocação (persistência em `metadata.regras_app`); conferir `notificarMotorista` no despacho.
+3. (QA) "Carregar Romaneio Modelo": 9 paradas + 76 km + R$ 312,00, coordenadas no mapa; salvar e conferir `rota_paradas` com lat/lng.
+4. (deploy) `git push` (Vercel).
+
+---
+
 ## MISSÃO ROTEIROS-PROGRAMACAO-EXTRATOR — Roteiro & Paradas, importador IA e despacho ao App (2026-12-13)
 
 **Status:** ✅ Concluída (código + migration + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (50,30s) · `npx vitest run src/test/roteiros_programacao_extrator.test.ts` **15/15** · regressão `escala_os_01` 5/5, `escala_os_03` 6/6, `escala_e2e_08h` 7/7, `refino_operacao_premium` 22/22 · migration **já aplicada** em produção (`roteiros_planejados` + 7 colunas em `alocacoes_escala` + metadados NF/valor/km em `rota_paradas`; dry-run idempotente **5/5**).

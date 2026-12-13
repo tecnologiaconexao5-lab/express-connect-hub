@@ -26,6 +26,26 @@ export interface OrigemCliente {
   longitude?: number | null;
 }
 
+/**
+ * Regras de execução no App do Motorista. Persistidas em
+ * alocacoes_escala.metadata.regras_app e consumidas pelo aplicativo.
+ */
+export interface RegrasExecucaoApp {
+  exigir_foto_canhoto: boolean;
+  exigir_assinatura: boolean;
+  validar_geofencing: boolean;
+  notificar_whatsapp: boolean;
+  disponibilizar_app: boolean;
+}
+
+export const REGRAS_EXECUCAO_APP_PADRAO: RegrasExecucaoApp = {
+  exigir_foto_canhoto: true,
+  exigir_assinatura: true,
+  validar_geofencing: true,
+  notificar_whatsapp: true,
+  disponibilizar_app: true,
+};
+
 export interface SalvarRoteiroAlocacaoInput {
   alocacaoId: string;
   osId?: string | null;

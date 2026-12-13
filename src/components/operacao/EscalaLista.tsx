@@ -39,7 +39,7 @@ import { ColetaReversaFields, emptyReversaFields, dbToReversaFields, hasReversaD
 import { ColetaReversaFinanceiro } from "./ColetaReversaFinanceiro";
 import { useEscalaRealtime } from "@/hooks/useEscalaRealtime";
 import RoteiroParadasTab from "./RoteiroParadasTab";
-import { salvarRoteiroDaAlocacao, type OrigemCliente } from "@/services/operacao/programacaoOperacionalService";
+import { salvarRoteiroDaAlocacao, REGRAS_EXECUCAO_APP_PADRAO, type OrigemCliente, type RegrasExecucaoApp } from "@/services/operacao/programacaoOperacionalService";
 import { cabecalhoVazio, type RomaneioCabecalho, type RomaneioParada } from "@/services/operacao/romaneioImportService";
 import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
 
@@ -322,6 +322,9 @@ export default function EscalaLista() {
   const [isSaving, setIsSaving] = useState(false);
   const [selectedCell, setSelectedCell] = useState<{prestadorId: string, data: Date} | null>(null);
   const [dataAlocacaoModal, setDataAlocacaoModal] = useState("");
+  const [modalTab, setModalTab] = useState("dados");
+  // Regras de execução no App do Motorista (persistidas em metadata.regras_app).
+  const [regrasApp, setRegrasApp] = useState<RegrasExecucaoApp>({ ...REGRAS_EXECUCAO_APP_PADRAO });
   const [cancelTarget, setCancelTarget] = useState<any>(null);
   const [isCanceling, setIsCanceling] = useState(false);
   const [selectedCarregamentoDetail, setSelectedCarregamentoDetail] = useState<any>(null);
@@ -1311,6 +1314,7 @@ export default function EscalaLista() {
   const handleCellClick = (prestadorId: string, data: Date) => {
     setSelectedCell({prestadorId, data});
     setDataAlocacaoModal(format(data, 'yyyy-MM-dd'));
+    setModalTab("dados");
     
     // Encontrar se já existe alocação para preencher os campos
     const existing = alocacoes.find(a => a.prestadorId === prestadorId && isSameDay(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), data));
@@ -1406,6 +1410,7 @@ export default function EscalaLista() {
       setObservacaoCliente(existing.metadata?.observacaoCliente || "");
       setNovaOrigem(existing.origem || "");
       setNovoDestino(existing.destino || "");
+      setRegrasApp({ ...REGRAS_EXECUCAO_APP_PADRAO, ...((existing.metadata?.regras_app as Partial<RegrasExecucaoApp>) || {}) });
       
       // Carregar dados de Coleta Reversa
       if (hasReversaData(existing as any)) {
@@ -1432,6 +1437,7 @@ export default function EscalaLista() {
       setRoteiroParadas([]);
       setRoteiroCabecalho(cabecalhoVazio());
       setOrigemCliente(null);
+      setRegrasApp({ ...REGRAS_EXECUCAO_APP_PADRAO });
       setNovoTurno("integral");
       setNovoTipo("reserva");
       setNovaOS("");
@@ -2000,6 +2006,7 @@ export default function EscalaLista() {
         origem_tms: true,
         precisa_aceite_app: true,
         tipo_operacao: 'escala',
+        regras_app: regrasApp,
         unidade_carregamento: unidadeCarregamento || null,
         recorrencia_dias: diasRecorrencia,
         auditoria: auditoriaCompleta,
@@ -2142,7 +2149,7 @@ export default function EscalaLista() {
             modalidade: roteiroParadas.length > 1 ? "roteiro_ecommerce" : "programacao_dedicada",
             valorCliente: roteiroCabecalho.valor_frete_cliente > 0 ? roteiroCabecalho.valor_frete_cliente : totals.cliente.total,
             valorPrestador: totals.prestador.total,
-            notificarMotorista: true,
+            notificarMotorista: regrasApp.disponibilizar_app,
           });
           if (!resultadoRoteiro.sucesso) {
             toast.warning(`Alocação salva, mas o roteiro não foi sincronizado: ${resultadoRoteiro.erro || "falha"}`);
@@ -3302,7 +3309,7 @@ export default function EscalaLista() {
 
         {/* Modal de Reserva */}
         <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-          <DialogContent className="w-[95vw] max-w-[1440px] bg-slate-50/90 backdrop-blur-xl border-slate-200/60 shadow-2xl h-[90vh] flex flex-col overflow-hidden rounded-3xl p-0">
+          <DialogContent className="w-[98vw] max-w-[98vw] h-[94vh] max-h-[94vh] flex flex-col p-0 overflow-hidden bg-slate-50/90 backdrop-blur-xl border-slate-200/60 shadow-2xl rounded-3xl">
             <div className="flex-none bg-white px-6 py-4 border-b border-slate-200 flex items-center justify-between z-20 shadow-sm"><DialogHeader>
               <DialogTitle>Gerenciar Alocação de Recurso</DialogTitle>
               <DialogDescription className="flex items-center flex-wrap gap-1 mt-1">
@@ -3630,24 +3637,28 @@ export default function EscalaLista() {
                       placeholder="Buscar e vincular OS interna existente..."
                     />
                   </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs font-bold text-primary">Origem</Label>
-                    <Input
-                      value={novaOrigem}
-                      onChange={(e) => setNovaOrigem(e.target.value)}
-                      placeholder="Ex: CD Cajamar - Rod. Anhanguera, Km 38"
-                      className="h-9 text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs font-bold text-primary">Destino</Label>
-                    <Input
-                      value={novoDestino}
-                      onChange={(e) => setNovoDestino(e.target.value)}
-                      placeholder="Ex: CD Guarulhos - Av. Papa Joao XXIII, 2100"
-                      className="h-9 text-xs"
-                    />
-                  </div>
+                  {modalTab !== "roteiro" && (
+                    <>
+                      <div className="space-y-1">
+                        <Label className="text-xs font-bold text-primary">Origem</Label>
+                        <Input
+                          value={novaOrigem}
+                          onChange={(e) => setNovaOrigem(e.target.value)}
+                          placeholder="Ex: CD Cajamar - Rod. Anhanguera, Km 38"
+                          className="h-9 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs font-bold text-primary">Destino</Label>
+                        <Input
+                          value={novoDestino}
+                          onChange={(e) => setNovoDestino(e.target.value)}
+                          placeholder="Ex: CD Guarulhos - Av. Papa Joao XXIII, 2100"
+                          className="h-9 text-xs"
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="space-y-1">
                     <Label className="text-xs font-bold text-primary">Turno Operacional</Label>
                     <Select value={novoTurno} onValueChange={setNovoTurno}>
@@ -3684,8 +3695,8 @@ export default function EscalaLista() {
                 </div>
 
                {/* Coluna Direita: Abas operacionais e financeiras */}
-               <div className="flex-1 overflow-y-auto custom-scrollbar p-6 flex flex-col">
-                 <Tabs defaultValue="dados" className="w-full flex flex-col min-h-0">
+               <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-6">
+                 <Tabs value={modalTab} onValueChange={setModalTab} className="w-full flex flex-col min-h-0 flex-1">
               <div className="mb-4">
                  <TabsList className="grid grid-cols-5 w-full">
                 <TabsTrigger value="dados" className="text-xs"><FileText className="w-3 h-3 mr-1"/>Dados da Alocação</TabsTrigger>
@@ -3697,7 +3708,7 @@ export default function EscalaLista() {
               </div>
                  
 
-<TabsContent value="dados" className="space-y-6 max-h-[62vh] overflow-y-auto custom-scrollbar pr-1">
+<TabsContent value="dados" className="space-y-6 flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-1">
 <div className="border-t pt-4 mt-4 space-y-3">
                    <div className="space-y-1 mb-4">
                      <div className="flex items-center gap-1.5">
@@ -3832,14 +3843,44 @@ export default function EscalaLista() {
                       <Label className="text-xs">Observação Operacional</Label>
                       <Textarea value={observacaoOperacional} onChange={e => setObservacaoOperacional(e.target.value)} placeholder="Ex: Doca 4 ocupada." rows={2} className="text-xs"/>
                    </div>
-                   <div className="space-y-1">
-                      <Label className="text-xs">Observação p/ Faturamento</Label>
-                      <Textarea value={observacaoCliente} onChange={e => setObservacaoCliente(e.target.value)} placeholder="Ex: Diária extra autorizada." rows={2} className="text-xs"/>
+                    <div className="space-y-1">
+                       <Label className="text-xs">Observação p/ Faturamento</Label>
+                       <Textarea value={observacaoCliente} onChange={e => setObservacaoCliente(e.target.value)} placeholder="Ex: Diária extra autorizada." rows={2} className="text-xs"/>
+                    </div>
+                 </div>
+
+                 {/* Regras de Execução no App do Motorista */}
+                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+                   <div>
+                     <h4 className="text-xs font-bold text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
+                       <Smartphone className="w-3.5 h-3.5" /> Regras de Execução no App do Motorista
+                     </h4>
+                     <p className="text-[10px] text-indigo-600/80 mt-0.5">
+                       Persistidas na alocação e aplicadas quando a rota é despachada para o aplicativo.
+                     </p>
                    </div>
-                </div>
-              </TabsContent>
+                   {([
+                     ["exigir_foto_canhoto", "Exigir Foto do Canhoto na Baixa", "O motorista precisa fotografar o canhoto para concluir a entrega."],
+                     ["exigir_assinatura", "Exigir Assinatura Digital na Baixa", "Assinatura do recebedor obrigatória no POD."],
+                     ["validar_geofencing", "Validar Geofencing / Raio nas Paradas", "Usa a regra de raio do cliente/transportadora."],
+                     ["notificar_whatsapp", "Notificar Destinatários por WhatsApp (Chegada / Próxima Entrega)", "Avisos automáticos de chegada e de próxima entrega."],
+                     ["disponibilizar_app", "Disponibilizar Imediatamente no App do Motorista", "Cria/atualiza rota e envia alerta push ao salvar."],
+                   ] as Array<[keyof RegrasExecucaoApp, string, string]>).map(([chave, titulo, ajuda]) => (
+                     <div key={chave} className="flex items-start justify-between gap-3 rounded-lg bg-white/70 border border-indigo-100 px-3 py-2">
+                       <div className="min-w-0">
+                         <p className="text-xs font-semibold text-slate-800">{titulo}</p>
+                         <p className="text-[10px] text-slate-500">{ajuda}</p>
+                       </div>
+                       <Switch
+                         checked={regrasApp[chave]}
+                         onCheckedChange={(v) => setRegrasApp((prev) => ({ ...prev, [chave]: v }))}
+                       />
+                     </div>
+                   ))}
+                 </div>
+               </TabsContent>
               
-              <TabsContent value="financeiro" className="space-y-4 py-4">
+              <TabsContent value="financeiro" className="space-y-4 py-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-1">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   {/* Inputs Column */}
                   <div className="md:col-span-2 space-y-4">
@@ -4121,7 +4162,7 @@ export default function EscalaLista() {
                 </div>
               </TabsContent>
               
-              <TabsContent value="roteiro" className="py-4 space-y-4 max-h-[62vh] overflow-y-auto custom-scrollbar pr-1">
+              <TabsContent value="roteiro" className="py-4 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-1">
                 <RoteiroParadasTab
                   clienteId={novoClienteId}
                   clienteNome={novoClienteNome}
@@ -4147,10 +4188,16 @@ export default function EscalaLista() {
                     setAjusteClienteMotivo("Valor definido pelo frete/faixa de KM do cliente");
                     toast.success(`Faturamento do cliente ajustado para R$ ${valor.toFixed(2)}.`);
                   }}
+                  onKmTotalChange={(km) => {
+                    setKmInicial(0);
+                    setKmFinal(km);
+                    setFinanceiro((f) => ({ ...f, kmRodados: km }));
+                  }}
+                  regrasApp={regrasApp}
                 />
               </TabsContent>
               
-              <TabsContent value="resumo" className="py-4 space-y-4 max-h-[60vh] overflow-y-auto pr-1">
+              <TabsContent value="resumo" className="py-4 space-y-4 flex-1 min-h-0 overflow-y-auto pr-1">
                 {/* 1. HISTÓRICO OPERACIONAL */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
                   <div className="text-xs font-bold text-slate-700 uppercase tracking-wider border-b pb-2 flex items-center justify-between">
@@ -4544,7 +4591,7 @@ export default function EscalaLista() {
                 )}
               </TabsContent>
 
-              <TabsContent value="status" className="py-4 space-y-6 max-h-[60vh] overflow-y-auto pr-1">
+              <TabsContent value="status" className="py-4 space-y-6 flex-1 min-h-0 overflow-y-auto pr-1">
                  {/* Status Visual Grid */}
                  <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
                    {[
@@ -5134,6 +5181,21 @@ export default function EscalaLista() {
 </div></div><div className="flex-none bg-white border-t border-slate-200 p-4 z-20 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]"><DialogFooter className="flex justify-between items-center sm:justify-between w-full">
               <Button variant="outline" className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-emerald-50/50 gap-2 font-bold text-xs" disabled={!alocacaoEmEdicao} onClick={() => { if (alocacaoEmEdicao) handleShareWhatsApp(alocacaoEmEdicao); }}>
                 <MessageCircle className="w-4 h-4"/> Confirmar via WA
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="border-indigo-200 text-indigo-700 hover:bg-indigo-50 bg-indigo-50/50 gap-2 font-bold text-xs"
+                disabled={isSaving || roteiroParadas.length === 0}
+                onClick={() => {
+                  if (!roteiroParadas.length) {
+                    toast.error("Carregue o romaneio/paradas antes de despachar para o App.");
+                    return;
+                  }
+                  void handleCreateReserva();
+                }}
+              >
+                <Smartphone className="w-4 h-4"/> Despachar para App
               </Button>
               <Button onClick={handleCreateReserva} disabled={isSaving}>
                 {isSaving ? "Salvando..." : "Salvar na Grade"}

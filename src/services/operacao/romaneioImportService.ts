@@ -47,6 +47,8 @@ export interface RomaneioParada {
   distancia_km: number;
   frete_item: number;
   observacao: string;
+  latitude?: number | null;
+  longitude?: number | null;
   confianca_leitura?: "alta" | "media" | "baixa";
   campos_pendentes?: string[];
 }
@@ -463,4 +465,155 @@ export function baixarModeloRomaneio(): void {
   const ws = XLSX.utils.json_to_sheet(exemplo);
   XLSX.utils.book_append_sheet(wb, ws, "Modelo");
   XLSX.writeFile(wb, "modelo-romaneio.xlsx");
+}
+
+// ============================================================================
+// Romaneio modelo 7Oliveiras — 9 entregas / 76 km (teste end-to-end)
+// ============================================================================
+
+export interface RomaneioModelo {
+  cabecalho: RomaneioCabecalho;
+  paradas: RomaneioParada[];
+}
+
+function paradaModelo7Oliveiras(
+  sequencia: number,
+  dados: Pick<
+    RomaneioParada,
+    | "numero_nota"
+    | "destinatario"
+    | "endereco"
+    | "numero"
+    | "bairro"
+    | "cidade"
+    | "cep"
+    | "volumes"
+    | "peso_kg"
+  > & { complemento?: string },
+): RomaneioParada {
+  return {
+    ...paradaVazia(sequencia),
+    ...dados,
+    complemento: dados.complemento || "",
+    id: `rom-modelo-7oliveiras-${sequencia}`,
+  };
+}
+
+/**
+ * Modelo real de teste (7Oliveiras): romaneio 050.757, 76 km e R$ 312,00
+ * de frete do cliente. As 9 paradas são entregas — a Parada 1 (coleta) é a
+ * Origem do Cliente, aplicada pelo salvarRoteiroDaAlocacao.
+ */
+export function romaneioModelo7Oliveiras(): RomaneioModelo {
+  return {
+    cabecalho: {
+      numero_romaneio: "050.757",
+      data: "",
+      veiculo_placa: "",
+      km_total: 76,
+      valor_frete_cliente: 312,
+    },
+    paradas: [
+      paradaModelo7Oliveiras(1, {
+        numero_nota: "205333",
+        destinatario: "SOCIEDADE DE CONCERTOS DE SAO PAULO",
+        endereco: "ESTR. DAS LÁGRIMAS",
+        numero: "2317",
+        bairro: "CIDADE NOVA HELIÓPOLIS",
+        cidade: "SÃO PAULO",
+        cep: "04232-000",
+        volumes: 1,
+        peso_kg: 2.0,
+      }),
+      paradaModelo7Oliveiras(2, {
+        numero_nota: "205252",
+        destinatario: "PROREVEST REVESTIMENTOS DE POLIURETANO",
+        endereco: "R SAO FRANCISCO",
+        numero: "288",
+        bairro: "SANTO ANTONIO",
+        cidade: "SÃO CAETANO DO SUL",
+        cep: "09530-050",
+        volumes: 1,
+        peso_kg: 11.73,
+      }),
+      paradaModelo7Oliveiras(3, {
+        numero_nota: "205339",
+        destinatario: "RESIDENCIAL ALDANA JARDIM CONSTRUTORA",
+        endereco: "RUA KARA",
+        numero: "160",
+        bairro: "JARDIM DO MAR",
+        cidade: "SÃO BERNARDO DO CAMPO",
+        cep: "09750-300",
+        volumes: 2,
+        peso_kg: 14.9,
+      }),
+      paradaModelo7Oliveiras(4, {
+        numero_nota: "205293",
+        destinatario: "AFPM400 DESENVOLVIMENTO IMOBILIARIO",
+        endereco: "AV PRESTES MAIA",
+        numero: "400",
+        bairro: "CENTRO",
+        cidade: "SÃO BERNARDO DO CAMPO",
+        cep: "09780-001",
+        volumes: 3,
+        peso_kg: 34.5,
+      }),
+      paradaModelo7Oliveiras(5, {
+        numero_nota: "205317",
+        destinatario: "RUF MARTINS & ASSOCIADOS ASSESSORIA",
+        endereco: "R ALFERES BONILHA",
+        numero: "595",
+        complemento: "SALA 01",
+        bairro: "CENTRO",
+        cidade: "SÃO BERNARDO DO CAMPO",
+        cep: "09721-230",
+        volumes: 4,
+        peso_kg: 57.0,
+      }),
+      paradaModelo7Oliveiras(6, {
+        numero_nota: "205245",
+        destinatario: "HR ARUJA EMPREENDIMENTO IMOBILIARIO",
+        endereco: "RUA ARUJA",
+        numero: "459",
+        bairro: "VILA CURUCA",
+        cidade: "SANTO ANDRÉ",
+        cep: "09291-250",
+        volumes: 1,
+        peso_kg: 19.48,
+      }),
+      paradaModelo7Oliveiras(7, {
+        numero_nota: "205269",
+        destinatario: "PAULISTA OBRAS E PAVIMENTACAO LTDA",
+        endereco: "AV. ALBERTO SOARES SAMPAIO",
+        numero: "302",
+        bairro: "CAPUAVA",
+        cidade: "MAUÁ",
+        cep: "09380-000",
+        volumes: 4,
+        peso_kg: 46.85,
+      }),
+      paradaModelo7Oliveiras(8, {
+        numero_nota: "205335",
+        destinatario: "PAULISTA OBRAS E PAVIMENTACAO LTDA",
+        endereco: "AV. ALBERTO SOARES SAMPAIO",
+        numero: "302",
+        bairro: "CAPUAVA",
+        cidade: "MAUÁ",
+        cep: "09380-000",
+        volumes: 11,
+        peso_kg: 179.45,
+      }),
+      paradaModelo7Oliveiras(9, {
+        numero_nota: "205229",
+        destinatario: "VERSATIL ENGENHARIA LTDA.",
+        endereco: "AV. HUMBERTO DE CAMPOS",
+        numero: "503",
+        bairro: "BOCAINA",
+        cidade: "RIBEIRÃO PIRES",
+        cep: "09425-050",
+        volumes: 1,
+        peso_kg: 10.36,
+      }),
+    ],
+  };
 }

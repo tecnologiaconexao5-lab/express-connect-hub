@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { MapPin, Search, Loader2, FileSpreadsheet, Wallet } from "lucide-react";
+import { MapPin, Search, Loader2, FileSpreadsheet, Wallet, Download, ShieldCheck } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import ImportadorRotaInteligente from "./ImportadorRotaInteligente";
 import {
   exportarRomaneioExcel,
+  romaneioModelo7Oliveiras,
   type RomaneioCabecalho,
   type RomaneioParada,
 } from "@/services/operacao/romaneioImportService";
@@ -15,7 +16,7 @@ import {
   faturamentoClientePorKm,
   type FaixaKmCliente,
 } from "@/services/operacao/tabelaFaixaKmService";
-import type { OrigemCliente } from "@/services/operacao/programacaoOperacionalService";
+import type { OrigemCliente, RegrasExecucaoApp } from "@/services/operacao/programacaoOperacionalService";
 import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
 
 export interface RoteiroParadasTabProps {
@@ -30,6 +31,8 @@ export interface RoteiroParadasTabProps {
   cabecalho: RomaneioCabecalho;
   onCabecalhoChange: (cabecalho: RomaneioCabecalho) => void;
   onUsarValorCliente?: (valor: number) => void;
+  onKmTotalChange?: (km: number) => void;
+  regrasApp?: RegrasExecucaoApp;
 }
 
 export default function RoteiroParadasTab({
@@ -44,10 +47,13 @@ export default function RoteiroParadasTab({
   cabecalho,
   onCabecalhoChange,
   onUsarValorCliente,
+  onKmTotalChange,
+  regrasApp,
 }: RoteiroParadasTabProps) {
   const [buscandoCep, setBuscandoCep] = useState(false);
   const [buscandoFaixa, setBuscandoFaixa] = useState(false);
   const [geocodificando, setGeocodificando] = useState(false);
+  const [carregandoModelo, setCarregandoModelo] = useState(false);
   const [faixa, setFaixa] = useState<FaixaKmCliente | null>(null);
   const [valorSugerido, setValorSugerido] = useState(0);
   const [detalheFaixa, setDetalheFaixa] = useState("");
@@ -169,6 +175,30 @@ export default function RoteiroParadasTab({
     }
   };
 
+  // Carrega o romaneio modelo real (7Oliveiras) e geocodifica as entregas.
+  const carregarModelo = async () => {
+    const modelo = romaneioModelo7Oliveiras();
+    setCarregandoModelo(true);
+    try {
+      const paradasGeo = await Promise.all(
+        modelo.paradas.map(async (p) => {
+          const consulta = [p.endereco, p.numero, p.bairro, p.cidade, p.uf, p.cep]
+            .filter(Boolean)
+            .join(", ");
+          const coord = consulta ? await geocodificarEndereco(consulta).catch(() => null) : null;
+          return coord ? { ...p, latitude: coord.latitude, longitude: coord.longitude } : p;
+        }),
+      );
+      onParadasChange(paradasGeo);
+      onCabecalhoChange(modelo.cabecalho);
+      onKmTotalChange?.(modelo.cabecalho.km_total);
+      if (onUsarValorCliente) onUsarValorCliente(modelo.cabecalho.valor_frete_cliente);
+      toast.success("Romaneio modelo 7Oliveiras carregado: 9 entregas · 76 km · R$ 312,00.");
+    } finally {
+      setCarregandoModelo(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <Card>
@@ -228,6 +258,27 @@ export default function RoteiroParadasTab({
           ) : null}
         </CardContent>
       </Card>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] text-slate-500">
+          Teste end-to-end: carrega o romaneio 050.757 (9 entregas · 76 km · R$ 312,00) e geocodifica os endereços.
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 text-xs"
+          onClick={carregarModelo}
+          disabled={carregandoModelo}
+        >
+          {carregandoModelo ? (
+            <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+          ) : (
+            <Download className="w-3.5 h-3.5 mr-1" />
+          )}
+          Carregar Romaneio Modelo (7Oliveiras - 9 Entregas)
+        </Button>
+      </div>
 
       <ImportadorRotaInteligente
         valor={paradas}
@@ -321,6 +372,39 @@ export default function RoteiroParadasTab({
           </div>
         </CardContent>
       </Card>
+
+      {regrasApp && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-indigo-600" /> Regras de Execução no App do Motorista
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Definidas em Dados da Alocação e aplicadas ao despachar a rota.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2 text-[11px]">
+            {([
+              ["Foto do canhoto", regrasApp.exigir_foto_canhoto],
+              ["Assinatura digital", regrasApp.exigir_assinatura],
+              ["Geofencing / raio", regrasApp.validar_geofencing],
+              ["WhatsApp destinatários", regrasApp.notificar_whatsapp],
+              ["Disponível no App ao salvar", regrasApp.disponibilizar_app],
+            ] as Array<[string, boolean]>).map(([label, ativo]) => (
+              <span
+                key={label}
+                className={`rounded-full border px-2.5 py-1 font-semibold ${
+                  ativo
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-slate-200 bg-slate-50 text-slate-500"
+                }`}
+              >
+                {ativo ? "✓" : "—"} {label}
+              </span>
+            ))}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
