@@ -423,6 +423,7 @@ export default function DossieRotaFechada({
   }, [dados]);
 
   const checklistVeiculo = useMemo(() => lerChecklistVeiculo(dados?.aloc?.metadata), [dados]);
+  const codigoAlocacao = String(dados?.aloc?.codigo_alocacao || alocacao?.codigoAlocacao || "");
 
   const midias = useMemo<LightboxMedia[]>(() => {    const lista: LightboxMedia[] = [];
     const aloc = dados?.aloc || {};
@@ -474,6 +475,7 @@ export default function DossieRotaFechada({
       };
 
       linha("RESUMO OPERACIONAL E FINANCEIRO", 12, true);
+      if (codigoAlocacao) linha(`Código da Alocação: ${codigoAlocacao}`);
       linha(`Cliente: ${resumo.cliente}`);
       linha(`Prestador: ${resumo.prestador}   ·   Placa: ${resumo.placa}`);
       linha(`Romaneio/OC: ${resumo.romaneio}   ·   Status: ${obterLabelStatus(resumo.status)}`);
@@ -573,7 +575,7 @@ export default function DossieRotaFechada({
     } finally {
       setGerandoPdf(false);
     }
-  }, [dados, resumo, midias, alocacaoId, checklistVeiculo]);
+  }, [dados, resumo, midias, alocacaoId, checklistVeiculo, codigoAlocacao]);
 
   const conteudo = (
     <div className="flex flex-col min-h-0">
@@ -585,7 +587,7 @@ export default function DossieRotaFechada({
           <div>
             <p className="text-sm font-extrabold text-slate-800">Dossiê Completo da Rota</p>
             <p className="text-[11px] text-slate-500">
-              {resumo.cliente} · {resumo.placa} · {obterLabelStatus(resumo.status)}
+              {codigoAlocacao ? `${codigoAlocacao} · ` : ""}{resumo.cliente} · {resumo.placa} · {obterLabelStatus(resumo.status)}
             </p>
           </div>
         </div>

@@ -1,5 +1,29 @@
 ﻿# Summary
 
+## MISSÃO ALOC-AAAAMMDD-NNNN — Numeração numérica e isolamento Programação × OS (2026-12-14)
+
+**Status:** ✅ Concluída (código + migration aplicada + prova funcional). `npx tsc --noEmit` 0 erros · `npm run build` ok (52,77s) · testes escala/roteiros **50/50** · migration `20261214000000_aloc_codigo_numerico_isolamento_os.sql` aplicada via `scripts/_apply_aloc_codigo_isolamento.cjs --apply` (6/6 verificações). Prova em transação (rollback): insert em `alocacoes_escala` gerou `ALOC-20261214-0002`, `ordem_servico_id=NULL` e `ordens_servico` **98→98** (nenhuma OS criada).
+
+### Entregas
+1. **Código ALOC-AAAAMMDD-NNNN (somente números)**: nova coluna `alocacoes_escala.codigo_alocacao` + trigger `trg_gerar_codigo_alocacao` (BEFORE INSERT/UPDATE OF data_escala) com advisory lock por data, sequencial `0001`, `0002`; índice único; backfill converte códigos antigos com letras (`ALOC-20261213-1AF7F5FE` → `ALOC-20261213-0001`).
+2. **Isolamento Programação × OS**: `escalaService.criarAlocacao` **não cria nem vincula OS** (removido o bloco auto-OS/criarOrdemServico). A função `f_trg_propagar_financeiro_alocacao` foi substituída: não insere em `ordens_servico`, não atualiza `ordem_servico_id`; o financeiro usa `alocacao_id` + código ALOC. Números legados `ALOC-`/`OS-ALOC-` em `ordens_servico` foram normalizados para o padrão numérico.
+3. **Lista de OS isolada**: `OrdensServicoLista.fetchOrdens` filtra `.like("numero","OS-%")` e exclui `ALOC-%`/`OS-ALOC-%` (contadores/KPIs refletem apenas OS oficiais).
+4. **UI da Programação**: colunas `OS` renomeadas para **CÓDIGO ALOCAÇÃO** (Controle Diário e Grade Horizontal) exibindo `ALOC-AAAAMMDD-NNNN` em destaque, `OC: ...` abaixo e `OS-...` apenas como referência secundária quando vinculada manualmente; badge de código no cabeçalho do modal. `DossieRotaFechada` (tela e PDF) exibe o código ALOC sem depender de `os_id`.
+5. **Testes atualizados** para a nova regra (isolamento sem auto-OS) em `escala_os_01` e `escala_e2e_08h`.
+
+### Arquivos
+- `supabase/migrations/20261214000000_aloc_codigo_numerico_isolamento_os.sql` (NOVA, APLICADA) · `scripts/_apply_aloc_codigo_isolamento.cjs` (NOVO)
+- `src/services/escala/escalaService.ts` · `src/components/operacao/EscalaLista.tsx` · `src/components/operacao/OrdensServicoLista.tsx` · `src/components/operacao/DossieRotaFechada.tsx`
+- `src/test/escala_os_01_os_nao_obrigatoria.test.ts` · `src/test/escala_e2e_08h_fix_numero_pedido.test.ts` · `AGENTS.md`
+
+### Pendências
+1. (QA) Criar alocação na Escala sem OS → conferir `ALOC-AAAAMMDD-NNNN` na grade/modal e **nenhuma** nova OS em `/operacao?tab=os`.
+2. (QA) Vincular manualmente uma OS existente → `OS-...` aparece só como referência secundária; código ALOC permanece o principal.
+3. (QA) Confirmar dossiê/PDF exibindo o código ALOC.
+4. (deploy) `git push` (Vercel) — migration já aplicada no Supabase.
+
+---
+
 ## MISSÃO ROTEIRIZADOR-ENTERPRISE-SOS-BIPAGEM (2026-12-13)
 
 **Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (47,35s) · `npx vitest run` roteiros 15/15 + escala_os 11/11 + e2e 7/7 + refino 22/22 (55/55).

@@ -264,10 +264,20 @@ function classificarPresenca(a: any, ctx?: PresencaContexto): PresencaFlags {
  * Programação Operacional. Fonte única para a carga do mês e para a carga analítica
  * (Indicadores/Gráficos), garantindo os mesmos campos reais em ambos os fluxos.
  */
+/** Código ALOC-AAAAMMDD-NNNN (somente números). */
+function normalizarCodigoAlocacao(r: any): string {
+  const existente = typeof r?.codigo_alocacao === "string" ? r.codigo_alocacao : "";
+  if (/^ALOC-\d{8}-\d{4}$/.test(existente)) return existente;
+  const data = String(r?.data_escala || "").slice(0, 10).replace(/\D/g, "") || format(new Date(), "yyyyMMdd");
+  const sufixo = String(r?.id || "").replace(/\D/g, "").slice(-4).padStart(4, "0");
+  return `ALOC-${data}-${sufixo}`;
+}
+
 function mapAlocacaoRow(r: any) {
   const prestNome = r.prestadores?.nome_completo || r.metadata?.prestadorNome || "";
   const cliNome = r.clientes?.nome_fantasia || r.metadata?.clienteNome || "";
   const meta = r.metadata || {};
+  const codigoAlocacao = normalizarCodigoAlocacao(r);
   const valorBase = Number(r.valor_fixo ?? meta.totals?.valorBase ?? 0);
   const adicionais = Number(r.valor_adicional ?? meta.totals?.totalAdicionais ?? 0);
   // A31-J1.12 — contrato oficial: valor_desconto = cliente; valor_desconto_prestador = prestador.
@@ -278,6 +288,7 @@ function mapAlocacaoRow(r: any) {
   const destino = r.destino || meta.destino || "";
   return {
     id: r.id,
+    codigoAlocacao,
     prestadorId: r.prestador_id,
     prestadorNome: prestNome,
     clienteId: r.cliente_id,
@@ -825,7 +836,7 @@ export default function EscalaLista() {
         const { data, error } = await supabase
           .from('alocacoes_escala')
           .select(`
-            id, data_escala, status, status_pagamento, turno, tipo_veiculo, placa,
+            id, data_escala, status, status_pagamento, turno, tipo_veiculo, placa, codigo_alocacao,
             valor_fixo, valor_frete, valor_pedagio, valor_combustivel, valor_ajudante,
             valor_adicional, valor_desconto, valor_desconto_prestador, valor_total, km_realizados, metadata, observacoes,
             origem, destino,
@@ -3149,7 +3160,7 @@ export default function EscalaLista() {
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">Cliente</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">Veículo</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">Placa</TableHead>
-                                <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">OS</TableHead>
+                                <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">CÓDIGO ALOCAÇÃO</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">Status</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase text-center">Financeiro</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase text-right">Valor Cliente</TableHead>
@@ -3218,14 +3229,17 @@ export default function EscalaLista() {
                                       <TableCell className="text-[10px] font-semibold text-slate-500">{a.clienteNome || "—"}</TableCell>
                                       <TableCell className="text-xs font-semibold text-slate-700">{veiculoLabel}</TableCell>
                                       <TableCell><span className="font-mono font-bold text-slate-800 bg-slate-100 border-t-2 border-t-blue-600 border-x border-b border-slate-300 px-1.5 py-0.5 rounded shadow-[0_1px_2px_rgba(0,0,0,0.1)] text-[10px] uppercase tracking-wider">{placaLabel}</span></TableCell>
-                                       <TableCell>
-                                         <div className="flex flex-col items-start">
-                                           <span className="font-mono font-bold text-xs text-slate-700">{a.osNumero || a.os || "—"}</span>
-                                           {((a.metadata?.numeroOC || a.numero_oc) && (a.osNumero || a.os)) ? (
-                                             <span className="text-[9px] text-slate-400" title="Romaneio / OC do cliente">OC: {a.metadata?.numeroOC || a.numero_oc}</span>
-                                           ) : null}
-                                         </div>
-                                       </TableCell>
+                                        <TableCell>
+                                          <div className="flex flex-col items-start">
+                                            <span className="font-mono font-extrabold text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">{a.codigoAlocacao || normalizarCodigoAlocacao(a)}</span>
+                                            {(a.metadata?.numeroOC || a.numero_oc) ? (
+                                              <span className="text-[9px] text-slate-400" title="Romaneio / OC do cliente">OC: {a.metadata?.numeroOC || a.numero_oc}</span>
+                                            ) : null}
+                                            {a.osNumero && !/^OS?-?ALOC-/i.test(a.osNumero) && a.osNumero !== (a.codigoAlocacao || "") ? (
+                                              <span className="text-[9px] text-slate-400" title="OS interna vinculada manualmente">OS: {a.osNumero}</span>
+                                            ) : null}
+                                          </div>
+                                        </TableCell>
                                       <TableCell>
                                         <Badge className={`text-[9px] font-bold px-1.5 py-0.5 flex items-center w-max gap-1 border shadow-sm ${statusStyle.color}`}>
                                           {statusStyle.icon}
@@ -3316,7 +3330,7 @@ export default function EscalaLista() {
                             <TableHeader className="bg-slate-50/50">
                               <TableRow className="border-b border-slate-100">
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase pl-6">Prestador / Tipo</TableHead>
-                                <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">OS / Cliente</TableHead>
+                                <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">CÓDIGO ALOCAÇÃO / Cliente</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">Veículo / Placa</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">Região / Destino</TableHead>
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase">Horário</TableHead>
@@ -3376,10 +3390,13 @@ export default function EscalaLista() {
                                         </Badge>
                                       </TableCell>
                                       <TableCell>
-                                        <div className="font-bold text-slate-700 text-xs">{c.osNumero || c.os || "—"}</div>
+                                        <div className="font-mono font-extrabold text-xs text-indigo-700">{c.codigoAlocacao || normalizarCodigoAlocacao(c)}</div>
                                         <div className="text-[10px] font-semibold text-slate-400">{c.clienteNome || "—"}</div>
-                                        {((c.metadata?.numeroOC || c.numero_oc) && (c.osNumero || c.os)) ? (
+                                        {(c.metadata?.numeroOC || c.numero_oc) ? (
                                           <div className="text-[9px] text-slate-400" title="Romaneio / OC do cliente">OC: {c.metadata?.numeroOC || c.numero_oc}</div>
+                                        ) : null}
+                                        {c.osNumero && !/^OS?-?ALOC-/i.test(c.osNumero) && c.osNumero !== (c.codigoAlocacao || "") ? (
+                                          <div className="text-[9px] text-slate-400" title="OS interna vinculada manualmente">OS: {c.osNumero}</div>
                                         ) : null}
                                       </TableCell>
                                       <TableCell>
@@ -3458,6 +3475,10 @@ export default function EscalaLista() {
               <DialogHeader className="space-y-2">
                 <DialogTitle className="flex items-center gap-2"><Truck className="w-5 h-5 text-indigo-600"/> Gerenciar Alocação de Recurso</DialogTitle>
                 <div className="flex flex-wrap items-center gap-2 mt-1">
+                  <Badge variant="outline" className="h-7 gap-1.5 border-indigo-300 bg-white font-mono font-extrabold text-indigo-700">
+                    <Hash className="w-3.5 h-3.5" />
+                    {alocacaoEmEdicao?.codigoAlocacao || "Nova alocação"}
+                  </Badge>
                   <Badge variant="outline" className="h-7 gap-1.5 border-indigo-200 bg-indigo-50 text-indigo-700 font-semibold">
                     <Truck className="w-3.5 h-3.5" />
                     {novoPrestadorNome || "Prestador não selecionado"}

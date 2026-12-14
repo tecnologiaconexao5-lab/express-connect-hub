@@ -501,7 +501,12 @@ const OrdensServicoLista = () => {
 
       let query = supabase
         .from("ordens_servico")
-        .select("*, clientes(nome_fantasia, razao_social, status, origem_comercial)", { count: "exact" });
+        .select("*, clientes(nome_fantasia, razao_social, status, origem_comercial)", { count: "exact" })
+        // ISOLAMENTO: a lista de OS exibe somente OS oficiais (OS-...).
+        // Códigos de Programação Operacional (ALOC-/OS-ALOC-) nunca aparecem aqui.
+        .like("numero", "OS-%")
+        .not("numero", "ilike", "ALOC-%")
+        .not("numero", "ilike", "OS-ALOC-%");
 
       if (statusFiltrados) query = query.in("status", statusFiltrados);
 

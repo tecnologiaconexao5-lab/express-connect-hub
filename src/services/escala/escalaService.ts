@@ -392,42 +392,9 @@ export async function criarAlocacao(
       }
     }
 
-    // Auto-associate or create Ordem de Serviço (OS) if not provided
-    if (!dados.ordem_servico_id) {
-      // Try to find an existing OS with same client, provider, date, and vehicle type
-      const existingOs = await supabase
-        .from('ordens_servico')
-        .select('id')
-        .eq('cliente_id', dados.cliente_id)
-        .eq('prestador_id', dados.prestador_id)
-        .eq('data', dados.data_escala)
-        .eq('tipo_veiculo', dados.tipo_veiculo)
-        .maybeSingle();
-
-      if (existingOs.error) {
-        console.error('[EscalaService] Erro ao buscar OS existente:', existingOs.error);
-        return { sucesso: false, erro: existingOs.error.message };
-      }
-
-      if (existingOs.data) {
-        dados.ordem_servico_id = existingOs.data.id;
-      } else {
-        // Create a new OS using the official service
-        const { criarOrdemServico } = await import('@/services/ordemServicoService');
-        const novoOS = await criarOrdemServico({
-          cliente_id: dados.cliente_id,
-          cliente: dados.cliente_id,
-          origem: dados.origem || '',
-          destino: dados.destino || '',
-          data_coleta: dados.data_escala,
-          metadata: {},
-        } as any);
-        if (!novoOS.sucesso || !novoOS.os_id) {
-          return { sucesso: false, erro: novoOS.erro || 'Falha ao criar Ordem de Serviço' };
-        }
-        dados.ordem_servico_id = novoOS.os_id;
-      }
-    }
+    // ISOLAMENTO ESTRITO: a Programação Operacional NÃO cria nem vincula OS
+    // automaticamente. `ordem_servico_id` só é preenchido quando o operador
+    // escolhe manualmente uma OS existente no modal.
 
     const { data, error } = await supabase
       .from('alocacoes_escala')

@@ -1,9 +1,9 @@
 /**
- * ESCALA-OS-01 — OS interna NÃO é mais obrigatória na Escala.
+ * ESCALA-OS-01 — OS interna NÃO é obrigatória e NÃO é criada automaticamente.
  *
- * Ao salvar uma alocação sem OS selecionada, criarAlocacao() gera/vincula
- * automaticamente a OS interna (uma única OS por alocação). O Romaneio/OC do
- * cliente permanece referência EXTERNA (metadata), separado da OS interna.
+ * A Programação Operacional grava exclusivamente em alocacoes_escala com o
+ * código ALOC-AAAAMMDD-NNNN. A OS só é vinculada quando o operador escolhe
+ * manualmente uma OS existente no campo "Identificação Conexão (OS Interna)".
  */
 
 import { describe, it, expect } from "vitest";
@@ -29,17 +29,17 @@ describe("ESCALA-OS-01 — obrigatoriedade removida", () => {
   });
 });
 
-describe("ESCALA-OS-01 — auto-OS canônica no service", () => {
-  it("criarAlocacao gera/vincula a OS quando não informada", () => {
-    expect(SERVICE).toContain("Auto-associate or create Ordem de Serviço");
-    expect(SERVICE).toContain("criarOrdemServico");
-    expect(SERVICE).toMatch(/if \(!dados\.ordem_servico_id\)/);
+describe("ESCALA-OS-01 — isolamento: sem auto-OS", () => {
+  it("criarAlocacao NÃO cria nem vincula OS automaticamente", () => {
+    expect(SERVICE).not.toContain("Auto-associate or create Ordem de Serviço");
+    expect(SERVICE).not.toContain("criarOrdemServico");
+    expect(SERVICE).not.toMatch(/if \(!dados\.ordem_servico_id\)/);
+    expect(SERVICE).toContain("ISOLAMENTO ESTRITO");
   });
 
-  it("cria a OS ANTES de inserir a alocação (uma única OS)", () => {
-    const idxAuto = SERVICE.indexOf("Auto-associate or create");
-    const idxInsert = SERVICE.indexOf(".from('alocacoes_escala')", idxAuto);
-    expect(idxAuto).toBeGreaterThan(-1);
-    expect(idxInsert).toBeGreaterThan(idxAuto);
+  it("alocação usa código ALOC e grava apenas em alocacoes_escala", () => {
+    expect(SERVICE).toContain(".from('alocacoes_escala')");
+    expect(ESCALA).toContain("codigoAlocacao");
+    expect(ESCALA).toContain("normalizarCodigoAlocacao");
   });
 });

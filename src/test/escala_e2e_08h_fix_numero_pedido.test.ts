@@ -47,10 +47,11 @@ describe("ESCALA-E2E-08H — C: numeração interna da OS preservada", () => {
   });
 });
 
-describe("ESCALA-E2E-08H — D: ausência de OS manual continua permitida", () => {
-  it("escalaService cria OS quando ordem_servico_id ausente", () => {
-    expect(ESCALA_SERVICE).toMatch(/if \(!dados\.ordem_servico_id\) \{/);
-    expect(ESCALA_SERVICE).toMatch(/criarOrdemServico\(\{/);
+describe("ESCALA-E2E-08H — D: isolamento da Programação Operacional", () => {
+  it("escalaService NÃO cria OS automaticamente quando ordem_servico_id ausente", () => {
+    expect(ESCALA_SERVICE).not.toMatch(/if \(!dados\.ordem_servico_id\) \{/);
+    expect(ESCALA_SERVICE).not.toMatch(/criarOrdemServico\(\{/);
+    expect(ESCALA_SERVICE).toContain("ISOLAMENTO ESTRITO");
   });
 });
 
