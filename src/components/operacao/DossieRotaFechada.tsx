@@ -50,10 +50,12 @@ interface ParadaRota {
   cidade: string | null;
   uf: string | null;
   numero_nota: string | null;
+  volumes: number | null;
   data_hora: string | null;
   ocorrencia: string | null;
   latitude: number | null;
   longitude: number | null;
+  metadata: Record<string, any> | null;
 }
 
 interface PodRota {
@@ -89,7 +91,7 @@ interface DadosDossie {
   km: AlocacaoKmEvidencias | null;
   tempos: TemposOperacionaisReais | null;
   alertas: AlertaOperacao[];
-  midiasExtras: { chegada: string | null; coleta: string | null };
+  midiasExtras: { chegada: string | null; coleta: string | null; veiculo: string | null };
 }
 
 export interface DossieRotaFechadaProps {
@@ -125,6 +127,91 @@ function normalizarStatusParada(status: string | null | undefined): string {
   if (/ocorr|falha|problema/.test(s)) return "ocorrencia";
   if (/no_local|chegou|chegada/.test(s)) return "no_local";
   return "pendente";
+}
+
+interface ChecklistVeiculoView {
+  itens: Array<{ titulo: string; status: string; ok: boolean | null; horario: string | null }>;
+  horario: string | null;
+  foto: string | null;
+}
+
+function lerChecklistVeiculo(meta: Record<string, any> | undefined): ChecklistVeiculoView {
+  const raw = meta?.checklist_veiculo ?? meta?.checklistVeiculo;
+  if (!raw) return { itens: [], horario: null, foto: null };
+  const foto =
+    (typeof raw?.foto_url === "string" && raw.foto_url) ||
+    (typeof raw?.foto_veiculo_url === "string" && raw.foto_veiculo_url) ||
+    null;
+  const horario = raw?.horario || raw?.data_hora || raw?.preenchido_em || null;
+  const colecao: any[] = Array.isArray(raw?.itens)
+    ? raw.itens
+    : Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === "object"
+        ? Object.entries(raw)
+            .filter(([k]) => !["foto_url", "foto_veiculo_url", "horario", "data_hora", "preenchido_em"].includes(k))
+            .map(([k, v]) => ({ item: k, ...(typeof v === "object" && v ? (v as Record<string, any>) : { status: v }) }))
+        : [];
+  const itens = colecao.map((it: any) => {
+    const titulo = String(it?.titulo || it?.item || it?.nome || it?.label || "Item");
+    const status = String(it?.status || it?.situacao || (it?.ok === true ? "ok" : it?.ok === false ? "falha" : ""));
+    const ok =
+      it?.ok === true || /ok|aprov|conforme|bom/i.test(status)
+        ? true
+        : /falha|reprov|ruim|pendente/i.test(status)
+          ? false
+          : null;
+    return { titulo, status: status || (ok === true ? "OK" : ok === false ? "Falha" : "—"), ok, horario: it?.horario || it?.data_hora || null };
+  });
+  return { itens, horario: horario ? String(horario) : null, foto };
+}
+
+interface BipagemView {
+  bipados: number | null;
+  esperados: number | null;
+  falta: number;
+  sobra: number;
+  avaria: boolean;
+  divergente: boolean;
+  observacao: string | null;
+}
+
+function lerBipagem(meta: Record<string, any> | null | undefined, volumesParada: number | null): BipagemView | null {
+  const b = meta?.bipagem ?? meta?.conferencia_bipagem;
+  if (!b || typeof b !== "object") return null;
+  const num = (v: unknown): number | null => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const bipados = num(b.bipados ?? b.volumes_bipados ?? b.lidos ?? b.qtd_bipada);
+  const esperados = num(b.esperados ?? b.volumes_esperados ?? b.qtd_esperada ?? volumesParada);
+  const falta = num(b.falta ?? b.faltando) ?? (esperados != null && bipados != null ? Math.max(esperados - bipados, 0) : 0);
+  const sobra = num(b.sobra ?? b.adicionais) ?? (esperados != null && bipados != null ? Math.max(bipados - esperados, 0) : 0);
+  const avaria = b.avaria === true || /avaria/i.test(String(b.ocorrencia || b.status || ""));
+  const divergente =
+    b.divergencia === true || falta > 0 || sobra > 0 || avaria || /diverg/i.test(String(b.status || ""));
+  return { bipados, esperados, falta, sobra, avaria, divergente, observacao: b.observacao || b.motivo || null };
+}
+
+interface ReordenacaoView {
+  anterior: unknown;
+  nova: unknown;
+  motivo: string | null;
+  horario: string | null;
+}
+
+function lerReordenacao(meta: Record<string, any> | null | undefined): ReordenacaoView[] {
+  const r = meta?.reordenacao;
+  if (!r) return [];
+  const lista = Array.isArray(r) ? r : [r];
+  return lista
+    .map((x: any) => ({
+      anterior: x?.sequencia_anterior ?? x?.de ?? x?.antes ?? null,
+      nova: x?.sequencia_nova ?? x?.para ?? x?.depois ?? null,
+      motivo: x?.motivo ?? x?.justificativa ?? x?.observacao ?? null,
+      horario: x?.data_hora ?? x?.horario ?? null,
+    }))
+    .filter((x) => x.anterior != null || x.nova != null || x.motivo);
 }
 
 async function urlParaDataUrl(url: string): Promise<string | null> {
@@ -167,7 +254,7 @@ export default function DossieRotaFechada({
         supabase.from("alocacoes_escala").select("*").eq("id", alocacaoId).maybeSingle(),
         supabase
           .from("rota_paradas")
-          .select("id, sequencia, tipo, status, destinatario, endereco, numero, bairro, cidade, uf, numero_nota, data_hora, ocorrencia, latitude, longitude")
+          .select("id, sequencia, tipo, status, destinatario, endereco, numero, bairro, cidade, uf, numero_nota, volumes, data_hora, ocorrencia, latitude, longitude, metadata")
           .eq("alocacao_id", alocacaoId)
           .order("sequencia", { ascending: true }),
         supabase
@@ -213,9 +300,13 @@ export default function DossieRotaFechada({
       );
 
       const appMotorista = ((alocRow.metadata || {}) as Record<string, any>)?.app_motorista || {};
-      const [chegadaResolvida, coletaResolvida] = await Promise.all([
+      const checklistMeta = ((alocRow.metadata || {}) as Record<string, any>)?.checklist_veiculo
+        || ((alocRow.metadata || {}) as Record<string, any>)?.checklistVeiculo || {};
+      const fotoVeiculoRaw = checklistMeta?.foto_url || checklistMeta?.foto_veiculo_url || null;
+      const [chegadaResolvida, coletaResolvida, veiculoResolvido] = await Promise.all([
         resolverMidiaPod(typeof appMotorista.foto_chegada_url === "string" ? appMotorista.foto_chegada_url : null),
         resolverMidiaPod(typeof appMotorista.foto_coleta_url === "string" ? appMotorista.foto_coleta_url : null),
+        resolverMidiaPod(typeof fotoVeiculoRaw === "string" ? fotoVeiculoRaw : null),
       ]);
 
       setDados({
@@ -232,16 +323,18 @@ export default function DossieRotaFechada({
           cidade: (p.cidade as string) || null,
           uf: (p.uf as string) || null,
           numero_nota: (p.numero_nota as string) || null,
+          volumes: p.volumes != null ? Number(p.volumes) : null,
           data_hora: (p.data_hora as string) || null,
           ocorrencia: (p.ocorrencia as string) || null,
           latitude: p.latitude != null ? Number(p.latitude) : null,
           longitude: p.longitude != null ? Number(p.longitude) : null,
+          metadata: (p.metadata as Record<string, any>) || null,
         })),
         pods,
         km: kmAloc,
         tempos: tempos || null,
         alertas: (alertasRes.data || []) as AlertaOperacao[],
-        midiasExtras: { chegada: chegadaResolvida, coleta: coletaResolvida },
+        midiasExtras: { chegada: chegadaResolvida, coleta: coletaResolvida, veiculo: veiculoResolvido },
       });
     } catch (e) {
       console.error("[DossieRotaFechada] Falha ao carregar dossiê:", e);
@@ -329,8 +422,9 @@ export default function DossieRotaFechada({
     };
   }, [dados]);
 
-  const midias = useMemo<LightboxMedia[]>(() => {
-    const lista: LightboxMedia[] = [];
+  const checklistVeiculo = useMemo(() => lerChecklistVeiculo(dados?.aloc?.metadata), [dados]);
+
+  const midias = useMemo<LightboxMedia[]>(() => {    const lista: LightboxMedia[] = [];
     const aloc = dados?.aloc || {};
     const meta = (aloc.metadata || {}) as Record<string, any>;
     const app = (meta.app_motorista || {}) as Record<string, unknown>;
@@ -341,6 +435,7 @@ export default function DossieRotaFechada({
     push(dados?.midiasExtras?.coleta || (typeof app.foto_coleta_url === "string" ? app.foto_coleta_url : null), "Foto do Carregamento");
     push(dados?.km?.km?.foto_km_inicial_url, "Hodômetro — KM Inicial");
     push(dados?.km?.km?.foto_km_final_url, "Hodômetro — KM Final");
+    push(dados?.midiasExtras?.veiculo, "Foto do Veículo (Checklist)");
     (dados?.pods || []).forEach((p, i) => {
       push(p.foto_entrega_url, `Foto da Entrega ${i + 1}`);
       push(p.foto_canhoto_url, `Canhoto ${i + 1}`);
@@ -397,13 +492,25 @@ export default function DossieRotaFechada({
       linha(`Finalização das Entregas: ${fmtHora(resumo.tempos?.finalizacao)}`);
       y += 3;
 
+      if (checklistVeiculo.itens.length > 0 || checklistVeiculo.horario) {
+        linha("CHECKLIST DIÁRIO DO VEÍCULO", 12, true);
+        if (checklistVeiculo.horario) linha(`Preenchido em: ${fmtDataHora(checklistVeiculo.horario)}`, 9);
+        checklistVeiculo.itens.forEach((it) => linha(`• ${it.titulo}: ${it.status}${it.horario ? ` (${fmtHora(it.horario)})` : ""}`, 8));
+        y += 3;
+      }
+
       linha("PARADAS / PROTOCOLOS", 12, true);
       (dados.paradas || []).forEach((p, i) => {
         const pod = dados.pods[i];
+        const metaParada = p.metadata || {};
+        const pin = metaParada.pin_entrega != null ? String(metaParada.pin_entrega) : "";
+        const bipagem = lerBipagem(metaParada, p.volumes);
+        const reordenacoes = lerReordenacao(metaParada);
         linha(
           `${p.sequencia}. ${p.destinatario || "Parada"} — ${normalizarStatusParada(p.status)}` +
             (pod?.nome_recebedor ? ` · Recebedor: ${pod.nome_recebedor}` : "") +
-            (pod?.data_hora_entrega ? ` · ${fmtDataHora(pod.data_hora_entrega)}` : ""),
+            (pod?.data_hora_entrega ? ` · ${fmtDataHora(pod.data_hora_entrega)}` : "") +
+            (pin ? ` · PIN: ${pin}` : ""),
           9,
         );
         linha(
@@ -411,6 +518,23 @@ export default function DossieRotaFechada({
             (pod?.justificativa_geofence ? ` · Justificativa: ${pod.justificativa_geofence}` : ""),
           8,
         );
+        if (bipagem) {
+          linha(
+            `   Bipagem: ${bipagem.bipados ?? "—"}${bipagem.esperados != null ? ` / ${bipagem.esperados}` : ""} vol` +
+              (bipagem.falta > 0 ? ` · Falta ${bipagem.falta}` : "") +
+              (bipagem.sobra > 0 ? ` · Sobra ${bipagem.sobra}` : "") +
+              (bipagem.avaria ? " · Avaria" : "") +
+              (bipagem.divergente ? " · DIVERGÊNCIA" : " · Conferido"),
+            8,
+          );
+        }
+        reordenacoes.forEach((r) => {
+          linha(
+            `   Reordenação autorizada: ${r.anterior != null ? `${r.anterior} → ` : ""}${r.nova ?? ""}` +
+              (r.motivo ? ` · Motivo: ${r.motivo}` : ""),
+            8,
+          );
+        });
       });
       y += 3;
 
@@ -449,7 +573,7 @@ export default function DossieRotaFechada({
     } finally {
       setGerandoPdf(false);
     }
-  }, [dados, resumo, midias, alocacaoId]);
+  }, [dados, resumo, midias, alocacaoId, checklistVeiculo]);
 
   const conteudo = (
     <div className="flex flex-col min-h-0">
@@ -513,6 +637,35 @@ export default function DossieRotaFechada({
               </p>
             </div>
 
+            {/* Checklist diário do veículo */}
+            {(checklistVeiculo.itens.length > 0 || checklistVeiculo.horario || checklistVeiculo.foto) && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
+                  <ShieldCheck className="h-3.5 w-3.5" /> Checklist Diário do Veículo
+                  {checklistVeiculo.horario && <span className="ml-2 text-[10px] font-medium normal-case text-slate-500">· {fmtDataHora(checklistVeiculo.horario)}</span>}
+                </p>
+                {checklistVeiculo.itens.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {checklistVeiculo.itens.map((it) => (
+                      <Badge
+                        key={it.titulo}
+                        variant="outline"
+                        className={`text-[10px] ${it.ok === true ? "border-emerald-200 bg-emerald-50 text-emerald-700" : it.ok === false ? "border-rose-200 bg-rose-50 text-rose-700" : "border-slate-200 bg-slate-50 text-slate-600"}`}
+                      >
+                        {it.ok === true ? "✓" : it.ok === false ? "✗" : "•"} {it.titulo}: {it.status}
+                        {it.horario ? ` (${fmtHora(it.horario)})` : ""}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {checklistVeiculo.foto && (
+                  <Button size="sm" variant="outline" className="mt-2 h-7 gap-1 text-[10px]" onClick={() => setLightboxUrl(checklistVeiculo.foto!)}>
+                    <Camera className="h-3 w-3" /> Ver foto do veículo
+                  </Button>
+                )}
+              </div>
+            )}
+
             {/* Galeria auditável */}
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
@@ -555,6 +708,10 @@ export default function DossieRotaFechada({
                   {dados.paradas.map((p, idx) => {
                     const pod = dados.pods[idx];
                     const st = normalizarStatusParada(p.status);
+                    const metaParada = p.metadata || {};
+                    const pin = metaParada.pin_entrega != null ? String(metaParada.pin_entrega) : "";
+                    const bipagem = lerBipagem(metaParada, p.volumes);
+                    const reordenacoes = lerReordenacao(metaParada);
                     return (
                       <div key={p.id} className="rounded-lg border border-slate-200 p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -594,7 +751,37 @@ export default function DossieRotaFechada({
                           />
                         </div>
 
+                        {bipagem && (
+                          <div className={`mt-2 rounded-lg border px-2 py-1.5 text-[10px] ${bipagem.divergente ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-700"}`}>
+                            <span className="font-bold">Bipagem:</span>{" "}
+                            {bipagem.bipados != null ? `${bipagem.bipados}` : "—"}
+                            {bipagem.esperados != null ? ` / ${bipagem.esperados}` : ""} volumes
+                            {bipagem.falta > 0 ? ` · Falta ${bipagem.falta}` : ""}
+                            {bipagem.sobra > 0 ? ` · Sobra ${bipagem.sobra}` : ""}
+                            {bipagem.avaria ? " · Avaria" : ""}
+                            {!bipagem.divergente ? " · Conferido" : " · DIVERGÊNCIA"}
+                            {bipagem.observacao ? ` · ${bipagem.observacao}` : ""}
+                          </div>
+                        )}
+                        {reordenacoes.length > 0 && (
+                          <div className="mt-1 space-y-0.5">
+                            {reordenacoes.map((r, i) => (
+                              <p key={i} className="text-[10px] text-amber-700">
+                                <span className="font-bold">Reordenação autorizada:</span>{" "}
+                                {r.anterior != null ? `${r.anterior} → ` : ""}{r.nova != null ? `${r.nova}` : ""}
+                                {r.motivo ? ` · Motivo: ${r.motivo}` : ""}
+                                {r.horario ? ` · ${fmtDataHora(r.horario)}` : ""}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+
                         <div className="mt-2 flex flex-wrap items-center gap-2">
+                          {pin && (
+                            <Badge className="gap-1 border border-amber-200 bg-amber-50 text-[10px] text-amber-800">
+                              <ShieldCheck className="h-3 w-3" /> PIN de entrega: {pin}
+                            </Badge>
+                          )}
                           {pod?.fora_geofence ? (
                             <Badge className="gap-1 border border-rose-200 bg-rose-50 text-[10px] text-rose-700">
                               <ShieldAlert className="h-3 w-3" />

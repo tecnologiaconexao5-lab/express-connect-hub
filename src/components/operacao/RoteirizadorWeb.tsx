@@ -32,7 +32,8 @@ ChevronRight,
   Copy,
   Home,
   ExternalLink,
-  Trash2
+  Trash2,
+  Star
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -1761,6 +1762,67 @@ const RoteirizadorWeb = () => {
 
   const resumo = gerarResumoRoteirizacao(distribuicao, pedidos);
 
+  // 5 KPIs do topo (pedidos, volumes, peso, veículos e KM total estimado).
+  const kpisRoteirizador = useMemo(() => {
+    const volumes = pedidos.reduce((a, p) => a + (p.quantidadeVolumes || 0), 0);
+    const peso = pedidos.reduce((a, p) => a + (p.pesoKg || 0), 0);
+    let km = 0;
+    if (temCoordenadaValida(origem.latitude, origem.longitude)) {
+      for (const rota of distribuicao) {
+        let lat = origem.latitude;
+        let lng = origem.longitude;
+        for (const p of rota.pedidos) {
+          if (temCoordenadaValida(p.latitude, p.longitude)) {
+            km += calcularDistanciaHaversine(lat, lng, Number(p.latitude), Number(p.longitude));
+            lat = Number(p.latitude);
+            lng = Number(p.longitude);
+          }
+        }
+      }
+    }
+    return {
+      pedidos: pedidos.length,
+      volumes,
+      peso,
+      veiculos: distribuicao.length,
+      km: Math.round(km * 10) / 10,
+    };
+  }, [pedidos, distribuicao, origem]);
+
+  // Paradas no mesmo CEP/endereço (cluster com N NFs).
+  const clustersMesmoEndereco = useMemo(() => {
+    const mapa = new Map<string, { chave: string; rotulo: string; cep: string; nfs: string[]; pedidos: number }>();
+    for (const p of pedidos) {
+      const cepDigitos = String(p.cep || "").replace(/\D/g, "");
+      const enderecoNorm = String(p.enderecoCompleto || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "");
+      if (!cepDigitos && !enderecoNorm) continue;
+      const chave = `${cepDigitos}|${enderecoNorm}`;
+      const atual = mapa.get(chave) || {
+        chave,
+        rotulo: [p.enderecoCompleto, p.bairro, p.cidade].filter(Boolean).join(" — "),
+        cep: p.cep || "",
+        nfs: [] as string[],
+        pedidos: 0,
+      };
+      atual.pedidos += 1;
+      if (p.numeroPedido) atual.nfs.push(p.numeroPedido);
+      mapa.set(chave, atual);
+    }
+    return Array.from(mapa.values())
+      .filter((c) => c.pedidos > 1)
+      .sort((a, b) => b.pedidos - a.pedidos);
+  }, [pedidos]);
+
+  const etapaAtual = ["visao_geral", "importar"].includes(activeTab)
+    ? 1
+    : ["agrupamento", "veiculos", "mapa"].includes(activeTab)
+      ? 2
+      : 3;
+
   const downloadModeloPlanilha = () => {
     const amostras = [
       ["PED-001", "Cliente A", "João Silva", "11999999999", "123.456.789-00", "joao@exemplo.com", "01234-567", "Rua Augusta", "150", "Ap 12", "Consolação", "São Paulo", "SP", "2.5", "1", "30", "20", "15", "seco", "seco", "08:00", "12:00", "media", "Entregar na portaria"],
@@ -2009,6 +2071,14 @@ const RoteirizadorWeb = () => {
         </div>
       </div>
 
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        <KpiCard titulo="Total de Pedidos" valor={String(kpisRoteirizador.pedidos)} icone={<Package className="w-4 h-4" />} />
+        <KpiCard titulo="Volumes Totais" valor={String(kpisRoteirizador.volumes)} icone={<Boxes className="w-4 h-4" />} />
+        <KpiCard titulo="Peso Total (kg)" valor={kpisRoteirizador.peso.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} icone={<Scale className="w-4 h-4" />} />
+        <KpiCard titulo="Veículos Alocados" valor={String(kpisRoteirizador.veiculos)} icone={<Truck className="w-4 h-4" />} />
+        <KpiCard titulo="KM Total Estimado" valor={`${kpisRoteirizador.km.toFixed(1)} km`} icone={<Route className="w-4 h-4" />} />
+      </div>
+
       <Card className="border-indigo-200 bg-indigo-50/40">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-medium flex items-center gap-2">
@@ -2039,10 +2109,11 @@ const RoteirizadorWeb = () => {
                 <span key={b.rotulo} className="inline-flex items-center rounded-md border bg-white">
                   <Button
                     size="sm"
-                    variant={origem.rotulo === b.rotulo ? "secondary" : "ghost"}
+                    variant=                    {origem.rotulo === b.rotulo ? "secondary" : "ghost"}
                     className="rounded-r-none"
                     onClick={function() { aplicarPresetOrigem(b); }}
                   >
+                    <Star className="w-3.5 h-3.5 mr-1 fill-amber-400 text-amber-500" />
                     {b.rotulo}
                   </Button>
                   <button
@@ -2063,7 +2134,7 @@ const RoteirizadorWeb = () => {
               onClick={function() { setNomeNovaBase(""); setSalvarBaseAberta(true); }}
             >
               <Plus className="w-3.5 h-3.5 mr-1" />
-              Salvar Nova Base
+              Salvar Base (★)
             </Button>
             <Badge variant="outline" className="ml-auto bg-white">
               {temCoordenadaValida(origem.latitude, origem.longitude)
@@ -2211,6 +2282,15 @@ const RoteirizadorWeb = () => {
             <p className="text-[11px] text-slate-500">Roteiros persistidos no banco e envio direto à Programação Operacional & App.</p>
           </button>
         </CardContent>
+        <div className="px-3 pb-3">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>Etapa {etapaAtual} de 3</span>
+            <span>{Math.round((etapaAtual / 3) * 100)}%</span>
+          </div>
+          <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+            <div className="h-full rounded-full bg-indigo-600 transition-all" style={{ width: `${(etapaAtual / 3) * 100}%` }} />
+          </div>
+        </div>
       </Card>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
@@ -2723,6 +2803,20 @@ const RoteirizadorWeb = () => {
               </Select>
             </CardHeader>
             <CardContent>
+              {clustersMesmoEndereco.length > 0 && (
+                <div className="mb-3 rounded-lg border border-indigo-200 bg-indigo-50/60 p-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-indigo-700">
+                    Mesmo Endereço / CEP
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {clustersMesmoEndereco.slice(0, 12).map((c) => (
+                      <Badge key={c.chave} variant="outline" className="border-indigo-200 bg-white text-[10px] font-semibold text-indigo-700">
+                        Mesmo Endereço • {c.pedidos} NFs{c.cep ? ` · ${c.cep}` : ""}{c.rotulo ? ` · ${c.rotulo.slice(0, 38)}` : ""}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
               {vistaAgrupamento === "rodizio" ? (
                 <div className="grid gap-2">
                   {veiculos.length === 0 && (
@@ -3871,5 +3965,16 @@ const RoteirizadorWeb = () => {
     </div>
   );
 };
+
+function KpiCard({ titulo, valor, icone }: { titulo: string; valor: string; icone: React.ReactNode }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+      <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+        <span className="text-indigo-600">{icone}</span> {titulo}
+      </p>
+      <p className="mt-1 text-lg font-extrabold text-slate-800">{valor}</p>
+    </div>
+  );
+}
 
 export default RoteirizadorWeb;

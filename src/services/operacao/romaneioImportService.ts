@@ -50,6 +50,8 @@ export interface RomaneioParada {
   observacao: string;
   latitude?: number | null;
   longitude?: number | null;
+  /** PIN de entrega (4 dígitos) — exigido quando regras_app.exigir_pin_entrega. */
+  pin_entrega?: string;
   confianca_leitura?: "alta" | "media" | "baixa";
   campos_pendentes?: string[];
 }

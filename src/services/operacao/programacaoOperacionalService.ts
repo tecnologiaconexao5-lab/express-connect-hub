@@ -38,6 +38,8 @@ export interface RegrasExecucaoApp {
   validar_geofencing: boolean;
   notificar_whatsapp: boolean;
   disponibilizar_app: boolean;
+  /** Exige PIN de 4 dígitos informado pelo destinatário na baixa. */
+  exigir_pin_entrega: boolean;
   /** "rota" = distância do roteirizador/romaneio; "app" = KM informado pelo prestador. */
   modo_apuracao_km: ModoApuracaoKm;
 }
@@ -48,6 +50,7 @@ export const REGRAS_EXECUCAO_APP_PADRAO: RegrasExecucaoApp = {
   validar_geofencing: true,
   notificar_whatsapp: true,
   disponibilizar_app: true,
+  exigir_pin_entrega: false,
   modo_apuracao_km: "app",
 };
 
@@ -65,6 +68,8 @@ export interface SalvarRoteiroAlocacaoInput {
   roteiroPlanejadoId?: string | null;
   notificarMotorista?: boolean;
   tituloNotificacao?: string;
+  /** Gera PIN de 4 dígitos por parada quando a regra do App está ativa. */
+  exigirPinEntrega?: boolean;
 }
 
 export interface ResultadoSalvarRoteiro {
@@ -100,11 +105,15 @@ export function romaneioParadaParaRotaParada(
   osId: string | null,
   indice: number,
   roteiroPlanejadoId?: string | null,
+  exigirPinEntrega?: boolean,
 ): Record<string, unknown> {
   const primeira = indice === 0;
   const temOrigem = !!p.endereco || !!p.cidade || !!p.cep;
   const latitude = (p as RomaneioParada & { latitude?: number | null }).latitude ?? null;
   const longitude = (p as RomaneioParada & { longitude?: number | null }).longitude ?? null;
+  const pinEntrega = exigirPinEntrega
+    ? p.pin_entrega || String(Math.floor(1000 + Math.random() * 9000))
+    : null;
   return {
     alocacao_id: alocacaoId,
     os_id: osId || null,
@@ -139,6 +148,7 @@ export function romaneioParadaParaRotaParada(
       origem_importacao: "romaneio_ia",
       confianca_leitura: p.confianca_leitura || null,
       campos_pendentes: p.campos_pendentes || [],
+      ...(pinEntrega ? { pin_entrega: pinEntrega } : {}),
     },
   };
 }
@@ -169,7 +179,7 @@ export async function salvarRoteiroDaAlocacao(
     let gravadas = 0;
     if (paradasValidas.length > 0 || input.origem) {
       const rowsEntregas = paradasValidas.map((p, idx) =>
-        romaneioParadaParaRotaParada(p, input.alocacaoId, input.osId || null, idx + (input.origem ? 1 : 0), input.roteiroPlanejadoId),
+        romaneioParadaParaRotaParada(p, input.alocacaoId, input.osId || null, idx + (input.origem ? 1 : 0), input.roteiroPlanejadoId, input.exigirPinEntrega),
       );
       // Parada 1 = Coleta na Origem do Cliente (quando informada).
       const linhasOrigem: Record<string, unknown>[] = input.origem
@@ -220,6 +230,7 @@ export async function salvarRoteiroDaAlocacao(
         numero_nota: p.numero_nota,
         volumes: p.volumes,
         peso_kg: p.peso_kg,
+        ...(input.exigirPinEntrega ? { pin_entrega: p.pin_entrega || String(Math.floor(1000 + Math.random() * 9000)) } : {}),
       })),
     ];
 

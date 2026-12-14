@@ -92,6 +92,17 @@ export default function RoteiroParadasTab({
     return () => { ativo = false; };
   }, [clienteId]);
 
+  // PIN de entrega: gera 4 dígitos por parada quando a regra está ativa.
+  useEffect(() => {
+    if (!regrasApp?.exigir_pin_entrega || paradas.length === 0) return;
+    if (paradas.every((p) => p.pin_entrega)) return;
+    onParadasChange(
+      paradas.map((p) =>
+        p.pin_entrega ? p : { ...p, pin_entrega: String(Math.floor(1000 + Math.random() * 9000)) },
+      ),
+    );
+  }, [regrasApp?.exigir_pin_entrega, paradas, onParadasChange]);
+
   const o = origem || {};
 
   const consultaOrigem = (atual: OrigemCliente) =>
@@ -417,6 +428,36 @@ export default function RoteiroParadasTab({
         compacto
       />
 
+      {regrasApp?.exigir_pin_entrega && paradas.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-amber-600" /> PINs de Entrega (4 dígitos)
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Clique em um PIN para copiar e repassar ao destinatário. O PIN é gravado em <code>rota_paradas.metadata.pin_entrega</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2 text-[11px]">
+            {paradas.map((p, idx) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  if (!p.pin_entrega) return;
+                  void navigator.clipboard.writeText(p.pin_entrega);
+                  toast.success(`PIN ${p.pin_entrega} copiado.`);
+                }}
+                className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 font-semibold text-amber-800 hover:bg-amber-100"
+                title="Copiar PIN de entrega"
+              >
+                {p.numero_nota ? `NF ${p.numero_nota}` : p.destinatario || `Parada ${idx + 1}`} · PIN {p.pin_entrega || "—"}
+              </button>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-bold flex items-center gap-2">
@@ -510,6 +551,7 @@ export default function RoteiroParadasTab({
               ["Geofencing / raio", regrasApp.validar_geofencing],
               ["WhatsApp destinatários", regrasApp.notificar_whatsapp],
               ["Disponível no App ao salvar", regrasApp.disponibilizar_app],
+              ["PIN de entrega (4 dígitos)", regrasApp.exigir_pin_entrega],
             ] as Array<[string, boolean]>).map(([label, ativo]) => (
               <span
                 key={label}

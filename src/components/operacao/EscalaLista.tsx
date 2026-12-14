@@ -762,7 +762,7 @@ export default function EscalaLista() {
       try {
         const { data, error } = await supabase
           .from("prestadores")
-          .select("id, nome_completo, cpf_cnpj, telefone, whatsapp, tipo_parceiro, veiculos(tipo, tipo_veiculo, placa), status, regiao_principal, valor_diaria, valor_saida, fixo_mensal, franquia_km, valor_km, score_interno")
+          .select("id, nome_completo, cpf_cnpj, telefone, whatsapp, tipo_parceiro, veiculos(tipo, tipo_veiculo, placa), status, regiao_principal, valor_diaria, valor_saida, fixo_mensal, franquia_km, valor_km, score_interno, metadata")
           .eq("status", "ativo");
         
         if (error) throw error;
@@ -778,6 +778,7 @@ export default function EscalaLista() {
           regiao: p.regiao_principal || "Sem região",
           tipoParceiro: (p.tipo_parceiro || "").toLowerCase(),
           scoreInterno: p.score_interno != null ? Number(p.score_interno) : null,
+          metadata: (p.metadata || {}) as Record<string, unknown>,
           status: "disponivel",
           avatar: p.nome_completo ? p.nome_completo.substring(0,2).toUpperCase() : "PR",
           financeiro_real: {
@@ -2230,6 +2231,7 @@ export default function EscalaLista() {
             valorCliente: roteiroCabecalho.valor_frete_cliente > 0 ? roteiroCabecalho.valor_frete_cliente : totals.cliente.total,
             valorPrestador: totals.prestador.total,
             notificarMotorista: regrasApp.disponibilizar_app,
+            exigirPinEntrega: regrasApp.exigir_pin_entrega,
           });
           if (!resultadoRoteiro.sucesso) {
             toast.warning(`Alocação salva, mas o roteiro não foi sincronizado: ${resultadoRoteiro.erro || "falha"}`);
@@ -3547,6 +3549,47 @@ export default function EscalaLista() {
                      )}
                    </div>
                  </div>
+                   {novoPrestadorId && (() => {
+                     const p = prestadores.find((x) => x.id === novoPrestadorId);
+                     const meta = (p?.metadata || {}) as Record<string, unknown>;
+                     const disp = meta.disponibilidade_semanal ?? meta.disponibilidadeSemanal ?? meta.disponibilidade;
+                     const regioes = meta.regioes_atendimento ?? meta.regioesAtendimento ?? meta.regioes;
+                     const homologados = meta.clientes_homologados ?? meta.clientesHomologados;
+                     const textoLista = (v: unknown): string => {
+                       if (!v) return "";
+                       if (Array.isArray(v)) return v.map(String).join(" · ");
+                       if (typeof v === "string") return v;
+                       if (typeof v === "object") {
+                         return Object.entries(v as Record<string, unknown>)
+                           .map(([k, t]) => `${k}: ${Array.isArray(t) ? t.map(String).join("/") : String(t)}`)
+                           .join(" · ");
+                       }
+                       return "";
+                     };
+                     const dispTxt = textoLista(disp);
+                     const regioesTxt = textoLista(regioes);
+                     const homologTxt = textoLista(homologados);
+                     if (!dispTxt && !regioesTxt && !homologTxt) return null;
+                     return (
+                       <div className="flex flex-wrap gap-1.5">
+                         {dispTxt && (
+                           <Badge variant="outline" className="max-w-full gap-1 border-sky-200 bg-sky-50 text-[10px] font-semibold text-sky-700" title={dispTxt}>
+                             <Clock className="w-3 h-3 shrink-0" /> <span className="truncate">Disponibilidade: {dispTxt}</span>
+                           </Badge>
+                         )}
+                         {regioesTxt && (
+                           <Badge variant="outline" className="max-w-full gap-1 border-indigo-200 bg-indigo-50 text-[10px] font-semibold text-indigo-700" title={regioesTxt}>
+                             <MapPin className="w-3 h-3 shrink-0" /> <span className="truncate">Regiões: {regioesTxt}</span>
+                           </Badge>
+                         )}
+                         {homologTxt && (
+                           <Badge variant="outline" className="max-w-full gap-1 border-emerald-200 bg-emerald-50 text-[10px] font-semibold text-emerald-700" title={homologTxt}>
+                             <CheckCircle className="w-3 h-3 shrink-0" /> <span className="truncate">Clientes homologados: {homologTxt}</span>
+                           </Badge>
+                         )}
+                       </div>
+                     );
+                   })()}
                    {novoPrestadorId && (
                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
                        <div className="flex items-center justify-between">
@@ -4032,6 +4075,7 @@ export default function EscalaLista() {
                      ["validar_geofencing", "Validar Geofencing / Raio nas Paradas", "Usa a regra de raio do cliente/transportadora."],
                      ["notificar_whatsapp", "Notificar Destinatários por WhatsApp (Chegada / Próxima Entrega)", "Avisos automáticos de chegada e de próxima entrega."],
                      ["disponibilizar_app", "Disponibilizar Imediatamente no App do Motorista", "Cria/atualiza rota e envia alerta push ao salvar."],
+                     ["exigir_pin_entrega", "Exigir PIN de Entrega (4 dígitos)", "Gera um PIN por parada para o destinatário confirmar a baixa."],
                    ] as Array<[keyof Omit<RegrasExecucaoApp, "modo_apuracao_km">, string, string]>).map(([chave, titulo, ajuda]) => (
                      <div key={chave} className="flex items-start justify-between gap-3 rounded-lg bg-white/70 border border-indigo-100 px-3 py-2">
                        <div className="min-w-0">

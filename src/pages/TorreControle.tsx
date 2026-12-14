@@ -45,6 +45,7 @@ import {
 } from "@/services/operacao/geofenceAlertService";
 import { executarWatchdogsGeofence } from "@/services/operacao/geofenceNotificacaoService";
 import AlertaSOSPanel from "@/components/torre-controle/AlertaSOSPanel";
+import AlertaCriticoOperacaoBanner from "@/components/torre-controle/AlertaCriticoOperacaoBanner";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 
 /**
@@ -1204,6 +1205,9 @@ const TorreControle = () => {
 
       {/* DASHBOARD EXECUTIVO — 12 KPIs reais */}
       <ExecutiveKpis items={executiveKpis} />
+
+      {/* ALERTA CRÍTICO — SOS e divergência de bipagem (prioridade máxima) */}
+      <AlertaCriticoOperacaoBanner />
 
       <AlertaSOSPanel />
 

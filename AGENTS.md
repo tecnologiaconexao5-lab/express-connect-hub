@@ -1,5 +1,29 @@
 ﻿# Summary
 
+## MISSÃO ROTEIRIZADOR-ENTERPRISE-SOS-BIPAGEM (2026-12-13)
+
+**Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (47,35s) · `npx vitest run` roteiros 15/15 + escala_os 11/11 + e2e 7/7 + refino 22/22 (55/55).
+
+### Entregas
+1. **Roteirizador Web enterprise** (`RoteirizadorWeb.tsx`): mantido `w-full max-w-none` e as 3 etapas (Origem/Carga → Agrupamento/Veículos/Mapa → Roteiros Salvos & Despacho). Novos **5 KPIs no topo** (pedidos, volumes, peso kg, veículos alocados, **KM total estimado** por haversine origem→paradas) e **barra de progresso** "Etapa X de 3". Bases de origem personalizadas agora com **★** (favoritos), e a etapa 2 sinaliza clusters **"Mesmo Endereço • N NFs"** por CEP/endereço antes do agrupamento por macro-região. Despacho 1-clique já existente ("Enviar para Programação Operacional & App") preservado.
+2. **PIN de entrega + disponibilidade do prestador**: `RegrasExecucaoApp.exigir_pin_entrega` (padrão `false`) no modal, resumo na aba Roteiro e geração automática de **PIN 4 dígitos por parada** (`rota_paradas.metadata.pin_entrega`) — gerado no cliente (`RoteiroParadasTab`, chips copiáveis "NF · PIN") e no servidor (`romaneioParadaParaRotaParada`/`salvarRoteiroDaAlocacao` com `exigirPinEntrega`). O seletor de prestador passou a ler `prestadores.metadata` e exibir badges de **Disponibilidade Semanal**, **Regiões de Atendimento** e **Clientes Homologados**.
+3. **Dossiê da rota fechada ampliado** (`DossieRotaFechada.tsx`): lê `metadata.checklist_veiculo` (itens Pneus, Faróis/Setas, Baú/Limpeza/Temperatura, CRLV/CNH + horário + foto no lightbox), `rota_paradas.metadata.bipagem` (bipados × esperados, falta/sobra/avaria com destaque) e `metadata.reordenacao` (sequência alterada + motivo). Tudo replicado no **PDF do dossiê**, incluindo PIN por parada.
+4. **Alerta crítico na Torre** (`AlertaCriticoOperacaoBanner.tsx`, NOVO): assina `operacao_alertas` em tempo real filtrando `sos_emergencia`/`divergencia_bipagem` com `status=aberto`; banner de prioridade máxima (SOS vermelho pulsante, bipagem âmbar), aviso sonoro discreto, **Abrir Localização no Mapa** (lat/lng) e **Assumir / Tratar Ocorrência** (RPC `f_resolver_alerta_geofence` → `em_tratativa`). Montado no topo da `TorreControle`.
+
+### Arquivos
+- `src/components/operacao/RoteirizadorWeb.tsx` · `src/components/operacao/EscalaLista.tsx` · `src/components/operacao/RoteiroParadasTab.tsx` · `src/components/operacao/DossieRotaFechada.tsx`
+- `src/components/torre-controle/AlertaCriticoOperacaoBanner.tsx` (NOVO) · `src/pages/TorreControle.tsx`
+- `src/services/operacao/programacaoOperacionalService.ts` (PIN + regra) · `src/services/operacao/romaneioImportService.ts` (`pin_entrega`) · `AGENTS.md`
+
+### Pendências
+1. (QA) Roteirizador: KPIs/progresso, clusters "Mesmo Endereço", favoritos ★ e despacho 1-clique.
+2. (QA) Ativar PIN de entrega, salvar rota e conferir `rota_paradas.metadata.pin_entrega` + chips/PIN no dossiê.
+3. (QA) Dossiê: checklist do veículo, bipagem divergente e reordenação (incluindo no PDF).
+4. (QA) Torre: simular `sos_emergencia`/`divergencia_bipagem` em `operacao_alertas` aberto → banner + beep + mapa + assumir.
+5. (deploy) `git push` (Vercel).
+
+---
+
 ## MISSÃO REALTIME-INSTANTANEO-DOSSIE-ROTA (2026-12-13)
 
 **Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m04s) · `npx vitest run` roteiros 15/15 + escala_os 11/11 + e2e 7/7 + refino 22/22 + POD/endereços 12/12 (67/67) · ESLint 0 no componente novo.
