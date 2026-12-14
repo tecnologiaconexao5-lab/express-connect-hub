@@ -1,5 +1,28 @@
 ﻿# Summary
 
+## MISSÃO FIX-UPDATED_AT-RLS-NAV-TABELA (2026-12-14)
+
+**Status:** ✅ Concluída (código + migration aplicada + prova funcional). `npx tsc --noEmit` 0 erros · `npm run build` ok (2m15s) · testes escala/roteiros **83/83** · migration `20261214000001_updated_at_seguro_rls_realtime_fix.sql` aplicada via `scripts/_apply_updated_at_rls_fix.cjs --apply` (13/13 verificações). Prova em transação: INSERT/UPDATE em `enderecos_clientes` e INSERT em `alocacoes_escala` sem erro de trigger, `ALOC-20261214-0002` gerado e `ordens_servico` **99→99** (nenhuma OS criada). Payload de favoritos aprovado: `{"ok":true,"endereco":"RUA TESTE FAVORITO/100"}` · `ROLLBACK — dry-run concluido (nada alterado)`.
+
+### Entregas
+1. **`record "new" has no field "updated_at"` + PATCH 400**: colunas `updated_at` adicionadas em `enderecos_clientes`, `rota_paradas` e `portal_notificacoes`; função segura `f_set_updated_at_seguro()` (`IF to_jsonb(NEW) ? 'updated_at' THEN NEW.updated_at := now(); END IF;`) aplicada às funções de trigger (`update_updated_at_column`, `update_alocacoes_escala_updated_at`, `f_operacao_alertas_set_updated_at`, `set_updated_at`, `f_auxiliares_set_updated_at`) e novos triggers em `rota_paradas`/`portal_notificacoes`. Colunas operacionais de favoritos adicionadas em `enderecos_clientes` (`nome_local`, `referencia`, `instrucoes`, `contato_local`, `telefone_local`, `restricoes`, `portaria`, `doca`, `procedimento_*`, `latitude/longitude`) eliminando o 400/PGRST204 do PATCH de favoritos (★).
+2. **RLS/realtime do App**: novas policies `ae_select_prestador_authuid`/`ae_update_prestador_authuid` em `alocacoes_escala` e `rp_select_prestador_authuid`/`rp_update_prestador_authuid` em `rota_paradas` (`prestadores.auth_user_id = auth.uid()`); publicação `supabase_realtime` agora inclui `rota_paradas`, `entregas_protocolo`, `delivery_proofs` e `portal_notificacoes` (além de `alocacoes_escala`).
+3. **Navegação do modal**: rodapé do Gerenciar Alocação ganhou **← Voltar** (desabilitado em Dados) e **Próxima Etapa →** (oculto em Status da Entrega), seguindo `dados → financeiro → roteiro → resumo → status`, ao lado das ações principais.
+4. **Tabela compacta + scroll**: Controle Diário e Grade Horizontal em `min-w-[1440px]`, `text-xs`, `px-2.5/py-2`, `whitespace-nowrap` e wrapper `w-full overflow-x-scroll escala-scroll`; CSS `.escala-scroll` com barra horizontal sempre visível (8px, thumb destacado) para acessar ACRÉSCIMOS/ESPERA/REGIÃO/HORÁRIO/AÇÕES.
+
+### Arquivos
+- `supabase/migrations/20261214000001_updated_at_seguro_rls_realtime_fix.sql` (NOVA, APLICADA) · `scripts/_apply_updated_at_rls_fix.cjs` (NOVO)
+- `src/components/operacao/EscalaLista.tsx` · `src/index.css` · `AGENTS.md`
+
+### Pendências
+1. (QA) Salvar/alternar favorito ★ em Roteiro & Paradas: sem 400; conferir `enderecos_clientes` e reabertura.
+2. (QA) App motorista: aceite/chegada/paradas atualizando em tempo real (SELECT/UPDATE RLS + realtime publicados).
+3. (QA) Rodapé do modal: Voltar/Próxima navegam as 5 abas; Dados desabilita Voltar e Status oculta Próxima.
+4. (QA) Tabelas em 100%: colunas sem quebra, barra horizontal visível e rolagem até AÇÕES.
+5. (deploy) `git push` (Vercel) — migrations já aplicadas no Supabase.
+
+---
+
 ## MISSÃO ALOC-AAAAMMDD-NNNN — Numeração numérica e isolamento Programação × OS (2026-12-14)
 
 **Status:** ✅ Concluída (código + migration aplicada + prova funcional). `npx tsc --noEmit` 0 erros · `npm run build` ok (52,77s) · testes escala/roteiros **50/50** · migration `20261214000000_aloc_codigo_numerico_isolamento_os.sql` aplicada via `scripts/_apply_aloc_codigo_isolamento.cjs --apply` (6/6 verificações). Prova em transação (rollback): insert em `alocacoes_escala` gerou `ALOC-20261214-0002`, `ordem_servico_id=NULL` e `ordens_servico` **98→98** (nenhuma OS criada).

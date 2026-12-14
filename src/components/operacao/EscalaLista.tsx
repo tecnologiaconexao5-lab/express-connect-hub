@@ -113,6 +113,9 @@ const CORES_STATUS: any = {
  */
 const PREFIXOS_REGISTRO_TESTE = ["M48_", "REC08 E2E", "REC08_E2E", "REC08-E2E"];
 
+/** Ordem das abas do modal Gerenciar Alocação (navegação Voltar/Próxima). */
+const ABAS_MODAL_ORDEM = ["dados", "financeiro", "roteiro", "resumo", "status"] as const;
+
 /** PROMPT A — dias da semana para recorrência da escala. */
 const DIAS_RECORRENCIA = [
   { id: "seg", label: "Seg" },
@@ -3151,8 +3154,8 @@ export default function EscalaLista() {
                 <h4 className="text-[11px] font-black text-slate-800 uppercase flex items-center gap-1.5"><FileText className="w-3.5 h-3.5 text-primary"/> Controle Diário de Alocações</h4>
                 <span className="text-[10px] font-bold text-slate-400">{listaControleDiarioFiltrada.length} de {listaControleDiario.length}</span>
               </div>
-              <div className="overflow-x-auto flex-1">
-                          <Table>
+                      <div className="w-full overflow-x-scroll escala-scroll flex-1">
+                          <Table className="min-w-[1440px] text-xs [&_td]:px-2.5 [&_td]:py-2 [&_th]:px-2.5 [&_th]:py-2 [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
                             <TableHeader className="bg-slate-50/50">
                               <TableRow className="border-b border-slate-100">
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase pl-6">Data</TableHead>
@@ -3325,8 +3328,8 @@ export default function EscalaLista() {
                           <span className="text-[10px] font-semibold text-slate-400 hidden sm:inline-block">Status integrado ao controle de pátio</span>
                         </div>
                       </div>
-                      <div className="overflow-x-auto flex-1">
-                          <Table>
+              <div className="w-full overflow-x-scroll escala-scroll flex-1">
+                          <Table className="min-w-[1440px] text-xs [&_td]:px-2.5 [&_td]:py-2 [&_th]:px-2.5 [&_th]:py-2 [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
                             <TableHeader className="bg-slate-50/50">
                               <TableRow className="border-b border-slate-100">
                                 <TableHead className="font-extrabold text-[10px] text-slate-400 uppercase pl-6">Prestador / Tipo</TableHead>
@@ -5437,6 +5440,35 @@ export default function EscalaLista() {
 
                 </Tabs>
 </div></div><div className="flex-none bg-white border-t border-slate-200 p-4 z-20 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]"><DialogFooter className="flex flex-wrap justify-between items-center gap-2 sm:justify-between w-full">
+              <div className="flex items-center gap-1.5 mr-auto">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 text-xs font-semibold"
+                  disabled={ABAS_MODAL_ORDEM.indexOf(modalTab as (typeof ABAS_MODAL_ORDEM)[number]) <= 0}
+                  onClick={() => {
+                    const i = ABAS_MODAL_ORDEM.indexOf(modalTab as (typeof ABAS_MODAL_ORDEM)[number]);
+                    if (i > 0) setModalTab(ABAS_MODAL_ORDEM[i - 1]);
+                  }}
+                >
+                  ← Voltar
+                </Button>
+                {modalTab !== "status" && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                    onClick={() => {
+                      const i = ABAS_MODAL_ORDEM.indexOf(modalTab as (typeof ABAS_MODAL_ORDEM)[number]);
+                      if (i >= 0 && i < ABAS_MODAL_ORDEM.length - 1) setModalTab(ABAS_MODAL_ORDEM[i + 1]);
+                    }}
+                  >
+                    Próxima Etapa →
+                  </Button>
+                )}
+              </div>
               <Button
                 variant="outline"
                 className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-emerald-50/50 gap-2 font-bold text-xs"
