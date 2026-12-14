@@ -14,6 +14,15 @@ import * as XLSX from "xlsx";
 import JSZip from "jszip";
 import { supabase } from "@/lib/supabase";
 import type { PedidoRoteirizacao } from "@/types/roteirizacao";
+import {
+  calcularDistanciaHaversine,
+  geocodificarEndereco,
+  temCoordenadaValida,
+  TORTUOSIDADE_URBANA,
+} from "@/services/roteirizacaoMapbox";
+
+/** Timeout da chamada à Edge Function de leitura por IA (evita spinner preso). */
+export const IA_EXTRAIR_TIMEOUT_MS = 15000;
 
 export interface RomaneioArquivo {
   nome: string;
@@ -76,7 +85,8 @@ const MAX_BYTES = 20 * 1024 * 1024;
 const MIMES_IMAGEM = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
 const EXT_IMAGEM = [".jpg", ".jpeg", ".png", ".webp"];
 const EXT_PDF = [".pdf"];
-const EXT_PLANILHA = [".xlsx", ".xls", ".csv"];
+const EXT_PLANILHA = [".xlsx", ".xls", ".csv", ".tsv"];
+const EXT_TEXTO_ESTRUTURADO = [".txt"];
 const EXT_WORD = [".docx"];
 const MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -139,6 +149,8 @@ export function mimeDoArquivo(file: File): string {
   const nome = file.name.toLowerCase();
   if (nome.endsWith(".pdf")) return "application/pdf";
   if (nome.endsWith(".csv")) return "text/csv";
+  if (nome.endsWith(".tsv")) return "text/tab-separated-values";
+  if (nome.endsWith(".txt")) return "text/plain";
   if (nome.endsWith(".xls")) return "application/vnd.ms-excel";
   if (nome.endsWith(".xlsx")) {
     return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -158,10 +170,13 @@ export function aceitaArquivo(file: File): boolean {
     mime.includes("spreadsheet") ||
     mime.includes("ms-excel") ||
     mime === "text/csv" ||
+    mime === "text/plain" ||
+    mime.includes("tab-separated") ||
     mime.includes("wordprocessingml") ||
     EXT_IMAGEM.some((e) => nome.endsWith(e)) ||
     EXT_PDF.some((e) => nome.endsWith(e)) ||
     EXT_PLANILHA.some((e) => nome.endsWith(e)) ||
+    EXT_TEXTO_ESTRUTURADO.some((e) => nome.endsWith(e)) ||
     EXT_WORD.some((e) => nome.endsWith(e))
   );
 }
@@ -173,8 +188,20 @@ function ehPlanilha(file: File): boolean {
     mime.includes("spreadsheet") ||
     mime.includes("ms-excel") ||
     mime === "text/csv" ||
+    mime.includes("tab-separated") ||
     EXT_PLANILHA.some((e) => nome.endsWith(e))
   );
+}
+
+function ehTextoEstruturado(file: File): boolean {
+  const nome = file.name.toLowerCase();
+  const mime = mimeDoArquivo(file).toLowerCase();
+  return EXT_TEXTO_ESTRUTURADO.some((e) => nome.endsWith(e)) || mime === "text/plain";
+}
+
+/** Indica se o arquivo pode ser lido localmente (planilha/TSV/CSV/TXT) sem IA. */
+export function arquivoSuportaLeituraLocal(file: File): boolean {
+  return ehPlanilha(file) || ehTextoEstruturado(file);
 }
 
 function ehWord(file: File): boolean {
@@ -193,8 +220,31 @@ function arrayBufferParaBase64(buffer: ArrayBuffer): string {
   return btoa(bin);
 }
 
+async function lerBufferArquivo(file: File): Promise<ArrayBuffer> {
+  if (typeof file.arrayBuffer === "function") return file.arrayBuffer();
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error || new Error("Falha ao ler arquivo."));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function lerTextoArquivo(file: File): Promise<string> {
+  if (typeof file.text === "function") return file.text();
+  if (typeof file.arrayBuffer === "function") {
+    return new TextDecoder("utf-8").decode(await file.arrayBuffer());
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("Falha ao ler arquivo."));
+    reader.readAsText(file);
+  });
+}
+
 export async function arquivoParaPayload(file: File): Promise<RomaneioArquivo> {
-  const buffer = await file.arrayBuffer();
+  const buffer = await lerBufferArquivo(file);
   return {
     nome: file.name,
     mime: mimeDoArquivo(file),
@@ -238,6 +288,256 @@ export async function docxParaTexto(file: File): Promise<string> {
     .replace(/\n{2,}/g, "\n")
     .trim();
   return texto;
+}
+
+type LinhaPlanilha = unknown[];
+
+function detectarDelimitadorTexto(textoArquivo: string): string {
+  const amostra = textoArquivo
+    .split(/\r?\n/)
+    .filter((l) => l.trim())
+    .slice(0, 5)
+    .join("\n");
+  const candidatos = ["\t", ";", ",", "|"];
+  let melhor = ",";
+  let maior = -1;
+  for (const c of candidatos) {
+    const qtd = amostra.split(c).length - 1;
+    if (qtd > maior) {
+      maior = qtd;
+      melhor = c;
+    }
+  }
+  return melhor;
+}
+
+function dividirLinhaDelimitada(linha: string, delimitador: string): string[] {
+  const out: string[] = [];
+  let atual = "";
+  let dentroAspas = false;
+  for (let i = 0; i < linha.length; i++) {
+    const ch = linha[i];
+    if (ch === '"') {
+      if (dentroAspas && linha[i + 1] === '"') {
+        atual += '"';
+        i++;
+      } else {
+        dentroAspas = !dentroAspas;
+      }
+    } else if (ch === delimitador && !dentroAspas) {
+      out.push(atual.trim());
+      atual = "";
+    } else {
+      atual += ch;
+    }
+  }
+  out.push(atual.trim());
+  return out;
+}
+
+function parseTextoDelimitado(textoArquivo: string): LinhaPlanilha[] {
+  const bruto = textoArquivo.replace(/^\uFEFF/, "");
+  const delimitador = detectarDelimitadorTexto(bruto);
+  return bruto
+    .split(/\r?\n/)
+    .filter((l) => l.trim() !== "")
+    .map((l) => dividirLinhaDelimitada(l, delimitador))
+    .filter((linha) => linha.some((c) => String(c).trim() !== ""));
+}
+
+function normalizarRotuloColuna(valor: unknown): string {
+  return texto(valor)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9#]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+function colunaPorCabecalho(rotulo: string): keyof RomaneioParada | null {
+  const n = rotulo.replace(/\s+/g, "");
+  if (!n) return null;
+  if (n === "#" || n === "seq" || n === "sequencia" || n === "item" || n === "ordem") return "sequencia";
+  if (n === "n" || n === "no" || n === "nro" || n === "num" || n === "numero") return "numero";
+  if (
+    /(nota|nf|notafiscal|documento)/.test(n) &&
+    !/(pedido|ordem|carregamento|^oc$|oc$|valor|vlr|total|frete)/.test(n)
+  ) return "numero_nota";
+  if (/(pedido|ordem|^oc$|carregamento)/.test(n)) return "numero_pedido";
+  if (/(destinatario|cliente|razao|recebedor|nome)/.test(n)) return "destinatario";
+  if (/(endereco|logradouro|rua|avenida|^av$)/.test(n)) return "endereco";
+  if (/(complemento|comp|apto|sala)/.test(n)) return "complemento";
+  if (/(bairro|distrito)/.test(n)) return "bairro";
+  if (/(cidade|municipio)/.test(n)) return "cidade";
+  if (/(^uf$|estado|sigla)/.test(n)) return "uf";
+  if (/cep/.test(n)) return "cep";
+  if (/(volume|vol|qtd|quantidade)/.test(n)) return "volumes";
+  if (/peso/.test(n)) return "peso_kg";
+  if (/(valor.*nf|valor.*nota|vlr.*nf|total.*nf|valor.*total|^valor$|^total$)/.test(n)) return "valor_nf";
+  if (/(distancia|^km$|km$)/.test(n)) return "distancia_km";
+  if (/frete/.test(n)) return "frete_item";
+  if (/(observacao|observacoes|obs|instrucao)/.test(n)) return "observacao";
+  return null;
+}
+
+interface CabecalhoPlanilhaDetectado {
+  headerIdx: number;
+  mapa: Partial<Record<keyof RomaneioParada, number>>;
+}
+
+function localizarCabecalhoPlanilha(linhas: LinhaPlanilha[]): CabecalhoPlanilhaDetectado | null {
+  let melhor: CabecalhoPlanilhaDetectado | null = null;
+  let melhorScore = 0;
+  const limite = Math.min(linhas.length, 15);
+  for (let i = 0; i < limite; i++) {
+    const linha = linhas[i] || [];
+    const mapa: Partial<Record<keyof RomaneioParada, number>> = {};
+    let score = 0;
+    linha.forEach((celula, idx) => {
+      const chave = colunaPorCabecalho(normalizarRotuloColuna(celula));
+      if (chave && mapa[chave] === undefined) {
+        mapa[chave] = idx;
+        if (chave !== "sequencia") score++;
+      }
+    });
+    if (score > melhorScore) {
+      melhor = { headerIdx: i, mapa };
+      melhorScore = score;
+    }
+  }
+  return melhorScore >= 2 ? melhor : null;
+}
+
+function extrairCabecalhoDosPares(
+  linhas: LinhaPlanilha[],
+  base: RomaneioCabecalho,
+  limiteLinhas: number,
+): RomaneioCabecalho {
+  const out = { ...base };
+  const considerar = (labelRaw: unknown, valueRaw: unknown) => {
+    const label = normalizarRotuloColuna(labelRaw);
+    const value = texto(valueRaw);
+    if (!label || !value) return;
+    if (colunaPorCabecalho(normalizarRotuloColuna(valueRaw))) return;
+    if (/(^romaneio|numero.*romaneio|romaneio.*oc|^oc$|ordem.*carregamento)/.test(label) && !out.numero_romaneio) {
+      out.numero_romaneio = value;
+    } else if (/(^data$|data.*romaneio|data.*entrega|data.*saida)/.test(label) && !out.data) {
+      out.data = value;
+    } else if (/(placa|veiculo)/.test(label) && !out.veiculo_placa) {
+      out.veiculo_placa = value;
+    } else if (/(km.*total|total.*km|km.*rodad|distancia.*total)/.test(label) && !out.km_total) {
+      out.km_total = numero(value);
+    } else if (/(frete.*cliente|valor.*frete|frete.*total|valor.*cliente)/.test(label) && !out.valor_frete_cliente) {
+      out.valor_frete_cliente = numero(value);
+    }
+  };
+
+  for (let i = 0; i < Math.min(limiteLinhas, linhas.length); i++) {
+    const linha = linhas[i] || [];
+    if (!linha.length) continue;
+    if (linha.length >= 2) considerar(linha[0], linha[1]);
+    if (linha.length === 1) {
+      const unico = texto(linha[0]);
+      const m = unico.match(/^\s*([^:;=]+)[:;=]\s*(.+)$/);
+      if (m) considerar(m[1], m[2]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Parser local instantâneo para planilhas (XLSX/XLS/CSV/TSV) e texto estruturado
+ * (.txt). Não depende da Edge Function de IA.
+ */
+export async function extrairRomaneioLocal(files: File[]): Promise<ResultadoRomaneio> {
+  if (!files.length) return { ok: false, erro: "Selecione ao menos um arquivo." };
+  try {
+    const paradas: RomaneioParada[] = [];
+    let cabecalho = cabecalhoVazio();
+    let planilhasProcessadas = 0;
+
+    for (const file of files) {
+      const nome = file.name.toLowerCase();
+      const mime = mimeDoArquivo(file).toLowerCase();
+      const ext = nome.slice(nome.lastIndexOf("."));
+      const blocoEhTexto =
+        [".csv", ".tsv", ".txt"].includes(ext) ||
+        mime === "text/csv" ||
+        mime === "text/plain" ||
+        mime.includes("tab-separated");
+
+      let blocos: Array<{ nome: string; linhas: LinhaPlanilha[] }> = [];
+      if (!blocoEhTexto && (ext === ".xlsx" || ext === ".xls" || mime.includes("spreadsheet") || mime.includes("ms-excel"))) {
+        const wb = XLSX.read(await lerBufferArquivo(file), { type: "array" });
+        blocos = wb.SheetNames.map((nomeAba) => {
+          const ws = wb.Sheets[nomeAba];
+          const linhas = ws
+            ? (XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false }) as LinhaPlanilha[])
+            : [];
+          return { nome: nomeAba, linhas };
+        });
+      } else {
+        const conteudo = await lerTextoArquivo(file);
+        blocos = [{ nome: file.name, linhas: parseTextoDelimitado(conteudo) }];
+      }
+      planilhasProcessadas++;
+
+      for (const bloco of blocos) {
+        const linhas = (bloco.linhas || []).filter(
+          (l) => Array.isArray(l) && l.some((c) => texto(c) !== ""),
+        );
+        if (!linhas.length) continue;
+        const abaInfo = /(cabecalho|cabeçalho|info|resumo|dados)/i.test(bloco.nome);
+        const header = localizarCabecalhoPlanilha(linhas);
+        const limiteInfo = header ? header.headerIdx : abaInfo ? linhas.length : 0;
+        cabecalho = extrairCabecalhoDosPares(linhas, cabecalho, limiteInfo);
+        if (!header) continue;
+
+        for (let i = header.headerIdx + 1; i < linhas.length; i++) {
+          const row = linhas[i] || [];
+          if (!row.some((c) => texto(c) !== "")) continue;
+          const primeiro = normalizarRotuloColuna(row[0]);
+          if (/^(total|totais|subtotal|resumo|legenda)/.test(primeiro)) continue;
+
+          const raw: Partial<RomaneioParada> = {};
+          (Object.keys(header.mapa) as Array<keyof RomaneioParada>).forEach((chave) => {
+            const idx = header.mapa[chave];
+            if (idx === undefined) return;
+            const val = row[idx];
+            if (val === undefined || val === null) return;
+            if (["volumes", "peso_kg", "valor_nf", "distancia_km", "frete_item", "sequencia"].includes(String(chave))) {
+              (raw as Record<string, unknown>)[chave] = numero(val);
+            } else {
+              (raw as Record<string, unknown>)[chave] = texto(val);
+            }
+          });
+          if (!texto(raw.destinatario) && !texto(raw.endereco) && !texto(raw.cidade) && !texto(raw.cep) && !texto(raw.numero_nota)) {
+            continue;
+          }
+          paradas.push(normalizarParada(raw, paradas.length));
+        }
+      }
+    }
+
+    paradas.sort((a, b) => a.sequencia - b.sequencia);
+    return {
+      ok: true,
+      dados: {
+        cabecalho: normalizarCabecalho(cabecalho),
+        paradas,
+        provider: "local",
+        arquivos_processados: files.length,
+        planilhas_processadas: planilhasProcessadas,
+        gerado_em: new Date().toISOString(),
+      },
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      erro: e instanceof Error ? e.message : "Falha ao ler planilha localmente.",
+    };
+  }
 }
 
 function numero(v: unknown): number {
@@ -294,10 +594,16 @@ function normalizarCabecalho(raw: Partial<RomaneioCabecalho> | null | undefined)
 }
 
 /**
- * Envia os arquivos para a Edge Function `extrair-romaneio-ia`.
- * Planilhas também são convertidas localmente em texto (fallback robusto).
+ * Extrai romaneios de arquivos.
+ *   - Planilhas (XLSX/XLS/CSV/TSV) e texto estruturado (TXT): parser LOCAL
+ *     instantâneo, sem chamar a Edge Function.
+ *   - Fotos/PDF/DOCX: Edge Function `extrair-romaneio-ia` com AbortController
+ *     e timeout de 15 segundos (nunca fica preso em "Lendo com IA...").
  */
-export async function extrairRomaneioIA(files: File[]): Promise<ResultadoRomaneio> {
+export async function extrairRomaneioIA(
+  files: File[],
+  opcoes?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<ResultadoRomaneio> {
   if (!files.length) return { ok: false, erro: "Selecione ao menos um arquivo." };
   if (files.length > MAX_ARQUIVOS) {
     return { ok: false, erro: `Máximo de ${MAX_ARQUIVOS} arquivos por importação.` };
@@ -307,7 +613,7 @@ export async function extrairRomaneioIA(files: File[]): Promise<ResultadoRomanei
   if (invalidos.length) {
     return {
       ok: false,
-      erro: `Formato não suportado: ${invalidos.map((f) => f.name).join(", ")}. Use JPG/PNG/WEBP, PDF, XLSX, XLS, CSV ou DOCX.`,
+      erro: `Formato não suportado: ${invalidos.map((f) => f.name).join(", ")}. Use JPG/PNG/WEBP, PDF, XLSX, XLS, CSV, TSV, TXT ou DOCX.`,
     };
   }
   const grandes = files.filter((f) => f.size > MAX_BYTES);
@@ -318,17 +624,30 @@ export async function extrairRomaneioIA(files: File[]): Promise<ResultadoRomanei
     };
   }
 
+  // 1) Parser local instantâneo ANTES de qualquer chamada à IA.
+  const locais = files.filter((f) => arquivoSuportaLeituraLocal(f));
+  const remotos = files.filter((f) => !arquivoSuportaLeituraLocal(f));
+  let resultadoLocal: ResultadoRomaneio | null = null;
+  if (locais.length > 0) {
+    resultadoLocal = await extrairRomaneioLocal(locais);
+    if (remotos.length === 0) return resultadoLocal;
+  }
+
+  // 2) Somente quando há arquivos que exigem IA (imagem/PDF/DOCX).
+  const timeoutMs = Number(opcoes?.timeoutMs) > 0 ? Number(opcoes?.timeoutMs) : IA_EXTRAIR_TIMEOUT_MS;
+  const controller = new AbortController();
+  const abortarExterno = () => controller.abort();
+  if (opcoes?.signal) {
+    if (opcoes.signal.aborted) controller.abort();
+    else opcoes.signal.addEventListener("abort", abortarExterno, { once: true });
+  }
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
     const arquivos: RomaneioArquivo[] = [];
     const textosPlanilha: string[] = [];
-    for (const file of files) {
-      if (ehPlanilha(file)) {
-        try {
-          textosPlanilha.push(await planilhaParaTexto(file));
-        } catch (e) {
-          console.warn("[romaneioImport] Falha ao ler planilha local:", e);
-        }
-      } else if (ehWord(file)) {
+    for (const file of remotos) {
+      if (ehWord(file)) {
         try {
           textosPlanilha.push(await docxParaTexto(file));
         } catch (e) {
@@ -344,9 +663,16 @@ export async function extrairRomaneioIA(files: File[]): Promise<ResultadoRomanei
         arquivos,
         planilha_texto: textosPlanilha.join("\n\n"),
       },
+      signal: controller.signal,
     });
 
     if (error) {
+      if (controller.signal.aborted) {
+        return {
+          ok: false,
+          erro: `Tempo esgotado (${Math.round(timeoutMs / 1000)}s) ao ler com IA. Tente novamente ou use uma planilha (XLSX/CSV) para leitura instantânea.`,
+        };
+      }
       return { ok: false, erro: error.message || "Falha ao chamar a IA de leitura." };
     }
     const resposta = data as {
@@ -363,24 +689,41 @@ export async function extrairRomaneioIA(files: File[]): Promise<ResultadoRomanei
       return { ok: false, erro: resposta?.error || "A IA não retornou um resultado válido." };
     }
 
-    const paradas = (resposta.paradas || [])
-      .map((p, idx) => normalizarParada(p, idx))
+    const paradasIA = (resposta.paradas || []).map((p, idx) => normalizarParada(p, idx));
+    const paradasLocais = resultadoLocal?.ok ? resultadoLocal.dados?.paradas || [] : [];
+    const paradas = [...paradasLocais, ...paradasIA]
+      .map((p, idx) => ({ ...p, sequencia: idx + 1 }))
       .sort((a, b) => a.sequencia - b.sequencia);
 
     return {
       ok: true,
       dados: {
-        cabecalho: normalizarCabecalho(resposta.cabecalho),
+        cabecalho: normalizarCabecalho(
+          resultadoLocal?.ok && resultadoLocal.dados
+            ? { ...resultadoLocal.dados.cabecalho, ...resposta.cabecalho }
+            : resposta.cabecalho,
+        ),
         paradas,
         provider: resposta.provider || "gemini",
         arquivos_processados: resposta.arquivos_processados ?? files.length,
-        planilhas_processadas: resposta.planilhas_processadas ?? textosPlanilha.length,
+        planilhas_processadas:
+          (resposta.planilhas_processadas ?? textosPlanilha.length) +
+          (resultadoLocal?.ok ? resultadoLocal.dados?.planilhas_processadas || 0 : 0),
         gerado_em: resposta.gerado_em || new Date().toISOString(),
       },
     };
   } catch (e) {
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        erro: `Tempo esgotado (${Math.round(timeoutMs / 1000)}s) ao ler com IA. Tente novamente ou use uma planilha (XLSX/CSV) para leitura instantânea.`,
+      };
+    }
     const msg = e instanceof Error ? e.message : "Erro desconhecido.";
-    return { ok: false, erro: msg };
+    return { ok: false, erro: `Falha na leitura do arquivo: ${msg}` };
+  } finally {
+    clearTimeout(timeoutId);
+    opcoes?.signal?.removeEventListener("abort", abortarExterno);
   }
 }
 
@@ -390,6 +733,167 @@ export function formatarEnderecoCompleto(p: RomaneioParada): string {
     .filter(Boolean)
     .join(", ");
   return [linha1, linha2, p.cep].filter(Boolean).join(" - ");
+}
+
+export interface PontoOrigemRoteirizacao {
+  latitude?: number | null;
+  longitude?: number | null;
+  cep?: string;
+  logradouro?: string;
+  numero?: string;
+  bairro?: string;
+  cidade?: string;
+  uf?: string;
+}
+
+interface CoordenadaRota {
+  lat: number;
+  lng: number;
+}
+
+function geocodificarComTimeout(consulta: string, timeoutMs = 6000): Promise<CoordenadaRota | null> {
+  const q = String(consulta || "").trim();
+  if (!q) return Promise.resolve(null);
+  return Promise.race([
+    geocodificarEndereco(q)
+      .then((r) => (r ? { lat: r.latitude, lng: r.longitude } : null))
+      .catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+  ]);
+}
+
+function coordsDaParada(p: RomaneioParada): CoordenadaRota | null {
+  const lat = Number(p.latitude);
+  const lng = Number(p.longitude);
+  if (temCoordenadaValida(lat, lng)) return { lat, lng };
+  return null;
+}
+
+/**
+ * Ordena as paradas pelo vizinho mais próximo a partir da Origem do Cliente e
+ * calcula o KM total estimado (Haversine calibrado). Paradas sem coordenadas
+ * permanecem no final, preservando a ordem original.
+ */
+export function ordenarParadasVizinhoMaisProximo(
+  paradas: RomaneioParada[],
+  origemCoords?: CoordenadaRota | null,
+): { paradas: RomaneioParada[]; kmTotal: number } {
+  const restantes = [...paradas];
+  const ordenadas: RomaneioParada[] = [];
+  let atual: CoordenadaRota | null =
+    origemCoords && temCoordenadaValida(origemCoords.lat, origemCoords.lng)
+      ? origemCoords
+      : null;
+
+  while (restantes.length > 0) {
+    let melhorIdx = 0;
+    if (atual) {
+      let melhorDist = Number.POSITIVE_INFINITY;
+      let encontrouComCoord = false;
+      for (let i = 0; i < restantes.length; i++) {
+        const c = coordsDaParada(restantes[i]);
+        if (!c) continue;
+        const d = calcularDistanciaHaversine(atual.lat, atual.lng, c.lat, c.lng);
+        if (d < melhorDist) {
+          melhorDist = d;
+          melhorIdx = i;
+          encontrouComCoord = true;
+        }
+      }
+      if (!encontrouComCoord) melhorIdx = 0;
+    }
+    const escolhida = restantes.splice(melhorIdx, 1)[0];
+    ordenadas.push(escolhida);
+    const c = coordsDaParada(escolhida);
+    if (c) atual = c;
+  }
+
+  const pontos: CoordenadaRota[] = [];
+  const origemValida =
+    origemCoords && temCoordenadaValida(origemCoords.lat, origemCoords.lng)
+      ? origemCoords
+      : null;
+  if (origemValida) pontos.push(origemValida);
+  for (const p of ordenadas) {
+    const c = coordsDaParada(p);
+    if (c) pontos.push(c);
+  }
+
+  let km = 0;
+  for (let i = 1; i < pontos.length; i++) {
+    km += calcularDistanciaHaversine(
+      pontos[i - 1].lat,
+      pontos[i - 1].lng,
+      pontos[i].lat,
+      pontos[i].lng,
+    );
+  }
+  const kmTotal = km > 0 ? Math.round(km * TORTUOSIDADE_URBANA * 10) / 10 : 0;
+
+  return {
+    paradas: ordenadas.map((p, idx) => ({ ...p, sequencia: idx + 1 })),
+    kmTotal,
+  };
+}
+
+/**
+ * Auto-roteirização: geocodifica os endereços (quando faltam coordenadas),
+ * ordena por vizinho mais próximo a partir da Origem do Cliente e devolve o
+ * KM Total da rota preenchido.
+ */
+export async function autoRoteirizarParadas(
+  paradas: RomaneioParada[],
+  origem?: PontoOrigemRoteirizacao | null,
+  cabecalho?: RomaneioCabecalho | null,
+): Promise<{ paradas: RomaneioParada[]; kmTotal: number; geocodificadas: number; semCoordenadas: number }> {
+  if (!paradas.length) {
+    return { paradas: [], kmTotal: Number(cabecalho?.km_total || 0), geocodificadas: 0, semCoordenadas: 0 };
+  }
+
+  let geocodificadas = 0;
+  const paradasComCoords = await Promise.all(
+    paradas.map(async (p) => {
+      if (coordsDaParada(p)) return p;
+      const consulta = formatarEnderecoCompleto(p) ||
+        [p.endereco, p.numero, p.bairro, p.cidade, p.uf, p.cep].filter(Boolean).join(", ");
+      const coord = await geocodificarComTimeout(consulta);
+      if (!coord) return p;
+      geocodificadas++;
+      return { ...p, latitude: coord.lat, longitude: coord.lng };
+    }),
+  );
+
+  let origemCoords: CoordenadaRota | null = null;
+  if (origem) {
+    const lat = Number(origem.latitude);
+    const lng = Number(origem.longitude);
+    if (temCoordenadaValida(lat, lng)) {
+      origemCoords = { lat, lng };
+    } else {
+      const consultaOrigem = [
+        origem.logradouro,
+        origem.numero,
+        origem.bairro,
+        origem.cidade,
+        origem.uf,
+        origem.cep,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      origemCoords = await geocodificarComTimeout(consultaOrigem);
+    }
+  }
+
+  const ordenado = ordenarParadasVizinhoMaisProximo(paradasComCoords, origemCoords);
+  let kmTotal = ordenado.kmTotal;
+  if (kmTotal <= 0) {
+    const somaItens = paradasComCoords.reduce((acc, p) => acc + (Number(p.distancia_km) || 0), 0);
+    kmTotal = Number(cabecalho?.km_total || 0) > 0
+      ? Number(cabecalho?.km_total)
+      : Math.round(somaItens * 10) / 10;
+  }
+  const semCoordenadas = paradasComCoords.filter((p) => !coordsDaParada(p)).length;
+  return { paradas: ordenado.paradas, kmTotal, geocodificadas, semCoordenadas };
 }
 
 /** Converte a grade do romaneio em pedidos prontos para o Roteirizador. */
@@ -440,27 +944,36 @@ export function exportarRomaneioExcel(
   nomeArquivo?: string,
 ): void {
   const wb = XLSX.utils.book_new();
+  const textoOuVazio = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+  const numeroSeguro = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
 
-  const linhas = paradas.map((p, idx) => ({
-    "#": p.sequencia || idx + 1,
-    NF: p.numero_nota,
-    Pedido: p.numero_pedido,
-    Destinatario: p.destinatario,
-    Endereco: p.endereco,
-    Numero: p.numero,
-    Complemento: p.complemento,
-    Bairro: p.bairro,
-    Cidade: p.cidade,
-    UF: p.uf,
-    CEP: p.cep,
-    Volumes: p.volumes,
-    "Peso (kg)": p.peso_kg,
-    "Valor NF": p.valor_nf,
-    "KM": p.distancia_km,
-    "Frete": p.frete_item,
-    Observacao: p.observacao,
+  const cab = normalizarCabecalho(cabecalho || cabecalhoVazio());
+  const linhas = (paradas || []).map((p, idx) => ({
+    "#": numeroSeguro(p.sequencia || idx + 1),
+    NF: textoOuVazio(p.numero_nota),
+    Pedido: textoOuVazio(p.numero_pedido),
+    Destinatario: textoOuVazio(p.destinatario),
+    Endereco: textoOuVazio(p.endereco),
+    Numero: textoOuVazio(p.numero),
+    Complemento: textoOuVazio(p.complemento),
+    Bairro: textoOuVazio(p.bairro),
+    Cidade: textoOuVazio(p.cidade),
+    UF: textoOuVazio(p.uf),
+    CEP: textoOuVazio(p.cep),
+    Volumes: numeroSeguro(p.volumes),
+    "Peso (kg)": numeroSeguro(p.peso_kg),
+    "Valor NF": numeroSeguro(p.valor_nf),
+    "KM": numeroSeguro(p.distancia_km),
+    "Frete": numeroSeguro(p.frete_item),
+    Observacao: textoOuVazio(p.observacao),
   }));
-  const ws = XLSX.utils.json_to_sheet(linhas);
+
+  const ws = linhas.length
+    ? XLSX.utils.json_to_sheet(linhas)
+    : XLSX.utils.aoa_to_sheet([["#", "NF", "Pedido", "Destinatario", "Endereco", "Numero", "Complemento", "Bairro", "Cidade", "UF", "CEP", "Volumes", "Peso (kg)", "Valor NF", "KM", "Frete", "Observacao"]]);
   ws["!cols"] = [
     { wch: 5 }, { wch: 14 }, { wch: 14 }, { wch: 28 }, { wch: 36 }, { wch: 8 },
     { wch: 16 }, { wch: 18 }, { wch: 18 }, { wch: 6 }, { wch: 12 }, { wch: 9 },
@@ -468,22 +981,40 @@ export function exportarRomaneioExcel(
   ];
   XLSX.utils.book_append_sheet(wb, ws, "Paradas");
 
-  if (cabecalho) {
-    const info = [
-      ["Romaneio / OC", cabecalho.numero_romaneio],
-      ["Data", cabecalho.data],
-      ["Veiculo / Placa", cabecalho.veiculo_placa],
-      ["KM total", cabecalho.km_total],
-      ["Valor do frete do cliente (R$)", cabecalho.valor_frete_cliente],
-      ["Total de paradas", paradas.length],
-    ];
-    const wsInfo = XLSX.utils.aoa_to_sheet([["Campo", "Valor"], ...info]);
-    wsInfo["!cols"] = [{ wch: 34 }, { wch: 40 }];
-    XLSX.utils.book_append_sheet(wb, wsInfo, "Cabecalho");
-  }
+  const info = [
+    ["Romaneio / OC", textoOuVazio(cab.numero_romaneio)],
+    ["Data", textoOuVazio(cab.data)],
+    ["Veiculo / Placa", textoOuVazio(cab.veiculo_placa)],
+    ["KM total", numeroSeguro(cab.km_total)],
+    ["Valor do frete do cliente (R$)", numeroSeguro(cab.valor_frete_cliente)],
+    ["Total de paradas", (paradas || []).length],
+  ];
+  const wsInfo = XLSX.utils.aoa_to_sheet([["Campo", "Valor"], ...info]);
+  wsInfo["!cols"] = [{ wch: 34 }, { wch: 40 }];
+  XLSX.utils.book_append_sheet(wb, wsInfo, "Cabecalho");
 
   const base = nomeArquivoSeguro(nomeArquivo || `romaneio-${new Date().toISOString().slice(0, 10)}`);
-  XLSX.writeFile(wb, `${base}.xlsx`);
+  const arquivo = `${base}.xlsx`;
+
+  // Download imediato via Blob (mais confiável que writeFile em browsers).
+  if (typeof document !== "undefined") {
+    const dados = XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
+    const blob = new Blob([dados], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = arquivo;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return;
+  }
+
+  XLSX.writeFile(wb, arquivo);
 }
 
 /** Modelo de planilha aceito pelo importador. */

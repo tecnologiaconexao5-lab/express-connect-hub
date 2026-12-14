@@ -18,14 +18,19 @@ import { Badge } from "@/components/ui/badge";
 import {
   exportarRomaneioExcel,
   extrairRomaneioIA,
+  autoRoteirizarParadas,
+  arquivoSuportaLeituraLocal,
   baixarModeloRomaneio,
   paradaVazia,
   cabecalhoVazio,
   aceitaArquivo,
+  type PontoOrigemRoteirizacao,
   type RomaneioCabecalho,
   type RomaneioExtraido,
   type RomaneioParada,
 } from "@/services/operacao/romaneioImportService";
+
+const TIMEOUT_EXTRACAO_MS = 15000;
 
 export interface ImportadorRotaInteligenteProps {
   onAplicar: (dados: RomaneioExtraido) => void;
@@ -34,6 +39,9 @@ export interface ImportadorRotaInteligenteProps {
   onChangeParadas?: (paradas: RomaneioParada[]) => void;
   valorCabecalho?: RomaneioCabecalho;
   onChangeCabecalho?: (cabecalho: RomaneioCabecalho) => void;
+  /** Origem do Cliente — ponto de partida da auto-roteirização (vizinho mais próximo). */
+  origem?: PontoOrigemRoteirizacao | null;
+  onKmTotalChange?: (km: number) => void;
   compacto?: boolean;
   titulo?: string;
   descricao?: string;
@@ -67,6 +75,8 @@ export default function ImportadorRotaInteligente({
   onChangeParadas,
   valorCabecalho,
   onChangeCabecalho,
+  origem,
+  onKmTotalChange,
   compacto = false,
   titulo = "Importar Romaneio / Rota (Foto, PDF ou Planilha)",
   descricao = "Envie a autorização de carregamento, romaneio ou planilha. A IA lê e monta a grade editável.",
@@ -75,6 +85,7 @@ export default function ImportadorRotaInteligente({
   const [paradas, setParadas] = useState<RomaneioParada[]>(valor || []);
   const [cabecalho, setCabecalho] = useState<RomaneioCabecalho>(valorCabecalho || cabecalhoVazio());
   const [processando, setProcessando] = useState(false);
+  const [mensagemProcessando, setMensagemProcessando] = useState("Lendo com IA...");
   const [arrastando, setArrastando] = useState(false);
   const [arquivosNomes, setArquivosNomes] = useState<string[]>([]);
 
@@ -112,26 +123,82 @@ export default function ImportadorRotaInteligente({
 
   const processarArquivos = async (files: File[]) => {
     if (!files.length) return;
+    const leituraLocal = files.every((f) => arquivoSuportaLeituraLocal(f));
     setProcessando(true);
+    setMensagemProcessando(leituraLocal ? "Lendo planilha localmente..." : "Lendo com IA...");
     setArquivosNomes(files.map((f) => f.name));
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_EXTRACAO_MS);
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const resultado = await extrairRomaneioIA(files);
+      // Garante que o loading sempre encerra mesmo se a promise travar.
+      const resultado = await Promise.race([
+        extrairRomaneioIA(files, { signal: controller.signal, timeoutMs: TIMEOUT_EXTRACAO_MS }),
+        new Promise<Awaited<ReturnType<typeof extrairRomaneioIA>>>((resolve) => {
+          fallbackTimer = setTimeout(
+            () =>
+              resolve({
+                ok: false,
+                erro: "Tempo esgotado (15s) ao ler o arquivo. Tente novamente ou use planilha (XLSX/CSV).",
+              }),
+            TIMEOUT_EXTRACAO_MS + 250,
+          );
+        }),
+      ]);
+      clearTimeout(timeoutId);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+
       if (!resultado.ok || !resultado.dados) {
         toast.error(resultado.erro || "Não foi possível ler o arquivo.");
         return;
       }
       const dados = resultado.dados;
       if (dados.paradas.length === 0) {
-        toast.warning("A IA não encontrou paradas legíveis. Adicione manualmente ou tente outro arquivo.");
-      } else {
-        toast.success(`${dados.paradas.length} parada(s) extraída(s) por IA.`);
+        toast.warning("Nenhuma parada legível encontrada. Adicione manualmente ou tente outro arquivo.");
+        return;
       }
-      aplicarParadas(dados.paradas);
-      aplicarCabecalho(dados.cabecalho);
+
+      // Auto-roteirização imediata: geocodifica, ordena pelo vizinho mais próximo
+      // a partir da Origem do Cliente e calcula o KM total da rota.
+      setMensagemProcessando("Roteirizando paradas...");
+      const roteirizado = await autoRoteirizarParadas(dados.paradas, origem, dados.cabecalho);
+      const cabecalhoAtualizado: RomaneioCabecalho = {
+        ...dados.cabecalho,
+        km_total: roteirizado.kmTotal > 0 ? roteirizado.kmTotal : dados.cabecalho.km_total,
+      };
+      const dadosAtualizados: RomaneioExtraido = {
+        ...dados,
+        paradas: roteirizado.paradas,
+        cabecalho: cabecalhoAtualizado,
+      };
+
+      aplicarParadas(dadosAtualizados.paradas);
+      aplicarCabecalho(dadosAtualizados.cabecalho);
+      onKmTotalChange?.(dadosAtualizados.cabecalho.km_total);
+      onAplicar(dadosAtualizados);
+
+      const kmTxt = dadosAtualizados.cabecalho.km_total > 0
+        ? ` · KM total ${dadosAtualizados.cabecalho.km_total.toFixed(1)} km`
+        : "";
+      const origemTxt = leituraLocal ? "da planilha local" : "pela IA";
+      toast.success(
+        `${dadosAtualizados.paradas.length} parada(s) lida(s) ${origemTxt}, rota ordenada e pronta${kmTxt}.`,
+      );
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Falha ao processar os arquivos.");
+      const aborted = controller.signal.aborted;
+      toast.error(
+        aborted
+          ? "Tempo esgotado (15s) ao ler o arquivo. Tente novamente ou use planilha (XLSX/CSV)."
+          : e instanceof Error
+            ? e.message
+            : "Falha ao processar os arquivos.",
+      );
     } finally {
+      clearTimeout(timeoutId);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       setProcessando(false);
+      setMensagemProcessando("Lendo com IA...");
       if (inputRef.current) inputRef.current.value = "";
     }
   };
@@ -176,12 +243,18 @@ export default function ImportadorRotaInteligente({
   };
 
   const exportar = () => {
-    if (!paradas.length) {
+    const lista = paradas.length > 0 ? paradas : (valor || []);
+    if (!lista.length) {
       toast.warning("Nada para exportar.");
       return;
     }
-    exportarRomaneioExcel(paradas, cabecalho);
-    toast.success("Planilha .xlsx gerada.");
+    try {
+      exportarRomaneioExcel(lista, cabecalho || valorCabecalho || cabecalhoVazio());
+      toast.success("Planilha .xlsx gerada.");
+    } catch (e) {
+      console.error("[ImportadorRotaInteligente] Falha ao exportar planilha:", e);
+      toast.error(e instanceof Error ? e.message : "Não foi possível gerar a planilha .xlsx.");
+    }
   };
 
   return (
@@ -218,7 +291,7 @@ export default function ImportadorRotaInteligente({
             ref={inputRef}
             type="file"
             multiple
-            accept=".jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv,.docx,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            accept=".jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv,.tsv,.txt,.docx,image/*,application/pdf,text/csv,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             onChange={onSelecionarArquivos}
             disabled={processando}
@@ -234,10 +307,10 @@ export default function ImportadorRotaInteligente({
               </div>
             )}
             <p className="text-sm font-semibold text-slate-700">
-              {processando ? "Lendo com IA..." : "Arraste aqui ou clique para enviar"}
+              {processando ? mensagemProcessando : "Arraste aqui ou clique para enviar"}
             </p>
             <p className="text-[11px] text-slate-500">
-              Foto/print (JPG, PNG, WEBP), PDF, planilha (XLSX, XLS, CSV) ou Word (DOCX) · até 10 arquivos · 20 MB cada
+              Foto/print (JPG, PNG, WEBP), PDF, planilha (XLSX, XLS, CSV, TSV), texto (TXT) ou Word (DOCX) · até 10 arquivos · 20 MB cada
             </p>
             {arquivosNomes.length > 0 && !processando && (
               <div className="mt-1 flex flex-wrap justify-center gap-1">

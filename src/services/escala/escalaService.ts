@@ -37,6 +37,115 @@ interface ResultadoOperacao<T = any> {
   mensagem?: string;
 }
 
+const CAMPOS_UUID_ALOCACAO = new Set([
+  "empresa_id",
+  "cliente_id",
+  "prestador_id",
+  "ordem_servico_id",
+  "ordem_carregamento_id",
+  "tabela_valores_id",
+  "roteiro_planejado_id",
+  "created_by",
+  "updated_by",
+]);
+
+const CAMPOS_DATA_HORA_ALOCACAO = new Set([
+  "data_escala",
+  "horario_saida",
+  "horario_retorno_previsto",
+  "horario_inicio_real",
+  "horario_fim_real",
+  "horario_chegada_real",
+  "horario_inicio_carregamento",
+  "horario_fim_carregamento",
+  "horario_saida_real",
+  "data_aceite",
+  "data_finalizacao",
+  "reversa_data_prevista",
+  "reversa_data_realizada",
+  "reversa_realizada_em",
+]);
+
+const CAMPOS_TEXTO_OPCIONAL_ALOCACAO = new Set([
+  "placa",
+  "regiao",
+  "rota",
+  "origem",
+  "destino",
+  "motivo_recusa",
+  "observacoes",
+  "instrucoes_operacionais",
+  "observacoes_internas",
+  "reembolsos_outros",
+  "comprovante_url",
+  "assinatura_url",
+  "ocorrencias_descricao",
+  "reversa_pod_url",
+  "reversa_observacoes",
+  "reversa_endereco_coleta",
+  "reversa_endereco_devolucao",
+  "reversa_divergencia",
+  "reversa_motivo_divergencia",
+  "reversa_responsavel",
+  "reversa_documento_responsavel",
+  "reversa_telefone",
+  "reversa_assinatura_url",
+  "motivo_troca_motorista",
+  "modalidade",
+  "romaneio_cliente",
+  "turno",
+]);
+
+/**
+ * Normaliza o payload antes de enviar ao Supabase:
+ *   - "" / espaços em campos UUID, data/hora e textos opcionais => null
+ *   - remove propriedades undefined
+ */
+export function normalizarPayloadAlocacao<T extends Record<string, unknown>>(
+  dados: T,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(dados)) {
+    if (value === undefined) continue;
+    if (typeof value !== "string") {
+      out[key] = value;
+      continue;
+    }
+    const trimmed = value.trim();
+    if (CAMPOS_UUID_ALOCACAO.has(key)) {
+      // Campos vazios viram null (evita "invalid input syntax for type uuid: ''").
+      // Valores não vazios são preservados para que o banco valide e devolva o erro real.
+      out[key] = trimmed || null;
+      continue;
+    }
+    if (CAMPOS_DATA_HORA_ALOCACAO.has(key)) {
+      if (!trimmed) {
+        out[key] = null;
+        continue;
+      }
+      out[key] = key === "data_escala" ? trimmed.split("T")[0] : trimmed;
+      continue;
+    }
+    if (CAMPOS_TEXTO_OPCIONAL_ALOCACAO.has(key)) {
+      out[key] = trimmed || null;
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+function mensagemErroBanco(error: unknown): string {
+  if (!error) return "Erro desconhecido.";
+  if (typeof error === "string") return error;
+  const e = error as { message?: string; details?: string; hint?: string; code?: string };
+  const partes = [e.message, e.details, e.hint].filter((p) => p && String(p).trim());
+  if (partes.length) return partes.join(" · ");
+  return e.code ? `Erro ${e.code}` : "Erro desconhecido.";
+}
+
+
+
 // ============================================================================
 // FUNÇÕES DE LISTAGEM E BUSCA
 // ============================================================================
@@ -299,45 +408,58 @@ export async function criarAlocacao(
   dados: NovaAlocacaoEscala
 ): Promise<ResultadoOperacao<AlocacaoEscala>> {
   try {
+    // Normaliza campos vazios ("" -> null) e valida UUIDs antes de qualquer query.
+    const payload = normalizarPayloadAlocacao(dados as unknown as Record<string, unknown>);
+
     // Validações básicas
-    if (!dados.data_escala) {
+    if (!payload.data_escala) {
       return {
         sucesso: false,
         erro: 'Data da Programação Operacional é obrigatória',
       };
     }
-    if (!dados.tipo_veiculo) {
+    if (!payload.tipo_veiculo) {
       return {
         sucesso: false,
         erro: 'Tipo de veículo é obrigatório',
       };
     }
 
-    // Verificar conflito de prestador antes de criar
-    if (dados.prestador_id) {
+    const prestadorId = (payload.prestador_id as string | null) || null;
+    const placa = (payload.placa as string | null) || null;
+    const dataEscala = String(payload.data_escala);
+    const turno = (payload.turno as string | null) || undefined;
+
+    // Verificar conflito de prestador antes de criar (considera o turno:
+    // turnos diferentes no mesmo dia são permitidos).
+    if (prestadorId) {
       const conflito = await verificarConflitoPrestador(
-        dados.prestador_id,
-        dados.data_escala
+        prestadorId,
+        dataEscala,
+        undefined,
+        turno
       );
       if (conflito.sucesso && conflito.dados) {
         return {
           sucesso: false,
-          erro: 'Conflito: Prestador já possui alocação ativa nesta data.',
+          erro: 'Conflito: Prestador já possui alocação ativa nesta data/turno.',
           mensagem: 'Não foi possível criar alocação devido a conflito de agenda.',
         };
       }
     }
 
-    // Verificar conflito de veículo (placa)
-    if (dados.placa && dados.placa.trim()) {
+    // Verificar conflito de veículo (placa), também respeitando o turno.
+    if (placa && placa.trim()) {
       const conflitoPlaca = await verificarConflitoPlaca(
-        dados.placa,
-        dados.data_escala
+        placa,
+        dataEscala,
+        undefined,
+        turno
       );
       if (conflitoPlaca.sucesso && conflitoPlaca.dados) {
         return {
           sucesso: false,
-          erro: `Conflito: Veículo placa ${dados.placa} já está alocado nesta data.`,
+          erro: `Conflito: Veículo placa ${placa} já está alocado nesta data/turno.`,
           mensagem: 'Não foi possível criar alocação devido a conflito de veículo.',
         };
       }
@@ -398,7 +520,7 @@ export async function criarAlocacao(
 
     const { data, error } = await supabase
       .from('alocacoes_escala')
-      .insert([dados])
+      .insert([payload])
       .select()
       .single();
 
@@ -406,7 +528,7 @@ export async function criarAlocacao(
       console.error('[EscalaService] Erro ao criar alocação:', error);
       return {
         sucesso: false,
-        erro: error.message,
+        erro: mensagemErroBanco(error),
         mensagem: 'Erro ao criar alocação',
       };
     }
@@ -427,7 +549,7 @@ export async function criarAlocacao(
     console.error('[EscalaService] Exceção ao criar alocação:', err);
     return {
       sucesso: false,
-      erro: err.message || 'Erro desconhecido',
+      erro: err?.message || 'Erro desconhecido',
       mensagem: 'Falha ao criar alocação',
     };
   }
@@ -441,9 +563,11 @@ export async function atualizarAlocacao(
   dados: AtualizarAlocacaoEscala
 ): Promise<ResultadoOperacao<AlocacaoEscala>> {
   try {
+    const payload = normalizarPayloadAlocacao(dados as unknown as Record<string, unknown>);
+
     // MISSAO 03: Validar transicao de status
-    if (dados.status) {
-      const validacao = await validarTransicaoStatus(id, dados.status);
+    if (payload.status) {
+      const validacao = await validarTransicaoStatus(id, String(payload.status));
       if (!validacao.valido) {
         return { sucesso: false, erro: validacao.erro, mensagem: validacao.erro || 'Transicao invalida' };
       }
@@ -451,7 +575,7 @@ export async function atualizarAlocacao(
 
     const { data, error } = await supabase
       .from('alocacoes_escala')
-      .update(dados)
+      .update(payload)
       .eq('id', id)
       .select()
       .single();
@@ -460,7 +584,7 @@ export async function atualizarAlocacao(
       console.error('[EscalaService] Erro ao atualizar alocação:', error);
       return {
         sucesso: false,
-        erro: error.message,
+        erro: mensagemErroBanco(error),
         mensagem: 'Erro ao atualizar alocação',
       };
     }
@@ -685,7 +809,7 @@ export async function finalizarAlocacao(
 
 export async function trocarMotorista(alocacaoId: string, novoPrestadorId: string, usuarioId?: string, motivo?: string): Promise<ResultadoOperacao<AlocacaoEscala>> {
   try {
-    const { data: atual } = await supabase.from("alocacoes_escala").select("prestador_id, prestador_nome, data_escala, status, ordem_servico_id").eq("id", alocacaoId).single();
+    const { data: atual } = await supabase.from("alocacoes_escala").select("prestador_id, prestador_nome, data_escala, status, ordem_servico_id, turno").eq("id", alocacaoId).single();
     if (!atual) return { sucesso: false, erro: "Alocacao nao encontrada" };
     if (atual.status === 'concluida' || atual.status === 'cancelada') return { sucesso: false, erro: `Alocacao ${atual.status} nao permite troca` };
     const { data: novo } = await supabase.from("prestadores").select("nome_completo, status, liberado_app").eq("id", novoPrestadorId).single();
@@ -710,7 +834,7 @@ export async function trocarMotorista(alocacaoId: string, novoPrestadorId: strin
         if (!gateRefri.elegivel) return { sucesso: false, erro: `Refrigerado/térmico incompatível: ${gateRefri.detalhe || gateRefri.motivo}` };
       }
     }
-    const conflito = await verificarConflitoPrestador(novoPrestadorId, atual.data_escala, alocacaoId);
+    const conflito = await verificarConflitoPrestador(novoPrestadorId, atual.data_escala, alocacaoId, atual.turno);
     if (conflito.sucesso && conflito.dados) return { sucesso: false, erro: "Prestador ja possui alocacao nesta data" };
     await registrarHistorico(alocacaoId, { alocacao_id: alocacaoId, evento: 'troca_motorista', descricao: `Motorista: ${atual.prestador_nome || atual.prestador_id} → ${novo.nome_completo || novoPrestadorId}. ${motivo || ''}`, created_by: usuarioId });
     return await atualizarAlocacao(alocacaoId, { prestador_id: novoPrestadorId, prestador_nome: novo.nome_completo, updated_by: usuarioId });
@@ -719,7 +843,7 @@ export async function trocarMotorista(alocacaoId: string, novoPrestadorId: strin
 
 export async function trocarVeiculo(alocacaoId: string, novaPlaca: string, usuarioId?: string, motivo?: string): Promise<ResultadoOperacao<AlocacaoEscala>> {
   try {
-    const { data: atual } = await supabase.from("alocacoes_escala").select("placa, data_escala, status, ordem_servico_id").eq("id", alocacaoId).single();
+    const { data: atual } = await supabase.from("alocacoes_escala").select("placa, data_escala, status, ordem_servico_id, turno").eq("id", alocacaoId).single();
     if (!atual) return { sucesso: false, erro: "Alocacao nao encontrada" };
     if (atual.status === 'concluida' || atual.status === 'cancelada') return { sucesso: false, erro: `Alocacao ${atual.status} nao permite troca` };
     const { data: veiculo } = await supabase.from("veiculos").select("status, tipo, capacidade_kg, capacidade_m3, tipo_carga").eq("placa", novaPlaca).maybeSingle();
@@ -736,7 +860,7 @@ export async function trocarVeiculo(alocacaoId: string, novaPlaca: string, usuar
       const gateRefri = await verificarRefrigerado(atual.ordem_servico_id, novaPlaca);
       if (!gateRefri.elegivel) return { sucesso: false, erro: `Refrigerado/térmico incompatível: ${gateRefri.detalhe || gateRefri.motivo}` };
     }
-    const conflitoPlaca = await verificarConflitoPlaca(novaPlaca, atual.data_escala, alocacaoId);
+    const conflitoPlaca = await verificarConflitoPlaca(novaPlaca, atual.data_escala, alocacaoId, atual.turno);
     if (conflitoPlaca.sucesso && conflitoPlaca.dados) return { sucesso: false, erro: `Veiculo ${novaPlaca} ja alocado nesta data` };
     await registrarHistorico(alocacaoId, { alocacao_id: alocacaoId, evento: 'troca_veiculo', descricao: `Veiculo: ${atual.placa || '?'} → ${novaPlaca}. ${motivo || ''}`, created_by: usuarioId });
     return await atualizarAlocacao(alocacaoId, { placa: novaPlaca, updated_by: usuarioId });
@@ -826,12 +950,13 @@ export async function listarHistorico(
 export async function verificarConflitoPrestador(
   prestador_id: string,
   data_escala: string,
-  alocacao_id_ignorar?: string
+  alocacao_id_ignorar?: string,
+  turno?: string | null
 ): Promise<ResultadoOperacao<boolean>> {
   try {
     let query = supabase
       .from('alocacoes_escala')
-      .select('id', { count: 'exact', head: true })
+      .select('id, turno, status')
       .eq('prestador_id', prestador_id)
       .eq('data_escala', data_escala)
       .in('status', ['planejada', 'aguardando_aceite', 'aceita', 'em_rota', 'ocorrencia']);
@@ -840,26 +965,34 @@ export async function verificarConflitoPrestador(
       query = query.neq('id', alocacao_id_ignorar);
     }
 
-    const { count, error } = await query;
+    const { data, error } = await query;
 
     if (error) {
       console.error('[EscalaService] Erro ao verificar conflito:', error);
       return {
         sucesso: false,
-        erro: error.message,
+        erro: mensagemErroBanco(error),
       };
     }
 
+    const linhas = (data || []) as Array<{ turno?: string | null; status?: string | null }>;
+    // Com turno informado, múltiplas alocações no mesmo dia são permitidas
+    // (turnos diferentes, segunda saída/diária); só bloqueia se já houver
+    // operação em rota. Sem turno (chamadas legadas) mantém a regra estrita.
+    const conflito = turno
+      ? linhas.some((l) => String(l.status || "").toLowerCase() === "em_rota")
+      : linhas.length > 0;
+
     return {
       sucesso: true,
-      dados: (count || 0) > 0,
-      mensagem: (count || 0) > 0 ? 'Prestador já tem alocação nesta data' : 'Sem conflitos',
+      dados: conflito,
+      mensagem: conflito ? 'Prestador já tem alocação nesta data/turno' : 'Sem conflitos',
     };
   } catch (err: any) {
     console.error('[EscalaService] Exceção ao verificar conflito:', err);
     return {
       sucesso: false,
-      erro: err.message || 'Erro desconhecido',
+      erro: err?.message || 'Erro desconhecido',
     };
   }
 }
@@ -870,12 +1003,13 @@ export async function verificarConflitoPrestador(
 export async function verificarConflitoPlaca(
   placa: string,
   data_escala: string,
-  alocacao_id_ignorar?: string
+  alocacao_id_ignorar?: string,
+  turno?: string | null
 ): Promise<ResultadoOperacao<boolean>> {
   try {
     let query = supabase
       .from('alocacoes_escala')
-      .select('id', { count: 'exact', head: true })
+      .select('id, turno, status')
       .eq('placa', placa)
       .eq('data_escala', data_escala)
       .in('status', ['planejada', 'aguardando_aceite', 'aceita', 'em_rota', 'ocorrencia']);
@@ -884,26 +1018,31 @@ export async function verificarConflitoPlaca(
       query = query.neq('id', alocacao_id_ignorar);
     }
 
-    const { count, error } = await query;
+    const { data, error } = await query;
 
     if (error) {
       console.error('[EscalaService] Erro ao verificar conflito de placa:', error);
       return {
         sucesso: false,
-        erro: error.message,
+        erro: mensagemErroBanco(error),
       };
     }
 
+    const linhas = (data || []) as Array<{ turno?: string | null; status?: string | null }>;
+    const conflito = turno
+      ? linhas.some((l) => String(l.status || "").toLowerCase() === "em_rota")
+      : linhas.length > 0;
+
     return {
       sucesso: true,
-      dados: (count || 0) > 0,
-      mensagem: (count || 0) > 0 ? `Veículo placa ${placa} já está alocado nesta data` : 'Sem conflitos',
+      dados: conflito,
+      mensagem: conflito ? `Veículo placa ${placa} já está alocado nesta data/turno` : 'Sem conflitos',
     };
   } catch (err: any) {
     console.error('[EscalaService] Exceção ao verificar conflito de placa:', err);
     return {
       sucesso: false,
-      erro: err.message || 'Erro desconhecido',
+      erro: err?.message || 'Erro desconhecido',
     };
   }
 }

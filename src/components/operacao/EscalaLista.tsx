@@ -1944,10 +1944,9 @@ export default function EscalaLista() {
       return toast.error("Defina a Origem do Cliente (Local de Coleta) na aba Roteiro & Paradas: não despacha rota sem origem definida.");
     }
 
-    // Evita dupla alocação: mesmo prestador + data + turno em alocação ativa distinta.
-    if (conflitoAgenda) {
-      return toast.error("Conflito de agenda: este prestador já possui alocação ativa nesta data/turno.");
-    }
+    // Múltiplas alocações no mesmo dia são permitidas (turnos diferentes /
+    // segunda saída / diária). O banner de conflitoAgenda abaixo é apenas aviso;
+    // quando o modal está em modo "nova alocação", o registro é criado à parte.
 
     // Trava de homologação do agregado: bloqueia se há documento vencido ou item pendente.
     if (homologAvaliacao?.bloqueante) {
@@ -1978,17 +1977,13 @@ export default function EscalaLista() {
     }
 
     const totals = calcularTotalAlocacao(tabelaEfetiva);
-    const dataObj = new Date(dataAlocacaoModal + 'T12:00:00');
 
-    // Verificar conflito de prestador e veículo antes de prosseguir
-    const reservaDiaExistente = alocacoes.find(a => {
-      const _s = (a.status || '').toLowerCase();
-      if (_s === 'cancelada' || _s === 'cancelado') return false;
-      if (a.prestadorId === novoPrestadorId && isSameDay(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), dataObj)) return true;
-      if (prestadorVeiculo?.placa && a.prestadorVeiculo?.placa === prestadorVeiculo.placa && isSameDay(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), dataObj)) return true;
-      return false;
-    });
-    const existing = reservaDiaExistente?.prestadorId === novoPrestadorId ? reservaDiaExistente : undefined;
+    // A alocação editada é a que foi aberta no modal (modalAlocacaoId). Se o modal
+    // está em modo "nova alocação", SEMPRE cria — permitindo mais de uma alocação
+    // para o mesmo prestador/data (ex.: turnos diferentes ou segunda saída/diária).
+    const existing = modalAlocacaoId
+      ? alocacoes.find((a) => String(a.id) === modalAlocacaoId)
+      : undefined;
     const prestadorSelecionado = prestadores.find(p => p.id === novoPrestadorId);
     
     let financeiroStatus = 'ok';
@@ -2093,6 +2088,8 @@ export default function EscalaLista() {
       observacoes: novaOS ? `OS: ${novaOS}` : null,
       origem: novaOrigem || null,
       destino: novoDestino || null,
+      horario_saida: horarioInicio || null,
+      horario_retorno_previsto: horarioFim || null,
       // Financeiro
       valor_fixo: totals.prestador.valorBase,
       valor_repasse: totals.prestador.valorBase,
@@ -3839,10 +3836,10 @@ export default function EscalaLista() {
                      <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 flex gap-2 items-start">
                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                        <div className="flex flex-col">
-                         <span className="font-bold text-rose-800 text-xs">Conflito de agenda</span>
-                         <span className="text-[10px] text-rose-600">
-                           Este prestador já possui alocação ativa nesta data/turno. Escolha outra data/turno ou edite a alocação existente para evitar dupla alocação.
-                         </span>
+                          <span className="font-bold text-rose-800 text-xs">Atenção: já existe alocação nesta data/turno</span>
+                          <span className="text-[10px] text-rose-600">
+                            Você pode salvar mesmo assim para lançar uma segunda alocação (outro turno, segunda saída ou diária). Para editar a existente, abra-a pela grade.
+                          </span>
                        </div>
                      </div>
                    )}

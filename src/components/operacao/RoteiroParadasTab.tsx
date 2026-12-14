@@ -417,13 +417,15 @@ export default function RoteiroParadasTab({
         valor={paradas}
         valorCabecalho={cabecalho}
         carregando={carregandoParadas}
+        origem={origem}
+        onKmTotalChange={(km) => onKmTotalChange?.(km)}
         onChangeParadas={onParadasChange}
         onChangeCabecalho={onCabecalhoChange}
         onAplicar={(dados) => {
           onParadasChange(dados.paradas);
           onCabecalhoChange(dados.cabecalho);
           if (dados.cabecalho.km_total > 0 && Number(kmTotal) <= 0) {
-            toast.info("KM total do romaneio identificado. Ajuste os campos KM Inicial/Final no bloco de KM.");
+            onKmTotalChange?.(dados.cabecalho.km_total);
           }
         }}
         titulo="Importar Rota da Alocação (Foto, PDF ou Planilha)"
@@ -526,8 +528,13 @@ export default function RoteiroParadasTab({
                   toast.warning("Nada para exportar.");
                   return;
                 }
-                exportarRomaneioExcel(paradas, cabecalho, `rota-${clienteNome || "alocacao"}`);
-                toast.success("Rota exportada em .xlsx.");
+                try {
+                  exportarRomaneioExcel(paradas, cabecalho, `rota-${clienteNome || "alocacao"}`);
+                  toast.success("Rota exportada em .xlsx.");
+                } catch (e) {
+                  console.error("[RoteiroParadasTab] Falha ao exportar planilha:", e);
+                  toast.error(e instanceof Error ? e.message : "Não foi possível gerar a planilha .xlsx.");
+                }
               }}
               disabled={!paradas.length}
             >
