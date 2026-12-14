@@ -194,7 +194,7 @@ describe("APP-E2E-11D — garantias estruturais (fonte única, sem 2º sistema)"
     expect(s).toContain("resolverMidiaPod");
   });
 
-  it("baseline: PodLista e Dossiê continuam usando o podMediaService", () => {
+  it("baseline: PodLista e Relatório Executivo da Operação continuam usando o podMediaService", () => {
     expect(read("src/components/operacao/PodLista.tsx")).toContain("resolverMidiasPods");
     expect(read("src/services/comprovantes/comprovantesService.ts")).toContain("resolverMidiasPod");
   });

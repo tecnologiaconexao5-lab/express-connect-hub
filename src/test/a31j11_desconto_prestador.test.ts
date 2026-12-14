@@ -180,10 +180,10 @@ describe("A31-J1.11 — Desconto/Ajuste do Prestador integrado (valor_desconto_p
     expect(item.valorPrestadorTotal).toBe(750);
   });
 
-  it("6. Detalhes do Serviço mostra os dois descontos (campos do dossiê)", async () => {
+  it("6. Detalhes do Serviço mostra os dois descontos (campos do relatório executivo)", async () => {
     store.alocacoes_escala = [alocacaoPersistida({ valor_desconto: 100, valor_desconto_prestador: 50 })];
     const [item] = await buscarCentralFinanceiro({ busca: "HML-A31J11-E2E" });
-    // linhas "Descontos" do dossiê (Financeiro Cliente / Financeiro Prestador)
+    // linhas "Descontos" do relatório executivo (Financeiro Cliente / Financeiro Prestador)
     expect(item.valorClienteDescontos).toBe(100);
     expect(item.valorPrestadorDescontos).toBe(50);
     expect(item.detalhe.kmRealizados).toBe(0);

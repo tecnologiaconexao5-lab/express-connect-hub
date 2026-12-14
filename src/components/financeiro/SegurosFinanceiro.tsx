@@ -517,7 +517,7 @@ export default function SegurosFinanceiro() {
                     <TableHead className="text-right">Estimativa Prejuízo</TableHead>
                     <TableHead>Protocolo Susep</TableHead>
                     <TableHead>Status Análise</TableHead>
-                    <TableHead className="text-right">Dossier</TableHead>
+                    <TableHead className="text-right">Relatório Executivo</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

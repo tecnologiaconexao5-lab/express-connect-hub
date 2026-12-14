@@ -44,7 +44,7 @@ describe("1) POD completo — foto_coleta e foto_chegada (App → TMS)", () => {
     expect(comprovantesService).toContain("foto_coleta_url: raw.foto_coleta_url || null");
   });
 
-  it("1.3 busca do Dossiê expõe e assina as mídias da alocação", () => {
+  it("1.3 busca do Relatório Executivo da Operação expõe e assina as mídias da alocação", () => {
     expect(portalClienteService).toContain("fotoChegadaRaw");
     expect(portalClienteService).toContain("fotoColetaRaw");
     expect(portalClienteService).toContain("foto_chegada_url: fotoChegadaRaw");
@@ -60,7 +60,7 @@ describe("1) POD completo — foto_coleta e foto_chegada (App → TMS)", () => {
     expect(entregasComprovantes).toContain("entrega.foto_coleta_url");
   });
 
-  it("1.5 Dossiê inclui coleta/chegada na galeria de evidências", () => {
+  it("1.5 Relatório Executivo da Operação inclui coleta/chegada na galeria de evidências", () => {
     expect(dossie).toContain("aloc?.foto_coleta_url");
     expect(dossie).toContain("aloc?.foto_chegada_url");
     expect(dossie).toContain("Foto da Coleta");

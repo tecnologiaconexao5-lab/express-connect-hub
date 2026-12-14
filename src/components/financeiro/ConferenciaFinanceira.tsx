@@ -229,7 +229,7 @@ function DossieFinanceiroSheet({
   const [formEdicaoNF, setFormEdicaoNF] = useState({ numero: "", serie: "", chave_acesso: "", valor_total: "", emitente_nome: "" });
   // A31F — NF aguardando confirmação de desvinculação (AlertDialog)
   const [nfParaRemover, setNfParaRemover] = useState<NFVinculada | null>(null);
-  // A31D — seções recolhíveis do dossiê
+  // A31D — seções recolhíveis do Relatório Executivo da Operação
   const [secoesAbertas, setSecoesAbertas] = useState<Record<string, boolean>>({
     identificacao: true,
     operacao: true,
@@ -2206,7 +2206,7 @@ export default function ConferenciaFinanceira() {
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-44">
                               <DropdownMenuItem onClick={() => setSelecionado(a)}>
-                                <Eye className="w-3.5 h-3.5 mr-2" /> Ver dossiê
+                                <Eye className="w-3.5 h-3.5 mr-2" /> Ver Relatório Executivo da Operação
                               </DropdownMenuItem>
                               <DropdownMenuItem onClick={() => setSelecionado(a)}>
                                 <Pencil className="w-3.5 h-3.5 mr-2" /> Editar Romaneio

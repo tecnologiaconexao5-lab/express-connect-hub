@@ -4,8 +4,8 @@
  * Verifica (por asserção de fonte):
  *  - OS finalizada → "Ver comprovantes" abre visão POD dedicada (não o formulário da OS);
  *  - EntregasComprovantes reutiliza o DossieEntregaSheet (POD);
- *  - Dossiê: fotos/zoom, recebedor, geolocalização, timeline; SEM dado financeiro interno;
- *  - Baixas/Evidências (Comprovantes.tsx): identificação humana + busca + dossiê;
+ *  - Relatório Executivo da Operação: fotos/zoom, recebedor, geolocalização, timeline; SEM dado financeiro interno;
+ *  - Baixas/Evidências (Comprovantes.tsx): identificação humana + busca + relatório executivo;
  *  - vínculo canônico via entregas_protocolo (os_id/alocacao_id), não texto.
  */
 
@@ -39,7 +39,7 @@ describe("E2E-COMPLETO-05B — OS → Ver comprovantes (POD dedicado)", () => {
 });
 
 describe("E2E-COMPLETO-05B — EntregasComprovantes reutiliza o POD existente", () => {
-  it("usa DossieEntregaSheet + buscarEntregasDaOS (sem módulo paralelo)", () => {
+  it("usa DossieEntregaSheet (Relatório Executivo da Operação) + buscarEntregasDaOS (sem módulo paralelo)", () => {
     expect(ENTREGAS).toMatch(/import DossieEntregaSheet/);
     expect(ENTREGAS).toMatch(/buscarEntregasDaOS/);
     expect(ENTREGAS).toMatch(/<DossieEntregaSheet/);
@@ -47,7 +47,7 @@ describe("E2E-COMPLETO-05B — EntregasComprovantes reutiliza o POD existente", 
   });
 });
 
-describe("E2E-COMPLETO-05B — Dossiê do POD (profissional, sem dado financeiro)", () => {
+describe("E2E-COMPLETO-05B — Relatório Executivo da Operação / POD (profissional, sem dado financeiro)", () => {
   it("exibe fotos, assinatura, recebedor, documento e geolocalização", () => {
     expect(DOSSIE).toMatch(/foto_entrega_url/);
     expect(DOSSIE).toMatch(/assinatura_url/);

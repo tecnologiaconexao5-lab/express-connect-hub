@@ -124,7 +124,7 @@ export default function DossieEntregaSheet({ open, onOpenChange, podId, numeroOs
       });
       toast({ title: "PDF gerado", description: `Comprovante_${numero}.pdf` });
     } catch (err) {
-      console.error("Erro ao gerar PDF do dossiê:", err);
+      console.error("Erro ao gerar PDF do Relatório Executivo da Operação:", err);
       toast({ title: "Falha ao gerar PDF", description: "Tente novamente.", variant: "destructive" });
     } finally {
       setGerandoPdf(false);
@@ -138,7 +138,7 @@ export default function DossieEntregaSheet({ open, onOpenChange, podId, numeroOs
           {loading ? (
             <div className="p-12 flex flex-col items-center justify-center gap-4">
               <Loader2 className="w-8 h-8 animate-spin text-[#F97316]" />
-              <p className="text-sm text-[#64748B]">Carregando dossiê da entrega...</p>
+              <p className="text-sm text-[#64748B]">Carregando Relatório Executivo da Operação...</p>
             </div>
           ) : !dossie ? (
             <div className="p-12 text-center text-sm text-[#64748B]">
@@ -159,7 +159,7 @@ export default function DossieEntregaSheet({ open, onOpenChange, podId, numeroOs
                           {dossie.ordemServico?.numero || numeroOs || "Comprovante de Entrega"}
                         </SheetTitle>
                         <SheetDescription className="text-white/70 text-xs">
-                          Dossiê completo da entrega
+                          Relatório Executivo da Operação
                         </SheetDescription>
                       </SheetHeader>
                     </div>

@@ -137,7 +137,7 @@ export function PortalOperacoesDedicadas({ clienteId, clienteNome }: Props) {
       } catch (e) {
         console.error("[PortalOperacoesDedicadas] token:", e);
         toast({
-          title: "Erro ao abrir o dossiê",
+          title: "Erro ao abrir o Relatório Executivo da Operação",
           description: "Tente novamente em instantes.",
           variant: "destructive",
         });
@@ -236,7 +236,7 @@ export function PortalOperacoesDedicadas({ clienteId, clienteNome }: Props) {
                     disabled={abrindoId === a.id}
                   >
                     {abrindoId === a.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
-                    Ver Dossiê Completo
+                    Ver Relatório Executivo da Operação
                   </Button>
                 </div>
 

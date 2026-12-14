@@ -85,8 +85,8 @@ describe("PROMPT 6 — aba no Portal do Cliente", () => {
     expect(PORTAL).toContain('activeTab === "operacoes_dedicadas"');
   });
 
-  it("o botão Ver Dossiê Completo gera/abre o token de acompanhamento", () => {
-    expect(PORTAL_TAB).toContain("Ver Dossiê Completo");
+  it("o botão Ver Relatório Executivo da Operação gera/abre o token de acompanhamento", () => {
+    expect(PORTAL_TAB).toContain("Ver Relatório Executivo da Operação");
     expect(PORTAL_TAB).toContain('rpc("f_gerar_token_acompanhamento_cliente"');
     expect(PORTAL_TAB).toContain("/acompanhamento-cliente/");
   });

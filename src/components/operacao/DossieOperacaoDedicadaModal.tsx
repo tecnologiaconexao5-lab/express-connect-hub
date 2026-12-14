@@ -470,7 +470,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       setAvaliacaoComentario("");
       await carregar();
     } catch (e) {
-      console.error("[DossieOperacaoDedicada] Erro ao avaliar:", e);
+      console.error("[RelatorioExecutivo] Erro ao avaliar:", e);
       toast.error("Não foi possível registrar a avaliação.");
     } finally {
       setSalvandoAvaliacao(false);
@@ -522,7 +522,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       toast.success("Devolução do canhoto físico confirmada.");
       await carregar();
     } catch (e) {
-      console.error("[DossieOperacaoDedicada] Erro ao confirmar canhoto:", e);
+      console.error("[RelatorioExecutivo] Erro ao confirmar canhoto:", e);
       toast.error("Não foi possível confirmar a devolução do canhoto.");
     } finally {
       setConfirmandoCanhoto(false);
@@ -663,7 +663,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       await navigator.clipboard.writeText(link);
       toast.success("Link do cliente copiado para a área de transferência.");
     } catch (e) {
-      console.error("[DossieOperacaoDedicada] Erro ao gerar link:", e);
+      console.error("[RelatorioExecutivo] Erro ao gerar link:", e);
       toast.error("Não foi possível gerar/copiar o link do cliente.");
     } finally {
       setCopiandoLink(false);

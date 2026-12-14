@@ -371,7 +371,7 @@ export default function Comprovantes() {
         </CardContent>
       </Card>
 
-      {/* DOSSIÊ */}
+      {/* RELATÓRIO EXECUTIVO DA OPERAÇÃO */}
       <DossieEntregaSheet
         open={!!dossiePodId}
         onOpenChange={(o) => { if (!o) setDossiePodId(null); }}

@@ -460,7 +460,7 @@ export async function buscarDossieComprovante(podId: string): Promise<DossieComp
       }
     }
 
-    // APP-E2E-07 — resolve mídia privada (driver-evidence) em signed URL p/ o Dossiê.
+    // APP-E2E-07 — resolve mídia privada (driver-evidence) em signed URL p/ o Relatório Executivo da Operação.
     const podComMidia = await resolverMidiasPod(detalhes.pod as any);
 
     return {
@@ -478,7 +478,7 @@ export async function buscarDossieComprovante(podId: string): Promise<DossieComp
       volumes,
     };
   } catch (e) {
-    console.error("[ComprovantesService] Erro ao montar dossiê:", e);
+    console.error("[ComprovantesService] Erro ao montar Relatório Executivo da Operação:", e);
     return null;
   }
 }
