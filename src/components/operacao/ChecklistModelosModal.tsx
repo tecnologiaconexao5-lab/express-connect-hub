@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ClipboardList, Plus, Trash2, Save, Loader2, Copy } from "lucide-react";
 import { toast } from "sonner";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogCloseButton } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -168,12 +168,15 @@ export default function ChecklistModelosModal({ open, onOpenChange }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[95vw] max-w-[1200px] h-[88vh] flex flex-col overflow-hidden rounded-3xl p-0">
-        <div className="flex-none bg-white px-6 py-4 border-b">
+      <DialogContent showCloseButton={false} className="w-[95vw] max-w-[1200px] h-[88vh] flex flex-col overflow-hidden rounded-3xl p-0">
+        <div className="flex-none bg-white px-6 py-4 border-b flex items-start justify-between gap-2.5">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><ClipboardList className="w-5 h-5 text-primary" /> Modelos de Checklist</DialogTitle>
+            <DialogTitle className="flex items-center gap-2"><ClipboardList className="w-5 h-5 text-primary" /> Checklist da Operação</DialogTitle>
             <DialogDescription>Crie, edite e versione checklists específicos por Cliente / Unidade / Tipo de Veículo.</DialogDescription>
           </DialogHeader>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <DialogCloseButton className="text-slate-500 hover:bg-slate-100 hover:text-slate-800" />
+          </div>
         </div>
 
         <div className="flex-1 flex overflow-hidden bg-slate-50">

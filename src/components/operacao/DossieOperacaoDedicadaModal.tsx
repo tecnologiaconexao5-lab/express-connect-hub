@@ -6,8 +6,10 @@ import {
   DialogContent,
   DialogTitle,
   DialogDescription,
+  DialogCloseButton,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import {
   FileText,
   Download,
@@ -43,11 +45,11 @@ import {
 } from "@/services/comprovantes/comprovantesService";
 
 /**
- * Dossiê Executivo da Operação Dedicada.
- * Substitui o antigo modal "Protocolo de Entrega" por uma visão completa da
- * rotina: cabeçalho executivo, métricas reais da jornada, checklists executados
+ * Relatório Executivo da Operação.
+ * Visão completa e em tempo real da rotina: cabeçalho executivo (cliente e
+ * unidade reais), métricas da jornada, checklist diário, fotos da carga/veículo
  * e entregas/POD parada a parada (fotos, canhotos, assinatura e devoluções).
- * Nenhuma escrita em dados é feita aqui, exceto o token de acompanhamento.
+ * Também registra a avaliação da operação e recalcula a nota média do prestador.
  */
 
 export interface AlocacaoDossie {
@@ -204,6 +206,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
   const [avaliacaoComentario, setAvaliacaoComentario] = useState("");
   const [salvandoAvaliacao, setSalvandoAvaliacao] = useState(false);
   const [confirmandoCanhoto, setConfirmandoCanhoto] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const carregar = useCallback(async () => {
     if (!alocacao?.id) return;
@@ -216,6 +219,19 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       const alocRow: Record<string, any> = (alocRes.data as any) || {};
       const meta: Record<string, any> = { ...(alocacao.metadata || {}), ...(alocRow.metadata || {}) };
       const osId = String(alocacao.osId || alocRow.ordem_servico_id || "").trim();
+
+      // Resolve o nome REAL do cliente via cliente_id (nunca "Cliente: —").
+      let clienteNomeResolvido = String(alocacao.clienteNome || alocRow.cliente_nome || "").trim();
+      const clienteIdResolvido = String(alocRow.cliente_id || alocacao.clienteId || "").trim();
+      if (clienteIdResolvido && (!clienteNomeResolvido || clienteNomeResolvido === "—")) {
+        const { data: cliRow } = await supabase
+          .from("clientes")
+          .select("nome_fantasia, razao_social")
+          .eq("id", clienteIdResolvido)
+          .maybeSingle();
+        const nomeCli = (cliRow as any)?.nome_fantasia || (cliRow as any)?.razao_social;
+        if (nomeCli) clienteNomeResolvido = String(nomeCli);
+      }
 
       const [osRes, respRes, paradasRes] = await Promise.all([
         osId
@@ -307,8 +323,17 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
         };
       });
 
+      const unidadeResolvida =
+        (osRes.data as any)?.unidade || meta?.unidade || meta?.unidade_carregamento || alocacao?.unidade || "—";
+
       setDetalhe({
-        alocacao: { ...alocacao, ...alocRow, metadata: meta },
+        alocacao: {
+          ...alocacao,
+          ...alocRow,
+          clienteNome: clienteNomeResolvido || alocacao.clienteNome || "—",
+          unidade: unidadeResolvida,
+          metadata: meta,
+        },
         os: (osRes.data as Record<string, any>) || null,
         tempos,
         checklist,
@@ -317,8 +342,8 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
         ocorrencias,
       });
     } catch (e) {
-      console.error("[DossieOperacaoDedicada] Erro ao carregar dossiê:", e);
-      toast.error("Não foi possível carregar o dossiê desta operação.");
+      console.error("[RelatorioExecutivo] Erro ao carregar relatório executivo:", e);
+      toast.error("Não foi possível carregar o relatório executivo desta operação.");
       setDetalhe(null);
     } finally {
       setCarregando(false);
@@ -331,6 +356,28 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     } else if (!open) {
       setDetalhe(null);
     }
+  }, [open, alocacao?.id, carregar]);
+
+  // Tempo real: qualquer atualização do App/TMS recarrega o relatório aberto.
+  useEffect(() => {
+    if (!open || !alocacao?.id) return;
+    const alocacaoId = alocacao.id;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const agendar = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void carregar(), 400);
+    };
+    const channel = supabase
+      .channel(`relatorio-executivo-operacao-${alocacaoId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala", filter: `id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `operation_id=eq.${alocacaoId}` }, agendar)
+      .subscribe();
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
   }, [open, alocacao?.id, carregar]);
 
   const aloc = detalhe?.alocacao || alocacao;
@@ -358,6 +405,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       const usuario = authData?.user?.email || authData?.user?.id || "gestor_operacional";
       const agora = new Date().toISOString();
       const metaAtual = (aloc.metadata || {}) as Record<string, unknown>;
+      const prestadorId = String(aloc.prestadorId || aloc.prestador_id || "").trim() || null;
       const avaliacao = {
         nota: avaliacaoNota,
         comentario: avaliacaoComentario.trim(),
@@ -382,16 +430,43 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
         })
         .eq("id", aloc.id);
       if (error) throw error;
-      await supabase.from("portal_avaliacoes").insert({
-        cliente_id: aloc.clienteId || null,
-        os_id: aloc.osId || null,
-        prestador_id: aloc.prestadorId || null,
+
+      const { error: avaliacaoErr } = await supabase.from("portal_avaliacoes").insert({
+        cliente_id: aloc.clienteId || aloc.cliente_id || null,
+        os_id: aloc.osId || aloc.os_id || null,
+        prestador_id: prestadorId,
         nota: avaliacaoNota,
         comentario: avaliacaoComentario.trim(),
         canal: "gestor_tms",
         metadata: { alocacao_id: aloc.id, origem: "gestor_operacional" },
       });
-      toast.success("Avaliação registrada com sucesso.");
+      if (avaliacaoErr) {
+        console.warn("[RelatorioExecutivo] Falha ao inserir portal_avaliacoes:", avaliacaoErr.message);
+      }
+
+      // Recalcula automaticamente prestadores.nota_media com base nas avaliações.
+      if (prestadorId) {
+        const { error: rpcErr } = await supabase.rpc("f_recalcular_nota_media_prestador", {
+          p_prestador_id: prestadorId,
+        });
+        if (rpcErr) {
+          const { data: avaliacoes } = await supabase
+            .from("portal_avaliacoes")
+            .select("nota")
+            .eq("prestador_id", prestadorId)
+            .not("nota", "is", null);
+          const notas = (avaliacoes || [])
+            .map((r: any) => Number(r.nota))
+            .filter((n: number) => Number.isFinite(n));
+          const notaMedia =
+            notas.length > 0
+              ? Number((notas.reduce((s: number, n: number) => s + n, 0) / notas.length).toFixed(2))
+              : null;
+          await supabase.from("prestadores").update({ nota_media: notaMedia }).eq("id", prestadorId);
+        }
+      }
+
+      toast.success("Avaliação registrada e Nota Média do prestador atualizada.");
       setAvaliacaoComentario("");
       await carregar();
     } catch (e) {
@@ -458,8 +533,8 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     const meta = aloc?.metadata || {};
     const osNumero = os?.numero || aloc?.osNumero || aloc?.os || "—";
     const oc = meta.numeroOC || meta.romaneio || meta.numero_oc || null;
-    const cliente = aloc?.clienteNome || os?.cliente || "—";
-    const unidade = os?.unidade || meta.unidade || "—";
+    const cliente = aloc?.clienteNome || meta.clienteNome || os?.cliente || "—";
+    const unidade = aloc?.unidade || os?.unidade || meta.unidade || meta.unidade_carregamento || "—";
     const prestador = aloc?.prestadorNome || meta.prestadorNome || "—";
     const tipoVeiculo = aloc?.prestadorVeiculo?.tipo_veiculo || os?.tipo_veiculo || os?.veiculo_alocado || "—";
     const placa = aloc?.prestadorVeiculo?.placa || os?.placa_alocada || "—";
@@ -522,6 +597,33 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     if (detalhe?.comprovante && detalhe.comprovante.pontos.length > 0) return detalhe.comprovante.pontos;
     return detalhe?.pontosFallback || [];
   }, [detalhe]);
+
+  const midiasRelatorio = useMemo<LightboxMedia[]>(() => {
+    const lista: LightboxMedia[] = [];
+    const push = (url?: string | null, label?: string) => {
+      if (url) lista.push({ url, label: label || "Evidência" });
+    };
+    for (const item of detalhe?.checklist || []) {
+      push(item.fotoUrl, `Checklist — ${item.titulo}`);
+    }
+    const meta = (aloc?.metadata || {}) as Record<string, any>;
+    const app = (meta.app_motorista || {}) as Record<string, any>;
+    const checklistVeic = meta.checklist_veiculo || meta.checklistVeiculo || {};
+    push(app.foto_chegada_url, "Chegada no Pátio");
+    push(app.foto_coleta_url || app.foto_carga_url, "Foto da Carga / Veículo Carregado");
+    push(checklistVeic.foto_url || checklistVeic.foto_veiculo_url, "Foto do Veículo (Checklist)");
+    for (const p of pontos) {
+      for (const ev of p.evidencia || []) push(ev.url, ev.label);
+      push(p.canhotoFrenteUrl, "Canhoto / NF Assinada — Frente");
+      push(p.canhotoVersoUrl, "Canhoto / NF Assinada — Verso");
+    }
+    const vistos = new Set<string>();
+    return lista.filter((m) => {
+      if (vistos.has(m.url)) return false;
+      vistos.add(m.url);
+      return true;
+    });
+  }, [detalhe, pontos, aloc]);
 
   const copiarLinkCliente = useCallback(async () => {
     if (!aloc?.id) return;
@@ -611,7 +713,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       doc.setTextColor(255, 255, 255);
       doc.setFontSize(15);
       doc.setFont("helvetica", "bold");
-      doc.text("DOSSIÊ EXECUTIVO DA OPERAÇÃO DEDICADA", margin, 12);
+      doc.text("RELATÓRIO EXECUTIVO DA OPERAÇÃO", margin, 12);
       doc.setFontSize(9);
       doc.setFont("helvetica", "normal");
       doc.text(`OS ${header.osNumero}${header.oc ? `  ·  OC ${header.oc}` : ""}`, margin, 19);
@@ -676,14 +778,14 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       garantirEspaco(10);
       doc.setFontSize(8);
       doc.setTextColor(120, 120, 120);
-      doc.text(`Dossiê gerado em ${new Date().toLocaleString("pt-BR")} · Conexão Express`, margin, pageH - 8);
+      doc.text(`Relatório gerado em ${new Date().toLocaleString("pt-BR")} · Conexão Express`, margin, pageH - 8);
 
-      const nome = `Dossie-Operacao-${String(header.osNumero).replace(/[^\w-]+/g, "_")}.pdf`;
+      const nome = `Relatorio-Executivo-Operacao-${String(header.osNumero).replace(/[^\w-]+/g, "_")}.pdf`;
       doc.save(nome);
-      toast.success("Dossiê PDF gerado com sucesso.");
+      toast.success("Relatório PDF gerado com sucesso.");
     } catch (e) {
-      console.error("[DossieOperacaoDedicada] Erro ao gerar PDF:", e);
-      toast.error("Não foi possível gerar o PDF do dossiê.");
+      console.error("[RelatorioExecutivo] Erro ao gerar PDF:", e);
+      toast.error("Não foi possível gerar o PDF do relatório.");
     }
   }, [header, metricas, detalhe, pontos]);
 
@@ -691,10 +793,10 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[95vw] max-w-[1500px] h-[92vh] flex flex-col gap-0 overflow-hidden p-0 bg-slate-50">
-        <DialogTitle className="sr-only">Dossiê Executivo da Operação Dedicada</DialogTitle>
+      <DialogContent showCloseButton={false} className="w-[95vw] max-w-[1500px] h-[92vh] flex flex-col gap-0 overflow-hidden p-0 bg-slate-50">
+        <DialogTitle className="sr-only">Relatório Executivo da Operação</DialogTitle>
         <DialogDescription className="sr-only">
-          Visão completa da rotina: métricas, checklists e entregas.
+          Visão completa da rotina: métricas, checklist diário, evidências e entregas.
         </DialogDescription>
 
         {/* Cabeçalho executivo */}
@@ -703,7 +805,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-orange-300 shrink-0" />
-                <h2 className="text-base font-black tracking-tight">Dossiê Executivo da Operação Dedicada</h2>
+                <h2 className="text-base font-black tracking-tight">Relatório Executivo da Operação</h2>
                 <span className="text-[10px] font-bold bg-white/15 px-2 py-0.5 rounded-full uppercase">{header.status}</span>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-white/85 font-semibold">
@@ -716,13 +818,14 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                 <span className="flex items-center gap-1"><Truck className="w-3 h-3" /> {header.tipoVeiculo} · <span className="font-mono uppercase">{header.placa}</span></span>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
               <Button size="sm" variant="secondary" className="gap-1.5 h-8 text-xs" onClick={baixarPdf}>
-                <Download className="w-3.5 h-3.5" /> Baixar Dossiê PDF
+                <Download className="w-3.5 h-3.5" /> Exportar Relatório PDF
               </Button>
               <Button size="sm" className="gap-1.5 h-8 text-xs bg-orange-500 hover:bg-orange-600 text-white" onClick={copiarLinkCliente} disabled={copiandoLink}>
                 {copiandoLink ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />} Copiar Link do Cliente
               </Button>
+              <DialogCloseButton className="text-white/85 hover:bg-white/15 hover:text-white" />
             </div>
           </div>
         </div>
@@ -732,7 +835,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
           {carregando ? (
             <div className="flex flex-col items-center justify-center h-full gap-2 text-slate-500">
               <Loader2 className="w-7 h-7 animate-spin" />
-              <span className="text-xs font-semibold">Carregando dossiê da operação...</span>
+              <span className="text-xs font-semibold">Carregando relatório executivo da operação...</span>
             </div>
           ) : (
             <div className="p-4 space-y-4">
@@ -774,7 +877,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                 <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/60 rounded-t-xl">
                   <div className="flex items-center gap-2">
                     <ClipboardList className="w-4 h-4 text-primary" />
-                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Checklists Executados na Rotina</h3>
+                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Checklist Diário / Rotina Executada</h3>
                   </div>
                   <span className="text-[10px] font-bold text-slate-500">
                     {detalhe?.checklist.filter((c) => c.concluido).length || 0}/{detalhe?.checklist.length || 0} concluídos
@@ -819,6 +922,34 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                   )}
                 </div>
               </section>
+
+              {/* Fotos da Carga / Veículo Carregado */}
+              {(midiasRelatorio.some((m) => /carga|carregado|veículo|veiculo|chegada|checklist/i.test(m.label || ""))) && (
+                <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+                  <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-slate-50/60 rounded-t-xl">
+                    <Camera className="w-4 h-4 text-primary" />
+                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Fotos da Carga / Veículo Carregado</h3>
+                  </div>
+                  <div className="p-3 flex flex-wrap gap-2">
+                    {midiasRelatorio
+                      .filter((m) => /carga|carregado|veículo|veiculo|chegada|checklist/i.test(m.label || ""))
+                      .map((m) => (
+                        <button
+                          key={m.url}
+                          type="button"
+                          onClick={() => setLightboxUrl(m.url)}
+                          className="group relative overflow-hidden rounded-lg border border-slate-200"
+                          title={m.label}
+                        >
+                          <img src={m.url} alt={m.label || "Foto da carga"} className="h-20 w-28 object-cover transition group-hover:opacity-80" loading="lazy" />
+                          <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">
+                            {m.label}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                </section>
+              )}
 
               {/* Bloco 3 — Entregas, material, canhotos e devoluções */}
               <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -894,6 +1025,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                               <p className="text-[9px] font-black uppercase text-slate-400">Recebedor</p>
                               <p className="text-[12px] font-semibold text-slate-800">{p.recebedor || "—"}</p>
                               {p.documentoRecebedor && <p className="text-[10px] text-slate-500">Doc: {p.documentoRecebedor}</p>}
+                              {p.parentesco && <p className="text-[10px] text-slate-500">Vínculo: {p.parentesco}</p>}
                             </div>
                             {p.observacao && (
                               <div className="rounded-md bg-amber-50 border border-amber-100 p-2">
@@ -905,14 +1037,52 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
                           {temEvidencias && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-2">
-                              <FotoGrupo titulo="Foto da Mercadoria Entregue" icon={<Camera className="w-3 h-3" />} fotos={fotosMercadoria} />
+                              <FotoGrupo titulo="Foto da Mercadoria / Local da Entrega" icon={<Camera className="w-3 h-3" />} fotos={fotosMercadoria} onPreview={setLightboxUrl} />
                               {frenteRender.length > 0 && (
-                                <FotoGrupo titulo="Canhoto NF — Frente" icon={<FileText className="w-3 h-3" />} fotos={frenteRender} />
+                                <FotoGrupo titulo="Canhoto / NF Assinada / Romaneio — Frente" icon={<FileText className="w-3 h-3" />} fotos={frenteRender} onPreview={setLightboxUrl} />
                               )}
                               {fotosVerso.length > 0 && (
-                                <FotoGrupo titulo="Canhoto NF — Verso" icon={<FileText className="w-3 h-3" />} fotos={fotosVerso} />
+                                <FotoGrupo titulo="Canhoto / NF Assinada / Romaneio — Verso" icon={<FileText className="w-3 h-3" />} fotos={fotosVerso} onPreview={setLightboxUrl} />
                               )}
-                              <FotoGrupo titulo="Assinatura" icon={<CheckCircle2 className="w-3 h-3" />} fotos={assinaturas} />
+                              {assinaturas.length > 0 && (
+                                <div className="rounded-md bg-white border border-slate-200 p-2">
+                                  <p className="text-[9px] font-black uppercase text-slate-400 flex items-center gap-1"><CheckCircle2 className="w-3 h-3" /> Assinatura Digital do Recebedor</p>
+                                  <div className="flex flex-wrap gap-1.5 mt-1">
+                                    {assinaturas.map((f) => (
+                                      <button
+                                        key={f.url}
+                                        type="button"
+                                        onClick={() => setLightboxUrl(f.url)}
+                                        className="rounded border border-slate-200 bg-white p-1 text-left hover:opacity-80 transition"
+                                        title={f.label}
+                                      >
+                                        <img src={f.url} alt={f.label} className="w-36 h-20 object-contain bg-white rounded" loading="lazy" />
+                                        <div className="mt-1 flex items-center justify-between gap-1 text-[8px] font-semibold text-slate-500">
+                                          <span>{p.dataHora ? fmtDataHora(p.dataHora) : "—"}</span>
+                                          <span className="font-mono">
+                                            {p.latitude != null && p.longitude != null
+                                              ? `${Number(p.latitude).toFixed(4)}, ${Number(p.longitude).toFixed(4)}`
+                                              : "GPS —"}
+                                          </span>
+                                        </div>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {/devolu/i.test(`${p.tipo} ${p.statusLabel} ${p.observacao || ""}`) && (
+                            <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2">
+                              <p className="text-[9px] font-black uppercase text-amber-700">Comprovante de Devolução</p>
+                              <p className="text-[11px] text-amber-800 mt-0.5">Motivo: {p.observacao || p.statusLabel || "Devolução registrada"}</p>
+                              <div className="flex flex-wrap gap-1.5 mt-1">
+                                {p.evidencia.map((f) => (
+                                  <button key={f.url} type="button" onClick={() => setLightboxUrl(f.url)} title={f.label}>
+                                    <img src={f.url} alt={f.label} className="w-14 h-14 object-cover rounded border border-amber-200 bg-white" loading="lazy" />
+                                  </button>
+                                ))}
+                              </div>
                             </div>
                           )}
                           {!temEvidencias && (
@@ -976,9 +1146,12 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
               <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
                 <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-slate-50/60 rounded-t-xl">
                   <Star className="w-4 h-4 text-amber-500" />
-                  <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Avaliação da Operação</h3>
+                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Avaliação da Operação</h3>
                 </div>
                 <div className="p-3 space-y-2">
+                  <p className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2 py-1.5">
+                    Salva no cadastro do prestador — atualiza automaticamente a Nota Média no TMS e a pontuação exibida no App do Motorista
+                  </p>
                   {avaliacaoAtual && (
                     <p className="text-[11px] text-slate-600">
                       Última avaliação: <b className="text-amber-600">{"★".repeat(Number(avaliacaoAtual.nota) || 0)}</b>{" "}
@@ -1063,6 +1236,12 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
             </div>
           )}
         </div>
+        <Lightbox
+          open={Boolean(lightboxUrl)}
+          media={midiasRelatorio}
+          currentUrl={lightboxUrl}
+          onUrlChange={setLightboxUrl}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -1109,7 +1288,17 @@ function MetricCard({
   );
 }
 
-function FotoGrupo({ titulo, icon, fotos }: { titulo: string; icon: React.ReactNode; fotos: { url: string; label: string }[] }) {
+function FotoGrupo({
+  titulo,
+  icon,
+  fotos,
+  onPreview,
+}: {
+  titulo: string;
+  icon: React.ReactNode;
+  fotos: { url: string; label: string }[];
+  onPreview?: (url: string) => void;
+}) {
   return (
     <div className="rounded-md bg-slate-50 border border-slate-100 p-2">
       <p className="text-[9px] font-black uppercase text-slate-400 flex items-center gap-1">{icon} {titulo}</p>
@@ -1118,9 +1307,14 @@ function FotoGrupo({ titulo, icon, fotos }: { titulo: string; icon: React.ReactN
       ) : (
         <div className="flex flex-wrap gap-1.5 mt-1">
           {fotos.map((f) => (
-            <a key={f.url} href={f.url} target="_blank" rel="noopener noreferrer" title={f.label}>
+            <button
+              key={f.url}
+              type="button"
+              title={f.label}
+              onClick={() => (onPreview ? onPreview(f.url) : window.open(f.url, "_blank"))}
+            >
               <img src={f.url} alt={f.label} className="w-14 h-14 object-cover rounded border border-slate-200 hover:opacity-80 transition" loading="lazy" />
-            </a>
+            </button>
           ))}
         </div>
       )}

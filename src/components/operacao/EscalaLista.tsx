@@ -7,13 +7,13 @@ import ChecklistModelosModal from "./ChecklistModelosModal";
 import { buscarModeloVigente, type ChecklistModelo } from "@/services/checklists/checklistModeloService";
 import { listarItensHomologacao, avaliarHomologacao, type AvaliacaoHomologacao } from "@/services/prestadores/homologacaoAgregadoService";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
-import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
+import { BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogCloseButton } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
@@ -324,6 +324,45 @@ function mapAlocacaoRow(r: any) {
     // Valores reais para Indicadores/Gráficos (faturamento cliente × repasse prestador).
     receitaCliente: Number(meta.totals?.cliente?.total ?? r.valor_frete ?? 0),
     repasse: Number(meta.totals?.prestador?.total ?? r.valor_total ?? total ?? 0),
+    // Valores reais para o Demonstrativo de Pagamento do prestador.
+    valorRepasse: Number(
+      r.valor_repasse ??
+        r.repasse_prestador ??
+        meta.repasse?.valor_final ??
+        meta.totals?.prestador?.valorBase ??
+        meta.totals?.prestador?.total ??
+        0,
+    ),
+    repassePrestador: Number(
+      r.valor_repasse ??
+        r.repasse_prestador ??
+        meta.repasse?.valor_final ??
+        meta.totals?.prestador?.valorBase ??
+        meta.totals?.prestador?.total ??
+        0,
+    ),
+    valorAcrescimos: Number(
+      r.valor_acrescimos ??
+        r.valor_adicional ??
+        meta.totals?.totalAdicionais ??
+        meta.totals?.prestador?.adicionais ??
+        0,
+    ),
+    valorEspera: Number(
+      r.valor_espera ??
+        meta.valor_espera ??
+        meta.espera?.valor ??
+        meta.totals?.prestador?.detalhes?.espera?.totalExcedente ??
+        meta.financeiro?.espera ??
+        0,
+    ),
+    valorDescontos: Number(
+      r.valor_descontos ??
+        r.valor_desconto_prestador ??
+        r.valor_desconto ??
+        meta.totals?.prestador?.descontos ??
+        0,
+    ),
     kmRodados: Number(r.km_realizados ?? meta.km?.rodados ?? Math.max((Number(meta.kmFinal) || 0) - (Number(meta.kmInicial) || 0), 0)),
     totals: { valorBase, totalAdicionais: adicionais, totalDescontos: descontoPrestador, total },
     // Roteiro & Paradas persistido (reabertura do modal).
@@ -434,7 +473,7 @@ export default function EscalaLista() {
   const [isCanceling, setIsCanceling] = useState(false);
   const [selectedCarregamentoDetail, setSelectedCarregamentoDetail] = useState<any>(null);
   const [showCarregamentoDetailModal, setShowCarregamentoDetailModal] = useState(false);
-  // Dossiê Executivo da Operação Dedicada (substitui o antigo "Protocolo de Entrega").
+  // Relatório Executivo da Operação (substitui o antigo "Protocolo de Entrega").
   const [dossieAlvo, setDossieAlvo] = useState<any | null>(null);
   const [showDossie, setShowDossie] = useState(false);
   // Banco de Substitutos Disponíveis.
@@ -1189,6 +1228,24 @@ export default function EscalaLista() {
     () => alocacoesFiltradas.filter(a => !ehRegistroTeste(a)),
     [alocacoesFiltradas]
   );
+
+  // Base analítica filtrada em tempo real: período (7/30/90/180d) + filtros da grade
+  // (cliente/status/veículo). Se a janela analítica ainda não carregou, usa a lista filtrada.
+  const alocacoesIndicadores = useMemo(() => {
+    const fonte = alocacoesAnaliticas.length > 0 ? alocacoesAnaliticas : alocacoesFiltradas;
+    return fonte.filter((a: any) => {
+      const uiStatus = normalizarStatusParaUI(a.status);
+      const isCancelada = uiStatus === 'cancelado';
+      if (filtroStatus !== 'cancelado' && isCancelada) return false;
+      if (filtroStatus === 'cancelado' && !isCancelada) return false;
+      if (filtroCliente !== 'todos' && a.clienteId !== filtroCliente) return false;
+      if (filtroVeiculo !== 'todos') {
+        const tipo = String(a.prestadorVeiculo?.tipo_veiculo || '').toLowerCase();
+        if (tipo !== filtroVeiculo) return false;
+      }
+      return true;
+    });
+  }, [alocacoesAnaliticas, alocacoesFiltradas, filtroCliente, filtroStatus, filtroVeiculo]);
 
   const prestadoresFiltrados = useMemo(() => {    return prestadores.filter(p => {
       const matchNome = p.nome.toLowerCase().includes(filtroNome.toLowerCase()) ||
@@ -2515,6 +2572,77 @@ export default function EscalaLista() {
      toast.success("Programação gerada automaticamente com IA!");
   };
 
+  const montarDemonstrativoPrestador = (aloc: any) => {
+    const meta = aloc?.metadata || {};
+    const totalsPrest = meta?.totals?.prestador || {};
+    const financeiro = meta?.financeiroPrestador || meta?.financeiro || {};
+    const num = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const referencia =
+      String(aloc?.codigoAlocacao || aloc?.codigo_alocacao || "").trim() ||
+      String(aloc?.osNumero || aloc?.os_numero || "").trim() ||
+      "—";
+
+    const valorBase = num(
+      aloc?.valorRepasse ??
+        aloc?.valor_repasse ??
+        aloc?.repassePrestador ??
+        aloc?.repasse_prestador ??
+        meta?.repasse?.valor_final ??
+        totalsPrest?.valorBase ??
+        totalsPrest?.total ??
+        aloc?.repasse,
+    );
+    const valorAcrescimos = num(
+      aloc?.valorAcrescimos ??
+        aloc?.valor_acrescimos ??
+        aloc?.valor_adicional ??
+        totalsPrest?.totalAdicionais ??
+        totalsPrest?.adicionais ??
+        totalsPrest?.detalhes?.km?.totalExcedente,
+    );
+    const valorEspera = num(
+      aloc?.valorEspera ??
+        aloc?.valor_espera ??
+        meta?.valor_espera ??
+        meta?.espera?.valor ??
+        totalsPrest?.detalhes?.espera?.totalExcedente ??
+        financeiro?.espera,
+    );
+    const valorDescontos = num(
+      aloc?.valorDescontos ??
+        aloc?.valor_descontos ??
+        aloc?.valorDescontoPrestador ??
+        aloc?.valor_desconto_prestador ??
+        totalsPrest?.descontos ??
+        meta?.financeiro?.desconto,
+    );
+    const totalLiquido = valorBase + valorAcrescimos + valorEspera - valorDescontos;
+
+    const trajeto =
+      [aloc?.origem, aloc?.destino].filter(Boolean).join(" → ") ||
+      aloc?.regiao ||
+      "Não informada";
+
+    return {
+      referencia,
+      valorBase,
+      valorAcrescimos,
+      valorEspera,
+      valorDescontos,
+      totalLiquido,
+      trajeto,
+      dataOperacao: aloc?.data ? format(new Date(aloc.data), "dd/MM/yyyy") : "—",
+      placa: aloc?.prestadorVeiculo?.placa || aloc?.placa || "N/D",
+      tipoVeiculo: aloc?.prestadorVeiculo?.tipo_veiculo || aloc?.tipo_veiculo || "N/D",
+      cliente: aloc?.clienteNome || "N/D",
+      prestador: aloc?.prestadorNome || "Prestador Não Informado",
+    };
+  };
+
   const handleGerarRelatorioPagamento = async (aloc: any) => {
     try {
       const finStatus = aloc.metadata?.financeiro_status;
@@ -2522,31 +2650,14 @@ export default function EscalaLista() {
         return toast.error(`Atenção: A alocação possui status financeiro '${finStatus.toUpperCase()}'. Regularize a composição financeira antes de gerar o demonstrativo.`);
       }
 
-      const rawId = aloc.id.toString();
-      const shortId = `ESC-${rawId.replace(/-/g, '').substring(rawId.length > 8 ? rawId.length - 8 : 0, rawId.length).replace(/-/g, '').toUpperCase().substring(0, 8)}`;
+      const dados = montarDemonstrativoPrestador(aloc);
       const doc = new jsPDF("portrait", "mm", "a4");
       const page = getPageSetup(doc, 15);
 
-      const prestador = aloc.metadata?.totals?.prestador || {};
-      const financeiro = aloc.metadata?.financeiroPrestador || {};
-
-      const vBase = Number(prestador.valorBase) || 0;
-      const vKmAdicional = Number(prestador.detalhes?.km?.totalExcedente) || 0;
-      const vEspera = Number(prestador.detalhes?.espera?.totalExcedente || financeiro.espera) || 0;
-      const vPedagio = Number(financeiro.pedagio) || 0;
-      const vReembolso = Number(financeiro.valorReembolsoOutros) || 0;
-      const vAjudante = (Number(financeiro.ajudantes) || 0) * (Number(financeiro.valorAjudante) || 0);
-      const vCombustivel = Number(financeiro.combustivel) || 0;
-      const vDescontos = Number(prestador.descontos) || 0;
-      const vAdiantamento = Number(financeiro.adiantamento) || 0;
-
-      const totaisAdicionais = vKmAdicional + vEspera + vPedagio + vReembolso + vAjudante + vCombustivel;
-      const vLiquido = vBase + totaisAdicionais - vDescontos - vAdiantamento;
-
-      const logo = await drawCoverPage(doc, {
+      await drawCoverPage(doc, {
         documentType: "DEMONSTRATIVO DE PAGAMENTO",
-        documentNumber: shortId,
-        entityName: aloc.prestadorNome || "Prestador Não Informado",
+        documentNumber: dados.referencia,
+        entityName: dados.prestador,
         entitySubtitle: "Prestador autônomo / agregado — prestação de serviços",
         date: format(new Date(), "dd/MM/yyyy HH:mm"),
         via: "Prestador"
@@ -2554,27 +2665,22 @@ export default function EscalaLista() {
 
       let y = 85;
       const infoFields = [
-        { label: "Data da Operação", value: format(new Date(aloc.data), "dd/MM/yyyy") },
-        { label: "OS / Referência", value: shortId },
-        { label: "Placa do Veículo", value: aloc.prestadorVeiculo?.placa || "N/D" },
-        { label: "Tipo de Veículo", value: aloc.prestadorVeiculo?.tipo_veiculo ? String(aloc.prestadorVeiculo.tipo_veiculo).toUpperCase() : "N/D", col: "right" as const },
-        { label: "Operação / Cliente", value: aloc.clienteNome || "N/D", col: "right" as const },
-        { label: "Origem → Destino", value: aloc.regiao || "Não informada", col: "right" as const },
+        { label: "Data da Operação", value: dados.dataOperacao },
+        { label: "OS / Ref.", value: dados.referencia },
+        { label: "Placa do Veículo", value: dados.placa },
+        { label: "Tipo de Veículo", value: String(dados.tipoVeiculo).toUpperCase(), col: "right" as const },
+        { label: "Operação / Cliente", value: dados.cliente, col: "right" as const },
+        { label: "Origem / Destino", value: dados.trajeto, col: "right" as const },
       ];
       y = drawInfoBlock(doc, page.margin, y, page.contentWidth, "DADOS DA OPERAÇÃO", infoFields);
 
       const financeLines: { label: string; value: number; indent?: boolean; isTotal?: boolean; highlight?: boolean }[] = [
-        { label: "Valor Base / Diária", value: vBase }
+        { label: "Valor Base (Repasse Prestador)", value: dados.valorBase }
       ];
-      if (vKmAdicional > 0) financeLines.push({ label: "KM Adicional", value: vKmAdicional, indent: true });
-      if (vEspera > 0) financeLines.push({ label: "Espera / Aguarde", value: vEspera, indent: true });
-      if (vPedagio > 0) financeLines.push({ label: "Pedágio", value: vPedagio, indent: true });
-      if (vReembolso > 0) financeLines.push({ label: "Reembolso", value: vReembolso, indent: true });
-      if (vAjudante > 0) financeLines.push({ label: "Ajudante", value: vAjudante, indent: true });
-      if (vCombustivel > 0) financeLines.push({ label: "Posto / Convênio Combustível", value: vCombustivel, indent: true });
-      if (vAdiantamento > 0) financeLines.push({ label: "( - ) Adiantamentos", value: -vAdiantamento, indent: true });
-      if (vDescontos > 0) financeLines.push({ label: "( - ) Descontos", value: -vDescontos, indent: true });
-      financeLines.push({ label: "VALOR LÍQUIDO A RECEBER", value: vLiquido, isTotal: true, highlight: true });
+      if (dados.valorAcrescimos > 0) financeLines.push({ label: "Acréscimos", value: dados.valorAcrescimos, indent: true });
+      if (dados.valorEspera > 0) financeLines.push({ label: "Espera / Aguarde", value: dados.valorEspera, indent: true });
+      if (dados.valorDescontos > 0) financeLines.push({ label: "( - ) Descontos", value: -dados.valorDescontos, indent: true });
+      financeLines.push({ label: "TOTAL LÍQUIDO A RECEBER", value: dados.totalLiquido, isTotal: true, highlight: true });
 
       y = drawFinancialComposition(doc, page.margin, y, page.contentWidth, "COMPOSIÇÃO DO PAGAMENTO", financeLines);
 
@@ -2583,7 +2689,7 @@ export default function EscalaLista() {
         `Demonstrativo destinado exclusivamente ao Prestador de Serviço. Confira os valores e comunique divergências em até 48h úteis ao financeiro. CNPJ: 31.227.975/0001-80 — Tel: (11) 4225-1600 — financeiro@conexaoexpress.com.br`
       );
 
-      doc.save(`demonstrativo-${(aloc.prestadorNome || 'prestador').toLowerCase().replace(/\s+/g, '-')}-${shortId}.pdf`);
+      doc.save(`demonstrativo-${(dados.prestador || 'prestador').toLowerCase().replace(/\s+/g, '-')}-${dados.referencia}.pdf`);
       toast.success("Demonstrativo de pagamento gerado com sucesso!");
     } catch (e) {
       console.error(e);
@@ -2597,54 +2703,23 @@ export default function EscalaLista() {
       return toast.error(`Atenção: A alocação possui status financeiro '${finStatus.toUpperCase()}'. Regularize antes de enviar ao prestador.`);
     }
 
-    const rawId = aloc.id.toString();
-    const shortId = `ESC-${rawId.replace(/-/g, '').substring(rawId.length > 8 ? rawId.length - 8 : 0, rawId.length).replace(/-/g, '').toUpperCase().substring(0, 8)}`;
-    const prestador = aloc.metadata?.totals?.prestador || {};
-    const financeiro = aloc.metadata?.financeiroPrestador || {};
-
-    const vBase = Number(prestador.valorBase) || 0;
-    const vKmAdicional = Number(prestador.detalhes?.km?.totalExcedente) || 0;
-    const vEspera = Number(prestador.detalhes?.espera?.totalExcedente || financeiro.espera) || 0;
-    const vPedagio = Number(financeiro.pedagio) || 0;
-    const vReembolso = Number(financeiro.valorReembolsoOutros) || 0;
-    const vAjudante = (Number(financeiro.ajudantes) || 0) * (Number(financeiro.valorAjudante) || 0);
-    const vCombustivel = Number(financeiro.combustivel) || 0;
-    const vDescontos = Number(prestador.descontos) || 0;
-    const vAdiantamento = Number(financeiro.adiantamento) || 0;
-
-    const totaisAdicionais = vKmAdicional + vEspera + vPedagio + vReembolso + vAjudante + vCombustivel;
-    const vLiquido = vBase + totaisAdicionais - vDescontos - vAdiantamento;
-
+    const dados = montarDemonstrativoPrestador(aloc);
     const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-    const dataFmt = format(new Date(aloc.data), "dd/MM/yyyy");
 
     let msg = `*CONEXÃO EXPRESS*\n`;
     msg += `*Demonstrativo Operacional*\n\n`;
-    msg += `*Prestador:* ${aloc.prestadorNome || 'Não informado'}\n`;
-    msg += `*OS / Ref.:* ${shortId}\n`;
-    msg += `*Data:* ${dataFmt}\n`;
-    if (aloc.regiao) msg += `*Rota:* ${aloc.regiao}\n`;
-    if (aloc.prestadorVeiculo?.placa) msg += `*Veículo:* ${aloc.prestadorVeiculo.placa}\n\n`;
-
-    msg += `*VALORES*\n`;
-    msg += `Valor Base: ${fmt(vBase)}\n`;
-    if (vKmAdicional > 0) msg += `KM Adicional: ${fmt(vKmAdicional)}\n`;
-    if (vEspera > 0) msg += `Espera: ${fmt(vEspera)}\n`;
-    if (vPedagio > 0) msg += `Pedágio: ${fmt(vPedagio)}\n`;
-    if (vReembolso > 0) msg += `Reembolso: ${fmt(vReembolso)}\n\n`;
-
-    const subtotal = vBase + vKmAdicional + vEspera + vPedagio + vReembolso;
-    msg += `*Subtotal:* ${fmt(subtotal)}\n\n`;
-
-    if (vCombustivel > 0 || vAdiantamento > 0 || vDescontos > 0) {
-      msg += `*DESCONTOS*\n`;
-      if (vCombustivel > 0) msg += `Convênio Combustível: ${fmt(vCombustivel)}\n`;
-      if (vAdiantamento > 0) msg += `Adiantamentos: ${fmt(vAdiantamento)}\n`;
-      if (vDescontos > 0) msg += `Descontos Diversos: ${fmt(vDescontos)}\n\n`;
-    }
-
-    msg += `*TOTAL LÍQUIDO A RECEBER*\n`;
-    msg += `${fmt(vLiquido)}\n\n`;
+    msg += `*Prestador:* ${dados.prestador}\n`;
+    msg += `*OS / Ref.:* ${dados.referencia}\n`;
+    msg += `*Data:* ${dados.dataOperacao}\n`;
+    if (dados.trajeto && dados.trajeto !== "Não informada") msg += `*Rota:* ${dados.trajeto}\n`;
+    if (dados.placa && dados.placa !== "N/D") msg += `*Veículo:* ${dados.placa}\n`;
+    msg += `\n*VALORES*\n`;
+    msg += `Valor Base: ${fmt(dados.valorBase)}\n`;
+    if (dados.valorAcrescimos > 0) msg += `Acréscimos: ${fmt(dados.valorAcrescimos)}\n`;
+    if (dados.valorEspera > 0) msg += `Espera: ${fmt(dados.valorEspera)}\n`;
+    if (dados.valorDescontos > 0) msg += `Descontos: - ${fmt(dados.valorDescontos)}\n`;
+    msg += `\n*TOTAL LÍQUIDO A RECEBER*\n`;
+    msg += `${fmt(dados.totalLiquido)}\n\n`;
     msg += `_Em caso de divergência retornar em até 48 horas._`;
 
     const encoded = encodeURIComponent(msg);
@@ -3429,10 +3504,10 @@ export default function EscalaLista() {
                                         <Button variant="ghost" size="icon" className="h-6 w-6 text-red-500 hover:text-red-700 hover:bg-red-100 border border-red-300 rounded-md" onClick={(e) => { e.stopPropagation(); setCancelTarget(a); }} title="Cancelar Alocação" style={{minWidth: '24px'}}>
                                           <Trash2 className="w-3.5 h-3.5" />
                                         </Button>
-                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(a); setShowDossie(true); }} title="Dossiê Executivo da Operação">
+                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(a); setShowDossie(true); }} title="Relatório Executivo da Operação">
                                           <ClipboardList className="w-3.5 h-3.5" />
                                         </Button>
-                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(a); }} title="Dossiê Completo da Rota (paradas, evidências e geofencing)">
+                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(a); }} title="Relatório Executivo da Operação (paradas, evidências e geofencing)">
                                           <FileSearch className="w-3.5 h-3.5" />
                                         </Button>
                                         {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(statusRaw) && (
@@ -3578,10 +3653,10 @@ export default function EscalaLista() {
                                             <ExternalLink className="w-3.5 h-3.5" />
                                             Ver Carregamento
                                           </Button>
-                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(c); setShowDossie(true); }} title="Dossiê Executivo da Operação">
+                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(c); setShowDossie(true); }} title="Relatório Executivo da Operação">
                                             <ClipboardList className="w-3.5 h-3.5" />
                                           </Button>
-                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(c); }} title="Dossiê Completo da Rota (paradas, evidências e geofencing)">
+                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(c); }} title="Relatório Executivo da Operação (paradas, evidências e geofencing)">
                                             <FileSearch className="w-3.5 h-3.5" />
                                           </Button>
                                           {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(String(c.status || "").toLowerCase()) && (
@@ -3600,11 +3675,500 @@ export default function EscalaLista() {
                         </div>
                     </div>
                   </TabsContent>
+                  <TabsContent value="indicadores" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-slate-50 custom-scrollbar h-full">
+                    {(() => {
+                      const dados = alocacoesIndicadores;
+                      const norm = (s?: string) => String(s || "").toLowerCase();
+                      const CONCL = ["concluida", "concluido", "finalizado", "finalizada", "entregue"];
+                      const CANC = ["cancelada", "cancelado", "recusada", "recusado"];
+                      const total = dados.length;
+                      const ativas = dados.filter((a: any) => !CANC.includes(norm(a.status)));
+                      const concluidas = dados.filter((a: any) => CONCL.includes(norm(a.status))).length;
+                      const canceladas = dados.filter((a: any) => CANC.includes(norm(a.status))).length;
+                      const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
+                      const presencaLista = dados.map((a: any) => ({ a, p: classificarPresenca(a, presencaCtx) }));
+                      const chegadaAtrasada = presencaLista.filter((x: any) => x.p.atrasoMin !== null && x.p.atrasoMin > 0).length;
+                      const pontualidadeChegada = ativas.length > 0 ? ((ativas.length - chegadaAtrasada) / ativas.length) * 100 : 0;
+                      const slaEntrega = ativas.length > 0 ? (concluidas / ativas.length) * 100 : 0;
+                      const prestadoresUnicos = new Set(dados.map((a: any) => a.prestadorId).filter(Boolean)).size;
+                      const taxaOcupacao = prestadores.length > 0 ? Math.min(100, (prestadoresUnicos / prestadores.length) * 100) : 0;
+                      const aceitas = dados.filter((a: any) => {
+                        const st = norm(a.status);
+                        const meta = a.metadata || {};
+                        return (
+                          meta.aceite_prestador === true ||
+                          meta.aceite === true ||
+                          a.aceitePrestador === true ||
+                          ["aceita", "aceite", "confirmado", "confirmada", "em_rota", "operacao", "carregando", ...CONCL].includes(st)
+                        );
+                      }).length;
+                      const taxaAceite = total > 0 ? (aceitas / total) * 100 : 0;
+                      const receitaTotal = dados.reduce((s: number, a: any) => s + (Number(a.receitaCliente) || 0), 0);
+                      const custoTotal = dados.reduce((s: number, a: any) => s + (Number(a.repasse) || 0), 0);
+                      const margemLiquida = receitaTotal - custoTotal;
+                      const margemPct = receitaTotal > 0 ? (margemLiquida / receitaTotal) * 100 : 0;
+                      const kmTotalRodado = dados.reduce((s: number, a: any) => {
+                        const km = Number(a.kmRodados);
+                        if (Number.isFinite(km) && km > 0) return s + km;
+                        const ini = Number(a.kmInicial ?? a.metadata?.kmInicial ?? 0) || 0;
+                        const fim = Number(a.kmFinal ?? a.metadata?.kmFinal ?? 0) || 0;
+                        return s + Math.max(fim - ini, 0);
+                      }, 0);
+                      const custoMedioKm = kmTotalRodado > 0 ? custoTotal / kmTotalRodado : null;
+                      const ocorrencias = dados.filter((a: any) => {
+                        const st = norm(a.status);
+                        const meta = a.metadata || {};
+                        return (
+                          ["ocorrencia", "divergencia", "em_devolucao", "devolvida", "devolucao"].includes(st) ||
+                          (meta.tipo_reversa && meta.tipo_reversa !== "sem_reversa") ||
+                          meta.ocorrencia
+                        );
+                      }).length;
+                      const devolucoes = dados.filter((a: any) => /devolu|reversa|recus/i.test(`${a.status || ""} ${a.metadata?.tipo_reversa || ""}`)).length;
+                      const substituicoes = dados.filter((a: any) => {
+                        const meta = a.metadata || {};
+                        return !!(meta.substituicao || meta.substituido_por || meta.motorista_substituido || meta.troca_motorista);
+                      }).length;
+                      const indiceOcorrencias = total > 0 ? ((ocorrencias + devolucoes + substituicoes) / total) * 100 : 0;
+                      const toMin = (t?: string) => { if (!t || !/^\d{1,2}:\d{2}/.test(t)) return null; const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+                      const permanencias = dados.map((a: any) => {
+                        const c = toMin(a.tempoChegadaPatio);
+                        const s = toMin(a.tempoSaidaRua);
+                        if (c == null || s == null) return null;
+                        let df = s - c; if (df < 0) df += 24 * 60; return df;
+                      }).filter((v: any) => v != null) as number[];
+                      const tempoMedioMin = permanencias.length ? Math.round(permanencias.reduce((x, y) => x + y, 0) / permanencias.length) : null;
+                      const fmtTempo = (min: number | null) => min == null ? "—" : (min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min} min`);
+                      const fmtBRL = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                      const fmtPct = (v: number) => `${v.toFixed(1)}%`;
+
+                      type RankRow = {
+                        id: string; nome: string; total: number; concluidas: number; atrasadas: number;
+                        pontuais: number; comAgenda: number; receita: number; nota: number | null;
+                      };
+                      const rankMap: Record<string, RankRow> = {};
+                      dados.forEach((a: any) => {
+                        const key = a.prestadorId || a.prestadorNome || "—";
+                        if (!rankMap[key]) {
+                          rankMap[key] = {
+                            id: String(a.prestadorId || key), nome: a.prestadorNome || "—", total: 0, concluidas: 0,
+                            atrasadas: 0, pontuais: 0, comAgenda: 0, receita: 0,
+                            nota: a.prestadorId ? avaliacaoPrestadorMap[a.prestadorId] ?? null : null,
+                          };
+                        }
+                        const r = rankMap[key];
+                        r.total++;
+                        r.receita += Number(a.receitaCliente) || 0;
+                        const st = norm(a.status);
+                        const p = classificarPresenca(a, presencaCtx);
+                        if (a.horarioInicio || p.atrasoMin !== null) {
+                          r.comAgenda++;
+                          if (p.atrasoMin === null || p.atrasoMin <= 0) r.pontuais++;
+                        }
+                        if (CONCL.includes(st)) r.concluidas++;
+                        else if (!CANC.includes(st) && p.atrasoMin !== null && p.atrasoMin > 0) r.atrasadas++;
+                      });
+                      const ranking = Object.values(rankMap)
+                        .map((r) => ({ ...r, pontualidade: r.comAgenda > 0 ? (r.pontuais / r.comAgenda) * 100 : null }))
+                        .sort((a, b) => b.concluidas - a.concluidas || b.total - a.total)
+                        .slice(0, 10);
+
+                      const seletorPeriodo = (
+                        <div className="flex items-center gap-1.5">
+                          {[7, 30, 90, 180].map((d) => (
+                            <Button key={d} type="button" size="sm" variant={periodoIndicadores === d ? "default" : "outline"} className={`h-8 text-xs ${periodoIndicadores === d ? "" : "border-slate-200 text-slate-600"}`} onClick={() => setPeriodoIndicadores(d as 7 | 30 | 90 | 180)}>{d}d</Button>
+                          ))}
+                        </div>
+                      );
+                      if (loadingAnaliticos) {
+                        return <div className="flex items-center justify-center h-full text-slate-400 text-sm">Carregando indicadores...</div>;
+                      }
+                      return (
+                        <div className="p-6 space-y-6 overflow-y-auto h-full">
+                          <div className="flex items-center justify-between flex-wrap gap-3">
+                            <div>
+                              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Activity className="w-5 h-5 text-primary" /> Indicadores da Programação</h3>
+                              <p className="text-[11px] font-semibold text-slate-400 mt-0.5">
+                                {total} alocação(ões) no período {periodoIndicadores}d · filtros de cliente/status/veículo aplicados em tempo real.
+                              </p>
+                            </div>
+                            {seletorPeriodo}
+                          </div>
+
+                          {total === 0 && (
+                            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+                              Nenhuma alocação encontrada para os filtros atuais. Ajuste o período (7/30/90/180 dias), cliente ou status.
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Taxa de Ocupação</span>
+                              <p className="text-2xl font-black mt-1 text-indigo-600">{prestadores.length > 0 ? fmtPct(taxaOcupacao) : '—'}</p>
+                              <span className="text-[10px] text-slate-400">{prestadoresUnicos} prestador(es) escalado(s) de {prestadores.length}</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Taxa de Aceite das Operações</span>
+                              <p className="text-2xl font-black mt-1 text-emerald-600">{total > 0 ? fmtPct(taxaAceite) : '—'}</p>
+                              <span className="text-[10px] text-slate-400">{aceitas} aceitas/confirmadas de {total}</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">SLA de Chegada no CD</span>
+                              <p className={`text-2xl font-black mt-1 ${pontualidadeChegada >= 90 ? 'text-emerald-600' : pontualidadeChegada >= 70 ? 'text-amber-600' : 'text-rose-600'}`}>{ativas.length > 0 ? fmtPct(pontualidadeChegada) : '—'}</p>
+                              <span className="text-[10px] text-slate-400">{chegadaAtrasada} atraso(s) de chegada</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">SLA de Entrega</span>
+                              <p className={`text-2xl font-black mt-1 ${slaEntrega >= 90 ? 'text-emerald-600' : slaEntrega >= 70 ? 'text-amber-600' : 'text-rose-600'}`}>{ativas.length > 0 ? fmtPct(slaEntrega) : '—'}</p>
+                              <span className="text-[10px] text-slate-400">{concluidas} concluída(s) de {ativas.length} ativa(s)</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Faturamento Cliente</span>
+                              <p className="text-2xl font-black mt-1 text-blue-600">{receitaTotal > 0 ? `R$ ${fmtBRL(receitaTotal)}` : '—'}</p>
+                              <span className="text-[10px] text-slate-400">receita total do período</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Repasse Prestador</span>
+                              <p className="text-2xl font-black mt-1 text-orange-600">{custoTotal > 0 ? `R$ ${fmtBRL(custoTotal)}` : '—'}</p>
+                              <span className="text-[10px] text-slate-400">custo total com repasses</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Margem Líquida</span>
+                              <p className={`text-2xl font-black mt-1 ${margemLiquida >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                {receitaTotal > 0 && podeVerMargem ? `R$ ${fmtBRL(margemLiquida)}` : receitaTotal > 0 ? "---" : '—'}
+                              </p>
+                              <span className="text-[10px] text-slate-400">{podeVerMargem && receitaTotal > 0 ? `${fmtPct(margemPct)} de margem` : "margem protegida"}</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">KM Total Rodado</span>
+                              <p className="text-2xl font-black mt-1 text-cyan-600">{kmTotalRodado > 0 ? `${kmTotalRodado.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km` : '—'}</p>
+                              <span className="text-[10px] text-slate-400">somatório real da operação</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Custo Médio por KM</span>
+                              <p className="text-2xl font-black mt-1 text-purple-600">{custoMedioKm !== null ? `R$ ${fmtBRL(custoMedioKm)}` : '—'}</p>
+                              <span className="text-[10px] text-slate-400">repasse ÷ KM rodado</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Índice de Ocorrências</span>
+                              <p className={`text-2xl font-black mt-1 ${indiceOcorrencias > 10 ? 'text-rose-600' : 'text-slate-700'}`}>{total > 0 ? fmtPct(indiceOcorrencias) : '—'}</p>
+                              <span className="text-[10px] text-slate-400">{ocorrencias} ocorr. · {devolucoes} devol. · {substituicoes} subst.</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Tempo Médio no Cliente</span>
+                              <p className="text-2xl font-black mt-1 text-cyan-600">{fmtTempo(tempoMedioMin)}</p>
+                              <span className="text-[10px] text-slate-400">chegada → saída (real)</span>
+                            </div>
+                            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Canceladas</span>
+                              <p className="text-2xl font-black mt-1 text-rose-600">{total > 0 ? canceladas : '—'}</p>
+                              <span className="text-[10px] text-slate-400">de {total} alocação(ões)</span>
+                            </div>
+                          </div>
+
+                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">Faturamento Cliente × Repasse Prestador × Margem Líquida</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                              <div>
+                                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Faturamento Cliente</span>
+                                <p className="text-2xl font-black text-blue-600 mt-1">{receitaTotal > 0 ? `R$ ${fmtBRL(receitaTotal)}` : '—'}</p>
+                              </div>
+                              <div>
+                                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Repasse Prestador</span>
+                                <p className="text-2xl font-black text-orange-600 mt-1">{custoTotal > 0 ? `R$ ${fmtBRL(custoTotal)}` : '—'}</p>
+                              </div>
+                              <div>
+                                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Margem Líquida (R$ e %)</span>
+                                <p className={`text-2xl font-black mt-1 ${margemLiquida >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                  {receitaTotal > 0 && podeVerMargem ? `R$ ${fmtBRL(margemLiquida)} · ${fmtPct(margemPct)}` : receitaTotal > 0 ? "---" : '—'}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">Ranking de Desempenho por Prestador</h4>
+                            {ranking.length === 0 ? (
+                              <p className="text-xs text-slate-400 italic py-4 text-center">Sem dados no período selecionado.</p>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-xs">
+                                  <thead>
+                                    <tr className="text-left text-slate-400 uppercase text-[10px] border-b">
+                                      <th className="py-2 pr-2">#</th>
+                                      <th className="py-2 pr-2">Prestador</th>
+                                      <th className="py-2 pr-2 text-right">Ops</th>
+                                      <th className="py-2 pr-2 text-right">Concluídas</th>
+                                      <th className="py-2 pr-2 text-right">Pontualidade</th>
+                                      <th className="py-2 pr-2 text-right">Nota Média</th>
+                                      <th className="py-2 text-right">Receita</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {ranking.map((r, idx) => (
+                                      <tr key={r.id + idx} className="hover:bg-slate-50/70">
+                                        <td className="py-2 pr-2 font-black text-slate-400">{idx + 1}</td>
+                                        <td className="py-2 pr-2 font-bold text-slate-800 truncate max-w-[180px]" title={r.nome}>{r.nome}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-slate-700">{r.total}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-emerald-600">{r.concluidas}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-emerald-700">{r.pontualidade === null ? "—" : fmtPct(r.pontualidade)}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-amber-600">{r.nota === null ? "—" : `${r.nota.toFixed(1)} ★`}</td>
+                                        <td className="py-2 text-right font-semibold text-blue-600">{r.receita > 0 ? `R$ ${fmtBRL(r.receita)}` : '—'}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                              <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Histórico Mensal de Desempenho por Agregado</h4>
+                              <div className="flex items-center gap-1.5">
+                                <Button size="sm" variant="outline" className="h-7 text-[10px] gap-1" onClick={exportarHistoricoCSV}><Download className="w-3 h-3" /> Exportar CSV</Button>
+                                <Button size="sm" variant="outline" className="h-7 text-[10px] gap-1" onClick={exportarHistoricoPDF}><Download className="w-3 h-3" /> Exportar PDF</Button>
+                              </div>
+                            </div>
+                            {historicoMensal.length === 0 ? (
+                              <p className="text-xs text-slate-400 italic py-4 text-center">Sem dados no período selecionado.</p>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-xs">
+                                  <thead>
+                                    <tr className="text-left text-slate-400 uppercase text-[10px] border-b">
+                                      <th className="py-2 pr-2">Agregado</th>
+                                      <th className="py-2 pr-2 text-right">Pontualidade</th>
+                                      <th className="py-2 pr-2 text-right">Presença</th>
+                                      <th className="py-2 pr-2 text-right">Checklists</th>
+                                      <th className="py-2 pr-2 text-right">Rotinas</th>
+                                      <th className="py-2 pr-2 text-right">Ocorr./Devol.</th>
+                                      <th className="py-2 text-right">Nota Média</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {historicoMensal.map((r) => (
+                                      <tr key={r.id} className="hover:bg-slate-50/70">
+                                        <td className="py-2 pr-2 font-bold text-slate-800 truncate max-w-[200px]" title={r.nome}>{r.nome}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-emerald-600">{r.pontualidade === null ? "—" : `${r.pontualidade.toFixed(1)}%`}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-blue-600">{r.presencaPct === null ? "—" : `${r.presencaPct.toFixed(1)}%`}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-indigo-600">{r.checklistPct === null ? "—" : `${r.checklistPct.toFixed(1)}%`}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-slate-700">{r.rotinas}</td>
+                                        <td className="py-2 pr-2 text-right font-semibold text-rose-600">{r.ocorrencias}</td>
+                                        <td className="py-2 text-right font-semibold text-amber-600">{r.nota === null ? "—" : r.nota.toFixed(1)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </TabsContent>
+
+                  <TabsContent value="graficos" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-slate-50 custom-scrollbar h-full">
+                    {(() => {
+                      const dados = alocacoesIndicadores;
+                      const norm = (s?: string) => String(s || "").toLowerCase();
+                      const CANC = ["cancelada", "cancelado", "recusada", "recusado"];
+                      const seletorPeriodo = (
+                        <div className="flex items-center gap-1.5">
+                          {[7, 30, 90, 180].map((d) => (
+                            <Button key={d} type="button" size="sm" variant={periodoIndicadores === d ? "default" : "outline"} className={`h-8 text-xs ${periodoIndicadores === d ? "" : "border-slate-200 text-slate-600"}`} onClick={() => setPeriodoIndicadores(d as 7 | 30 | 90 | 180)}>{d}d</Button>
+                          ))}
+                        </div>
+                      );
+                      if (loadingAnaliticos) {
+                        return <div className="flex items-center justify-center h-full text-slate-400 text-sm">Carregando gráficos...</div>;
+                      }
+                      if (dados.length === 0) {
+                        return (
+                          <div className="flex flex-col h-full">
+                            <div className="p-6 pb-0 flex items-center justify-between flex-wrap gap-3">
+                              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Gráficos da Programação</h3>
+                              {seletorPeriodo}
+                            </div>
+                            <div className="flex-1 flex items-center justify-center">
+                              <div className="text-center text-slate-400">
+                                <BarChart3 className="w-12 h-12 mx-auto mb-3 opacity-30" />
+                                <p className="text-sm font-semibold">Nenhum dado no período/filtro atual</p>
+                                <p className="text-xs mt-1">Ajuste o período (7/30/90/180 dias), cliente ou status para visualizar os gráficos.</p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const receitaDia: Record<string, { dia: string; _ts: number; receita: number; repasse: number; margem: number }> = {};
+                      dados.forEach((a: any) => {
+                        const dObj = a.data ? new Date(a.data) : null;
+                        const key = dObj ? format(dObj, "dd/MM") : "—";
+                        const ts = dObj ? dObj.getTime() : 0;
+                        if (!receitaDia[key]) receitaDia[key] = { dia: key, _ts: ts, receita: 0, repasse: 0, margem: 0 };
+                        const receita = Number(a.receitaCliente) || 0;
+                        const repasse = Number(a.repasse) || 0;
+                        receitaDia[key].receita += receita;
+                        receitaDia[key].repasse += repasse;
+                        receitaDia[key].margem += receita - repasse;
+                      });
+                      const receitaSerie = Object.values(receitaDia).sort((a, b) => a._ts - b._ts);
+
+                      const statusCat = [
+                        { nome: "Finalizado", cor: "#10b981", teste: (st: string) => ["concluida", "concluido", "finalizado", "finalizada", "entregue"].includes(st) },
+                        { nome: "Em Rota", cor: "#3b82f6", teste: (st: string) => ["em_rota", "operacao", "carregando"].includes(st) },
+                        { nome: "Confirmado", cor: "#6366f1", teste: (st: string) => ["confirmado", "confirmada", "aceita", "aceite", "liberado", "liberada", "agendada", "agendado"].includes(st) },
+                        { nome: "Aguardando Aceite", cor: "#f59e0b", teste: (st: string) => ["planejada", "planejado", "aguardando_aceite", "aguardando", "pendente", "rascunho"].includes(st) },
+                        { nome: "Cancelado", cor: "#ef4444", teste: (st: string) => CANC.includes(st) },
+                      ];
+                      const statusContagem: Record<string, number> = {};
+                      statusCat.forEach((c) => { statusContagem[c.nome] = 0; });
+                      dados.forEach((a: any) => {
+                        const st = norm(a.status);
+                        const cat = statusCat.find((c) => c.teste(st)) || statusCat[3];
+                        statusContagem[cat.nome] = (statusContagem[cat.nome] || 0) + 1;
+                      });
+                      const statusData = statusCat.map((c) => ({ name: c.nome, value: statusContagem[c.nome] || 0, fill: c.cor }));
+
+                      const ativas = dados.filter((a: any) => !CANC.includes(norm(a.status)));
+                      const atrasoChegada = dados.filter((a: any) => {
+                        const p = classificarPresenca(a, presencaCtx);
+                        return p.atrasoMin !== null && p.atrasoMin > 0;
+                      }).length;
+                      const noPrazo = Math.max(ativas.length - atrasoChegada, 0);
+                      const pontualidadeData = [
+                        { name: "No Prazo", value: noPrazo, fill: "#10b981" },
+                        { name: "Atraso", value: atrasoChegada, fill: "#ef4444" },
+                      ];
+                      const pontualidadePct = ativas.length > 0 ? (noPrazo / ativas.length) * 100 : 0;
+
+                      const modMap: Record<string, number> = {};
+                      dados.forEach((a: any) => {
+                        const k = String(a.modalidade || a.prestadorVeiculo?.tipo_veiculo || a.metadata?.modalidade || "Programação").trim() || "Programação";
+                        modMap[k] = (modMap[k] || 0) + 1;
+                      });
+                      const modalidadeData = Object.entries(modMap)
+                        .map(([name, qtd]) => ({ name: name.length > 22 ? name.slice(0, 19) + "..." : name, qtd }))
+                        .sort((a, b) => b.qtd - a.qtd);
+
+                      const cliMap: Record<string, number> = {};
+                      dados.forEach((a: any) => { const k = a.clienteNome || "—"; cliMap[k] = (cliMap[k] || 0) + 1; });
+                      const clienteData = Object.entries(cliMap)
+                        .map(([name, qtd]) => ({ name: name.length > 18 ? name.slice(0, 15) + "..." : name, qtd }))
+                        .sort((a, b) => b.qtd - a.qtd)
+                        .slice(0, 10);
+
+                      return (
+                        <div className="p-6 space-y-6 overflow-y-auto h-full">
+                          <div className="flex items-center justify-between flex-wrap gap-3">
+                            <div>
+                              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Gráficos da Programação</h3>
+                              <p className="text-[11px] font-semibold text-slate-400 mt-0.5">
+                                {dados.length} alocação(ões) no período {periodoIndicadores}d · filtros de cliente/status/veículo aplicados.
+                              </p>
+                            </div>
+                            {seletorPeriodo}
+                          </div>
+
+                          <Card>
+                            <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Evolução Diária de Receita × Repasse × Margem</CardTitle></CardHeader>
+                            <CardContent>
+                              <ResponsiveContainer width="100%" height={280}>
+                                <LineChart data={receitaSerie}>
+                                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                                  <XAxis dataKey="dia" tick={{ fontSize: 11 }} />
+                                  <YAxis tick={{ fontSize: 11 }} />
+                                  <Tooltip formatter={function(v: number, name: string) { return [`R$ ${Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, name]; }} />
+                                  <Legend />
+                                  <Line type="monotone" dataKey="receita" name="Receita Cliente" stroke="#3b82f6" strokeWidth={2} dot={false} />
+                                  <Line type="monotone" dataKey="repasse" name="Repasse Prestador" stroke="#f97316" strokeWidth={2} dot={false} />
+                                  <Line type="monotone" dataKey="margem" name="Margem Líquida" stroke="#10b981" strokeWidth={2} dot={false} />
+                                </LineChart>
+                              </ResponsiveContainer>
+                            </CardContent>
+                          </Card>
+
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                            <Card>
+                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Distribuição de Alocações por Status (Finalizado · Em Rota · Confirmado · Aguardando Aceite · Cancelado)</CardTitle></CardHeader>
+                              <CardContent>
+                                <ResponsiveContainer width="100%" height={280}>
+                                  <PieChart>
+                                    <Pie data={statusData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={90} label={false}>
+                                      {statusData.map((s) => <Cell key={s.name} fill={s.fill} />)}
+                                    </Pie>
+                                    <Tooltip />
+                                    <Legend />
+                                  </PieChart>
+                                </ResponsiveContainer>
+                                <div className="flex flex-wrap gap-1.5 justify-center">
+                                  {statusData.map((s) => (
+                                    <span key={s.name} className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-white" style={{ borderColor: s.fill, color: s.fill }}>
+                                      {s.name}: {s.value}
+                                    </span>
+                                  ))}
+                                </div>
+                              </CardContent>
+                            </Card>
+                            <Card>
+                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Taxa de Pontualidade (No Prazo vs. Atraso)</CardTitle></CardHeader>
+                              <CardContent>
+                                <ResponsiveContainer width="100%" height={280}>
+                                  <PieChart>
+                                    <Pie data={pontualidadeData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={90} label={false}>
+                                      {pontualidadeData.map((s) => <Cell key={s.name} fill={s.fill} />)}
+                                    </Pie>
+                                    <Tooltip />
+                                    <Legend />
+                                  </PieChart>
+                                </ResponsiveContainer>
+                                <p className="text-center text-xs font-bold text-slate-600">
+                                  Pontualidade: <span className={pontualidadePct >= 90 ? "text-emerald-600" : pontualidadePct >= 70 ? "text-amber-600" : "text-rose-600"}>{pontualidadePct.toFixed(1)}%</span> · No Prazo {noPrazo} · Atraso {atrasoChegada}
+                                </p>
+                              </CardContent>
+                            </Card>
+                          </div>
+
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                            <Card>
+                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Volume Operacional por Modalidade / Veículo</CardTitle></CardHeader>
+                              <CardContent>
+                                <ResponsiveContainer width="100%" height={280}>
+                                  <BarChart data={modalidadeData} layout="vertical">
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                                    <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
+                                    <YAxis type="category" dataKey="name" width={130} tick={{ fontSize: 10 }} />
+                                    <Tooltip />
+                                    <Bar dataKey="qtd" name="Alocações" fill="#14b8a6" radius={[0, 4, 4, 0]} />
+                                  </BarChart>
+                                </ResponsiveContainer>
+                              </CardContent>
+                            </Card>
+                            <Card>
+                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Volume Operacional por Cliente</CardTitle></CardHeader>
+                              <CardContent>
+                                <ResponsiveContainer width="100%" height={280}>
+                                  <BarChart data={clienteData} layout="vertical">
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                                    <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
+                                    <YAxis type="category" dataKey="name" width={130} tick={{ fontSize: 10 }} />
+                                    <Tooltip />
+                                    <Bar dataKey="qtd" name="Alocações" fill="#6366f1" radius={[0, 4, 4, 0]} />
+                                  </BarChart>
+                                </ResponsiveContainer>
+                              </CardContent>
+                            </Card>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </TabsContent>
                 </Tabs>
 
         {/* Modal de Reserva */}
         <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-          <DialogContent className="w-[98vw] max-w-[98vw] h-[94vh] max-h-[94vh] flex flex-col p-0 overflow-hidden bg-slate-50/90 backdrop-blur-xl border-slate-200/60 shadow-2xl rounded-3xl">
+          <DialogContent showCloseButton={false} className="w-[98vw] max-w-[98vw] h-[94vh] max-h-[94vh] flex flex-col p-0 overflow-hidden bg-slate-50/90 backdrop-blur-xl border-slate-200/60 shadow-2xl rounded-3xl">
             <div className="flex-none bg-white px-6 py-3 border-b border-slate-200 flex items-start justify-between gap-4 z-20 shadow-sm">
               <DialogHeader className="space-y-2">
                 <DialogTitle className="flex items-center gap-2"><Truck className="w-5 h-5 text-indigo-600"/> Gerenciar Alocação de Recurso</DialogTitle>
@@ -3636,19 +4200,22 @@ export default function EscalaLista() {
                   </Badge>
                 </div>
               </DialogHeader>
-              <div className="flex items-center gap-2 text-[11px] text-slate-500 shrink-0">
-                <span className="font-semibold">Data:</span>
-                <Input 
-                  type="date" 
-                  className="h-8 text-xs w-[140px] bg-white" 
-                  value={dataAlocacaoModal}
-                  onChange={(e) => {
-                     if(e.target.value) {
-                       setDataAlocacaoModal(e.target.value);
-                       setSelectedCell(prev => prev ? { ...prev, data: new Date(e.target.value + "T12:00:00") } : { prestadorId: "", data: new Date(e.target.value + "T12:00:00") });
-                     }
-                  }}
-                />
+              <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                  <span className="font-semibold">Data:</span>
+                  <Input 
+                    type="date" 
+                    className="h-8 text-xs w-[140px] bg-white" 
+                    value={dataAlocacaoModal}
+                    onChange={(e) => {
+                       if(e.target.value) {
+                         setDataAlocacaoModal(e.target.value);
+                         setSelectedCell(prev => prev ? { ...prev, data: new Date(e.target.value + "T12:00:00") } : { prestadorId: "", data: new Date(e.target.value + "T12:00:00") });
+                       }
+                    }}
+                  />
+                </div>
+                <DialogCloseButton className="text-slate-500 hover:bg-slate-100 hover:text-slate-800" />
               </div>
             </div>
             
@@ -5246,330 +5813,6 @@ export default function EscalaLista() {
                   )}
                    </TabsContent>
 
-                   <TabsContent value="indicadores" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-slate-50 custom-scrollbar h-full">
-                    {(() => {
-                      // Base REAL da janela analítica (7/30/90/180 dias) — sem dados simulados.
-                      const dados = alocacoesAnaliticas;
-                      const norm = (s?: string) => String(s || "").toLowerCase();
-                      const CONCL = ["concluida", "concluido", "finalizado", "finalizada", "entregue"];
-                      const CANC = ["cancelada", "cancelado", "recusada"];
-                      const EXEC = ["em_rota", "operacao", "aceita", "aceite", "carregando"];
-                      const total = dados.length;
-                      const ativas = dados.filter((a: any) => !CANC.includes(norm(a.status)));
-                      const concluidas = dados.filter((a: any) => CONCL.includes(norm(a.status))).length;
-                      const executando = dados.filter((a: any) => EXEC.includes(norm(a.status))).length;
-                      const canceladas = dados.filter((a: any) => CANC.includes(norm(a.status))).length;
-                      const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
-                      const atrasadas = ativas.filter((a: any) => {
-                        const st = norm(a.status);
-                        if (CONCL.includes(st) || EXEC.includes(st)) return false;
-                        const d = a.data ? new Date(a.data) : null;
-                        return d ? d.getTime() < inicioHoje.getTime() : false;
-                      }).length;
-                      const pontualidade = ativas.length > 0 ? ((ativas.length - atrasadas) / ativas.length) * 100 : 0;
-                      const checklistsPct = ativas.length > 0 ? (concluidas / ativas.length) * 100 : 0;
-                      const rotinasExecutadas = executando + concluidas;
-                      const taxaFaltas = total > 0 ? ((atrasadas + canceladas) / total) * 100 : 0;
-                      const ocorrencias = dados.filter((a: any) => ["ocorrencia", "divergencia", "devolucao", "em_devolucao", "devolvida"].includes(norm(a.status)) || (a.metadata?.tipo_reversa && a.metadata.tipo_reversa !== "sem_reversa")).length;
-                      const toMin = (t?: string) => { if (!t || !/^\d{1,2}:\d{2}/.test(t)) return null; const [h, m] = t.split(":").map(Number); return h * 60 + m; };
-                      const permanencias = dados.map((a: any) => {
-                        const c = toMin(a.tempoChegadaPatio);
-                        const s = toMin(a.tempoSaidaRua);
-                        if (c == null || s == null) return null;
-                        let df = s - c; if (df < 0) df += 24 * 60; return df;
-                      }).filter((v: any) => v != null) as number[];
-                      const tempoMedioMin = permanencias.length ? Math.round(permanencias.reduce((x, y) => x + y, 0) / permanencias.length) : null;
-                      const fmtTempo = (min: number | null) => min == null ? "—" : (min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min} min`);
-                      const receitaTotal = dados.reduce((s: number, a: any) => s + (Number(a.receitaCliente) || 0), 0);
-                      const custoTotal = dados.reduce((s: number, a: any) => s + (Number(a.repasse) || 0), 0);
-                      const fmtBRL = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                      const rankMap: Record<string, { nome: string; total: number; concluidas: number; atrasadas: number; receita: number }> = {};
-                      dados.forEach((a: any) => {
-                        const key = a.prestadorId || a.prestadorNome || "—";
-                        if (!rankMap[key]) rankMap[key] = { nome: a.prestadorNome || "—", total: 0, concluidas: 0, atrasadas: 0, receita: 0 };
-                        const r = rankMap[key]; r.total++; r.receita += Number(a.receitaCliente) || 0;
-                        const st = norm(a.status);
-                        if (CONCL.includes(st)) r.concluidas++;
-                        else if (!EXEC.includes(st) && !CANC.includes(st)) { const d = a.data ? new Date(a.data) : null; if (d && d.getTime() < inicioHoje.getTime()) r.atrasadas++; }
-                      });
-                      const ranking = Object.values(rankMap).sort((a, b) => b.concluidas - a.concluidas || b.total - a.total).slice(0, 10);
-                      const seletorPeriodo = (
-                        <div className="flex items-center gap-1.5">
-                          {[7, 30, 90, 180].map((d) => (
-                            <Button key={d} type="button" size="sm" variant={periodoIndicadores === d ? "default" : "outline"} className={`h-8 text-xs ${periodoIndicadores === d ? "" : "border-slate-200 text-slate-600"}`} onClick={() => setPeriodoIndicadores(d as 7 | 30 | 90 | 180)}>{d}d</Button>
-                          ))}
-                        </div>
-                      );
-                      if (loadingAnaliticos) {
-                        return <div className="flex items-center justify-center h-full text-slate-400 text-sm">Carregando indicadores...</div>;
-                      }
-                      return (
-                        <div className="p-6 space-y-6 overflow-y-auto h-full">
-                          <div className="flex items-center justify-between flex-wrap gap-3">
-                            <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Activity className="w-5 h-5 text-primary" /> Indicadores da Programação</h3>
-                            {seletorPeriodo}
-                          </div>
-
-                          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Pontualidade</span>
-                              <p className={`text-3xl font-black mt-1 ${pontualidade >= 90 ? 'text-emerald-600' : pontualidade >= 70 ? 'text-amber-600' : 'text-rose-600'}`}>{ativas.length > 0 ? `${pontualidade.toFixed(1)}%` : '—'}</p>
-                              <span className="text-[10px] text-slate-400">alocações no prazo</span>
-                            </div>
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Checklists Concluídos</span>
-                              <p className="text-3xl font-black text-emerald-600 mt-1">{ativas.length > 0 ? `${checklistsPct.toFixed(1)}%` : '—'}</p>
-                              <span className="text-[10px] text-slate-400">{concluidas} de {ativas.length} ativas</span>
-                            </div>
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Rotinas Executadas</span>
-                              <p className="text-3xl font-black text-indigo-600 mt-1">{total > 0 ? rotinasExecutadas : '—'}</p>
-                              <span className="text-[10px] text-slate-400">em rota + concluídas</span>
-                            </div>
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Faltas / Atrasos</span>
-                              <p className={`text-3xl font-black mt-1 ${taxaFaltas <= 10 ? 'text-emerald-600' : taxaFaltas <= 25 ? 'text-amber-600' : 'text-rose-600'}`}>{total > 0 ? `${taxaFaltas.toFixed(1)}%` : '—'}</p>
-                              <span className="text-[10px] text-slate-400">{atrasadas} atrasadas · {canceladas} canceladas</span>
-                            </div>
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Devoluções / Ocorrências</span>
-                              <p className={`text-3xl font-black mt-1 ${ocorrencias > 0 ? 'text-rose-600' : 'text-slate-700'}`}>{total > 0 ? ocorrencias : '—'}</p>
-                              <span className="text-[10px] text-slate-400">divergências e reversas</span>
-                            </div>
-                            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Tempo Médio no Cliente</span>
-                              <p className="text-3xl font-black text-cyan-600 mt-1">{fmtTempo(tempoMedioMin)}</p>
-                              <span className="text-[10px] text-slate-400">chegada → saída (real)</span>
-                            </div>
-                          </div>
-
-                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">Custo Agregado × Receita Cliente</h4>
-                            <div className="grid grid-cols-2 gap-6">
-                              <div>
-                                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Receita Cliente</span>
-                                <p className="text-2xl font-black text-blue-600 mt-1">{receitaTotal > 0 ? `R$ ${fmtBRL(receitaTotal)}` : '—'}</p>
-                              </div>
-                              <div>
-                                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Custo Agregado</span>
-                                <p className="text-2xl font-black text-orange-600 mt-1">{custoTotal > 0 ? `R$ ${fmtBRL(custoTotal)}` : '—'}</p>
-                              </div>
-                            </div>
-                            <div className="mt-3 pt-3 border-t flex justify-between items-center text-xs">
-                              <span className="font-semibold text-slate-500">Margem no período</span>
-                              <span className={`font-black ${receitaTotal - custoTotal >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                {receitaTotal > 0 ? (podeVerMargem ? `R$ ${fmtBRL(receitaTotal - custoTotal)}` : "---") : '—'}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">Ranking de Desempenho por Agregado</h4>
-                            {ranking.length === 0 ? (
-                              <p className="text-xs text-slate-400 italic py-4 text-center">Sem dados no período selecionado.</p>
-                            ) : (
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-xs">
-                                  <thead>
-                                    <tr className="text-left text-slate-400 uppercase text-[10px] border-b">
-                                      <th className="py-2 pr-2">#</th>
-                                      <th className="py-2 pr-2">Prestador</th>
-                                      <th className="py-2 pr-2 text-right">Ops</th>
-                                      <th className="py-2 pr-2 text-right">Concluídas</th>
-                                      <th className="py-2 pr-2 text-right">Atrasadas</th>
-                                      <th className="py-2 text-right">Receita</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {ranking.map((r, idx) => (
-                                      <tr key={idx} className="hover:bg-slate-50/70">
-                                        <td className="py-2 pr-2 font-black text-slate-400">{idx + 1}</td>
-                                        <td className="py-2 pr-2 font-bold text-slate-800 truncate max-w-[180px]" title={r.nome}>{r.nome}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-slate-700">{r.total}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-emerald-600">{r.concluidas}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-rose-600">{r.atrasadas}</td>
-                                        <td className="py-2 text-right font-semibold text-blue-600">{r.receita > 0 ? `R$ ${fmtBRL(r.receita)}` : '—'}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
-                              <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Histórico Mensal de Desempenho por Agregado</h4>
-                              <div className="flex items-center gap-1.5">
-                                <Button size="sm" variant="outline" className="h-7 text-[10px] gap-1" onClick={exportarHistoricoCSV}><Download className="w-3 h-3" /> Exportar CSV</Button>
-                                <Button size="sm" variant="outline" className="h-7 text-[10px] gap-1" onClick={exportarHistoricoPDF}><Download className="w-3 h-3" /> Exportar PDF</Button>
-                              </div>
-                            </div>
-                            {historicoMensal.length === 0 ? (
-                              <p className="text-xs text-slate-400 italic py-4 text-center">Sem dados no período selecionado.</p>
-                            ) : (
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-xs">
-                                  <thead>
-                                    <tr className="text-left text-slate-400 uppercase text-[10px] border-b">
-                                      <th className="py-2 pr-2">Agregado</th>
-                                      <th className="py-2 pr-2 text-right">Pontualidade</th>
-                                      <th className="py-2 pr-2 text-right">Presença</th>
-                                      <th className="py-2 pr-2 text-right">Checklists</th>
-                                      <th className="py-2 pr-2 text-right">Rotinas</th>
-                                      <th className="py-2 pr-2 text-right">Ocorr./Devol.</th>
-                                      <th className="py-2 text-right">Nota Média</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {historicoMensal.map((r) => (
-                                      <tr key={r.id} className="hover:bg-slate-50/70">
-                                        <td className="py-2 pr-2 font-bold text-slate-800 truncate max-w-[200px]" title={r.nome}>{r.nome}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-emerald-600">{r.pontualidade === null ? "—" : `${r.pontualidade.toFixed(1)}%`}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-blue-600">{r.presencaPct === null ? "—" : `${r.presencaPct.toFixed(1)}%`}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-indigo-600">{r.checklistPct === null ? "—" : `${r.checklistPct.toFixed(1)}%`}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-slate-700">{r.rotinas}</td>
-                                        <td className="py-2 pr-2 text-right font-semibold text-rose-600">{r.ocorrencias}</td>
-                                        <td className="py-2 text-right font-semibold text-amber-600">{r.nota === null ? "—" : r.nota.toFixed(1)}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </TabsContent>
-
-                  <TabsContent value="graficos" className="data-[state=active]:flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-auto m-0 p-0 bg-slate-50 custom-scrollbar h-full">
-                    {(() => {
-                      // Base REAL da janela analítica (7/30/90/180 dias).
-                      const dados = alocacoesAnaliticas;
-                      const norm = (s?: string) => String(s || "").toLowerCase();
-                      const CONCL = ["concluida", "concluido", "finalizado", "finalizada", "entregue"];
-                      const PEND = ["planejado", "planejada", "aguardando_aceite", "aguardando"];
-                      const CANC = ["cancelada", "cancelado", "recusada"];
-                      const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
-                      const seletorPeriodo = (
-                        <div className="flex items-center gap-1.5">
-                          {[7, 30, 90, 180].map((d) => (
-                            <Button key={d} type="button" size="sm" variant={periodoIndicadores === d ? "default" : "outline"} className={`h-8 text-xs ${periodoIndicadores === d ? "" : "border-slate-200 text-slate-600"}`} onClick={() => setPeriodoIndicadores(d as 7 | 30 | 90 | 180)}>{d}d</Button>
-                          ))}
-                        </div>
-                      );
-                      if (loadingAnaliticos) {
-                        return <div className="flex items-center justify-center h-full text-slate-400 text-sm">Carregando gráficos...</div>;
-                      }
-                      if (dados.length === 0) {
-                        return (
-                          <div className="flex flex-col h-full">
-                            <div className="p-6 pb-0 flex items-center justify-between flex-wrap gap-3">
-                              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Gráficos da Programação</h3>
-                              {seletorPeriodo}
-                            </div>
-                            <div className="flex-1 flex items-center justify-center">
-                              <div className="text-center text-slate-400">
-                                <BarChart3 className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                                <p className="text-sm font-semibold">Nenhum dado no período</p>
-                                <p className="text-xs mt-1">Ajuste o período (7/30/90/180 dias) para visualizar os gráficos.</p>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      const diaMap: Record<string, { dia: string; _ts: number; concluidas: number; pendentes: number; atrasadas: number }> = {};
-                      const receitaDia: Record<string, { dia: string; _ts: number; receita: number; repasse: number }> = {};
-                      dados.forEach((a: any) => {
-                        const dObj = a.data ? new Date(a.data) : null;
-                        const key = dObj ? format(dObj, "dd/MM") : "—";
-                        const ts = dObj ? dObj.getTime() : 0;
-                        if (!diaMap[key]) diaMap[key] = { dia: key, _ts: ts, concluidas: 0, pendentes: 0, atrasadas: 0 };
-                        if (!receitaDia[key]) receitaDia[key] = { dia: key, _ts: ts, receita: 0, repasse: 0 };
-                        const st = norm(a.status);
-                        const isConcl = CONCL.includes(st);
-                        const isPend = PEND.includes(st);
-                        const isPast = dObj ? dObj.getTime() < inicioHoje.getTime() : false;
-                        if (isConcl) diaMap[key].concluidas++;
-                        else if (isPend && isPast) diaMap[key].atrasadas++;
-                        else if (!CANC.includes(st)) diaMap[key].pendentes++;
-                        receitaDia[key].receita += Number(a.receitaCliente) || 0;
-                        receitaDia[key].repasse += Number(a.repasse) || 0;
-                      });
-                      const evolucao = Object.values(diaMap).sort((a, b) => a._ts - b._ts);
-                      const receitaSerie = Object.values(receitaDia).sort((a, b) => a._ts - b._ts);
-
-                      const cliMap: Record<string, number> = {};
-                      dados.forEach((a: any) => { const k = a.clienteNome || "—"; cliMap[k] = (cliMap[k] || 0) + 1; });
-                      const clienteData = Object.entries(cliMap)
-                        .map(([name, qtd]) => ({ name: name.length > 18 ? name.slice(0, 15) + "..." : name, qtd }))
-                        .sort((a, b) => b.qtd - a.qtd)
-                        .slice(0, 10);
-
-                      return (
-                        <div className="p-6 space-y-6 overflow-y-auto h-full">
-                          <div className="flex items-center justify-between flex-wrap gap-3">
-                            <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Gráficos da Programação</h3>
-                            {seletorPeriodo}
-                          </div>
-
-                          <Card>
-                            <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Evolução Diária de Alocações (Concluídas × Pendentes × Atrasadas)</CardTitle></CardHeader>
-                            <CardContent>
-                              <ResponsiveContainer width="100%" height={280}>
-                                <BarChart data={evolucao}>
-                                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                                  <XAxis dataKey="dia" tick={{ fontSize: 11 }} />
-                                  <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-                                  <Tooltip />
-                                  <Legend />
-                                  <Bar dataKey="concluidas" name="Concluídas" stackId="a" fill="#10b981" />
-                                  <Bar dataKey="pendentes" name="Pendentes" stackId="a" fill="#f59e0b" />
-                                  <Bar dataKey="atrasadas" name="Atrasadas" stackId="a" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                                </BarChart>
-                              </ResponsiveContainer>
-                            </CardContent>
-                          </Card>
-
-                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                            <Card>
-                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Distribuição de Alocações por Cliente</CardTitle></CardHeader>
-                              <CardContent>
-                                <ResponsiveContainer width="100%" height={280}>
-                                  <BarChart data={clienteData} layout="vertical">
-                                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                                    <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
-                                    <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 10 }} />
-                                    <Tooltip />
-                                    <Bar dataKey="qtd" name="Alocações" fill="#6366f1" radius={[0, 4, 4, 0]} />
-                                  </BarChart>
-                                </ResponsiveContainer>
-                              </CardContent>
-                            </Card>
-                            <Card>
-                              <CardHeader className="pb-2"><CardTitle className="text-sm font-bold">Receita × Repasse por Período</CardTitle></CardHeader>
-                              <CardContent>
-                                <ResponsiveContainer width="100%" height={280}>
-                                  <LineChart data={receitaSerie}>
-                                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                                    <XAxis dataKey="dia" tick={{ fontSize: 11 }} />
-                                    <YAxis tick={{ fontSize: 11 }} />
-                                    <Tooltip formatter={function(v: number) { return 'R$ ' + v.toLocaleString('pt-BR', { minimumFractionDigits: 2 }); }} />
-                                    <Legend />
-                                    <Line type="monotone" dataKey="receita" name="Receita Cliente" stroke="#3b82f6" strokeWidth={2} dot={false} />
-                                    <Line type="monotone" dataKey="repasse" name="Repasse" stroke="#f97316" strokeWidth={2} dot={false} />
-                                  </LineChart>
-                                </ResponsiveContainer>
-                              </CardContent>
-                            </Card>
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </TabsContent>
-
                 </Tabs>
 </div></div><div className="flex-none bg-white border-t border-slate-200 p-4 z-20 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]"><DialogFooter className="flex flex-wrap justify-between items-center gap-2 sm:justify-between w-full">
               <div className="flex items-center gap-1.5 mr-auto">
@@ -5656,8 +5899,8 @@ export default function EscalaLista() {
 
       {/* Modal Detalhe de Carregamento (Auditoria) */}
       <Dialog open={showCarregamentoDetailModal} onOpenChange={setShowCarregamentoDetailModal}>
-        <DialogContent className="max-w-4xl bg-white border-slate-200 max-h-[90vh] overflow-y-auto rounded-3xl p-6 shadow-2xl">
-          <DialogHeader className="border-b border-slate-100 pb-4">
+        <DialogContent showCloseButton={false} className="max-w-4xl bg-white border-slate-200 max-h-[90vh] overflow-y-auto rounded-3xl p-6 shadow-2xl">
+          <DialogHeader className="border-b border-slate-100 pb-4 flex flex-row items-start justify-between gap-2.5">
             <DialogTitle className="flex items-center gap-4 text-slate-800">
               <div className="w-12 h-12 rounded-2xl bg-orange-500/10 flex items-center justify-center text-orange-600">
                 <Truck className="w-6 h-6" />
@@ -5667,6 +5910,9 @@ export default function EscalaLista() {
                 <span className="text-xs font-semibold text-slate-400 uppercase tracking-widest">{selectedCarregamentoDetail?.clienteNome || "—"}</span>
               </div>
             </DialogTitle>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <DialogCloseButton className="text-slate-500 hover:bg-slate-100 hover:text-slate-800" />
+            </div>
           </DialogHeader>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 py-6">

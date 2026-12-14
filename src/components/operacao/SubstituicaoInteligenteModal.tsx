@@ -5,6 +5,7 @@ import {
   DialogContent,
   DialogTitle,
   DialogDescription,
+  DialogCloseButton,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -406,7 +407,7 @@ export default function SubstituicaoInteligenteModal({ open, onOpenChange, aloca
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl h-[88vh] flex flex-col gap-0 overflow-hidden p-0">
+      <DialogContent showCloseButton={false} className="max-w-3xl h-[88vh] flex flex-col gap-0 overflow-hidden p-0">
         <DialogTitle className="sr-only">Banco de Substitutos Disponíveis</DialogTitle>
         <DialogDescription className="sr-only">
           Prestadores ativos sem conflito de horário, ordenados por aderência.
@@ -420,9 +421,12 @@ export default function SubstituicaoInteligenteModal({ open, onOpenChange, aloca
                 Operação {alocacao.osNumero || alocacao.id} · {dataISOalocacao(alocacao)} · {alocacao.turno || "turno"} · {VEICULO_LABEL[tipoVeiculoAlvo] || tipoVeiculoAlvo || "veículo"}
               </p>
             </div>
-            <Button size="sm" variant="secondary" className="gap-1.5 h-8 text-xs" onClick={carregarCandidatos} disabled={carregando}>
-              <RefreshCw className={`w-3.5 h-3.5 ${carregando ? "animate-spin" : ""}`} /> Atualizar
-            </Button>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <Button size="sm" variant="secondary" className="gap-1.5 h-8 text-xs" onClick={carregarCandidatos} disabled={carregando}>
+                <RefreshCw className={`w-3.5 h-3.5 ${carregando ? "animate-spin" : ""}`} /> Atualizar
+              </Button>
+              <DialogCloseButton className="text-white/85 hover:bg-white/15 hover:text-white" />
+            </div>
           </div>
         </div>
 

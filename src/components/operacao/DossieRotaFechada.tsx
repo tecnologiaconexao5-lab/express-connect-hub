@@ -19,7 +19,7 @@ import {
   Truck,
   Wallet,
 } from "lucide-react";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle, DialogCloseButton } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
@@ -62,6 +62,7 @@ interface PodRota {
   id: string;
   nome_recebedor: string | null;
   documento_recebedor: string | null;
+  receiver_relationship: string | null;
   data_hora_entrega: string | null;
   status: string | null;
   observacao: string | null;
@@ -259,7 +260,7 @@ export default function DossieRotaFechada({
           .order("sequencia", { ascending: true }),
         supabase
           .from("entregas_protocolo")
-          .select("id, nome_recebedor, documento_recebedor, data_hora_entrega, status, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, latitude, longitude, fora_geofence, distancia_parada_metros, justificativa_geofence")
+          .select("id, nome_recebedor, documento_recebedor, receiver_relationship, data_hora_entrega, status, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, latitude, longitude, fora_geofence, distancia_parada_metros, justificativa_geofence")
           .eq("alocacao_id", alocacaoId)
           .order("data_hora_entrega", { ascending: true }),
         supabase
@@ -273,10 +274,31 @@ export default function DossieRotaFechada({
       const alocRow = (alocRes.data || {}) as Record<string, any>;
       const osId = String(osIdInicial || alocRow.ordem_servico_id || "").trim();
 
-      const [kmRes, tempos] = await Promise.all([
+      const [kmRes, tempos, osRes] = await Promise.all([
         osId ? buscarKmEvidenciasDaOS(osId).catch(() => null) : Promise.resolve(null),
         buscarTemposReaisAlocacao(alocacaoId).catch(() => null),
+        osId
+          ? supabase.from("ordens_servico").select("id, numero, cliente, cliente_id, unidade, status").eq("id", osId).maybeSingle()
+          : Promise.resolve({ data: null }),
       ]);
+      const osRow = (osRes?.data || {}) as Record<string, any>;
+
+      // Nome real do Cliente (clientes.nome_fantasia / razao_social) e Unidade.
+      let clienteNome = String(alocRow.cliente_nome || alocacaoRef.current?.clienteNome || alocacaoRef.current?.cliente_nome || "").trim();
+      const clienteId = String(alocRow.cliente_id || alocacaoRef.current?.clienteId || osRow.cliente_id || "").trim();
+      if (clienteId && (!clienteNome || clienteNome === "—")) {
+        const { data: cliRow } = await supabase
+          .from("clientes")
+          .select("nome_fantasia, razao_social")
+          .eq("id", clienteId)
+          .maybeSingle();
+        const nomeCli = (cliRow as any)?.nome_fantasia || (cliRow as any)?.razao_social;
+        if (nomeCli) clienteNome = String(nomeCli);
+      }
+      if (!clienteNome) clienteNome = String(osRow.cliente || "—");
+      const unidade = String(
+        osRow.unidade || alocRow.metadata?.unidade || alocRow.metadata?.unidade_carregamento || alocacaoRef.current?.unidade || "—",
+      );
 
       const kmAloc = (kmRes?.alocacoes || []).find((a) => a.alocacao_id === alocacaoId) || kmRes?.alocacoes?.[0] || null;
 
@@ -285,6 +307,7 @@ export default function DossieRotaFechada({
           id: String(p.id),
           nome_recebedor: (p.nome_recebedor as string) || null,
           documento_recebedor: (p.documento_recebedor as string) || null,
+          receiver_relationship: (p.receiver_relationship as string) || null,
           data_hora_entrega: (p.data_hora_entrega as string) || null,
           status: (p.status as string) || null,
           observacao: (p.observacao as string) || null,
@@ -310,7 +333,7 @@ export default function DossieRotaFechada({
       ]);
 
       setDados({
-        aloc: { ...(alocacaoRef.current || {}), ...alocRow },
+        aloc: { ...(alocacaoRef.current || {}), ...alocRow, clienteNome, unidade },
         paradas: ((paradasRes.data || []) as Record<string, unknown>[]).map((p) => ({
           id: String(p.id),
           sequencia: Number(p.sequencia) || 0,
@@ -337,7 +360,7 @@ export default function DossieRotaFechada({
         midiasExtras: { chegada: chegadaResolvida, coleta: coletaResolvida, veiculo: veiculoResolvido },
       });
     } catch (e) {
-      console.error("[DossieRotaFechada] Falha ao carregar dossiê:", e);
+      console.error("[RelatorioExecutivo] Falha ao carregar relatório executivo:", e);
     } finally {
       setCarregando(false);
     }
@@ -351,7 +374,7 @@ export default function DossieRotaFechada({
     void carregar();
   }, [alocacaoId, carregar]);
 
-  // Realtime: qualquer ação do App atualiza o dossiê aberto.
+  // Realtime: qualquer ação do App atualiza o Relatório Executivo aberto.
   useEffect(() => {
     if (!alocacaoId || (!embedded && !open)) return;
     const agendar = () => {
@@ -396,6 +419,7 @@ export default function DossieRotaFechada({
       Number(aloc.valor_prestador ?? meta.totals?.prestador?.total ?? aloc.valor_repasse ?? 0) || 0;
     return {
       cliente: aloc.clienteNome || aloc.cliente_nome || meta.clienteNome || "—",
+      unidade: aloc.unidade || meta.unidade || meta.unidade_carregamento || "—",
       prestador: aloc.prestadorNome || meta.prestadorNome || "—",
       placa: aloc.placa || aloc.prestadorVeiculo?.placa || "—",
       veiculo: aloc.tipo_veiculo || aloc.prestadorVeiculo?.tipo_veiculo || null,
@@ -457,7 +481,7 @@ export default function DossieRotaFechada({
       doc.rect(0, 0, pageW, 24, "F");
       doc.setTextColor(255, 255, 255);
       doc.setFontSize(14);
-      doc.text("CONEXÃO EXPRESS — Dossiê da Rota", 14, 12);
+      doc.text("CONEXÃO EXPRESS — Relatório Executivo da Operação", 14, 12);
       doc.setFontSize(9);
       doc.text(`Gerado em ${new Date().toLocaleString("pt-BR")}`, 14, 18);
       doc.setTextColor(30, 41, 59);
@@ -476,7 +500,7 @@ export default function DossieRotaFechada({
 
       linha("RESUMO OPERACIONAL E FINANCEIRO", 12, true);
       if (codigoAlocacao) linha(`Código da Alocação: ${codigoAlocacao}`);
-      linha(`Cliente: ${resumo.cliente}`);
+      linha(`Cliente: ${resumo.cliente}   ·   Unidade: ${resumo.unidade}`);
       linha(`Prestador: ${resumo.prestador}   ·   Placa: ${resumo.placa}`);
       linha(`Romaneio/OC: ${resumo.romaneio}   ·   Status: ${obterLabelStatus(resumo.status)}`);
       linha(`Origem: ${resumo.origem}`);
@@ -567,11 +591,11 @@ export default function DossieRotaFechada({
         }
       }
 
-      doc.save(`dossie-rota-${String(resumo.romaneio || alocacaoId).replace(/[^\w.-]+/g, "-")}.pdf`);
-      toast.success("Dossiê PDF da rota gerado.");
+      doc.save(`relatorio-executivo-operacao-${String(resumo.romaneio || codigoAlocacao || alocacaoId).replace(/[^\w.-]+/g, "-")}.pdf`);
+      toast.success("Relatório Executivo PDF gerado.");
     } catch (e) {
-      console.error("[DossieRotaFechada] Erro ao gerar PDF:", e);
-      toast.error("Não foi possível gerar o Dossiê PDF.");
+      console.error("[RelatorioExecutivo] Erro ao gerar PDF:", e);
+      toast.error("Não foi possível gerar o Relatório Executivo PDF.");
     } finally {
       setGerandoPdf(false);
     }
@@ -585,32 +609,35 @@ export default function DossieRotaFechada({
             <FileCheck2 className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-sm font-extrabold text-slate-800">Dossiê Completo da Rota</p>
+            <p className="text-sm font-extrabold text-slate-800">Relatório Executivo da Operação</p>
             <p className="text-[11px] text-slate-500">
-              {codigoAlocacao ? `${codigoAlocacao} · ` : ""}{resumo.cliente} · {resumo.placa} · {obterLabelStatus(resumo.status)}
+              {codigoAlocacao ? `${codigoAlocacao} · ` : ""}{resumo.cliente} · Unidade {resumo.unidade} · {resumo.placa} · {obterLabelStatus(resumo.status)}
             </p>
           </div>
         </div>
-        <Button size="sm" className="h-8 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700" onClick={gerarPdf} disabled={gerandoPdf || !dados}>
-          {gerandoPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-          Gerar Dossiê PDF da Rota
-        </Button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <Button size="sm" className="h-8 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700" onClick={gerarPdf} disabled={gerandoPdf || !dados}>
+            {gerandoPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            Exportar Relatório PDF
+          </Button>
+          {!embedded && <DialogCloseButton className="text-slate-500 hover:bg-slate-100 hover:text-slate-800" />}
+        </div>
       </div>
 
       <div className="space-y-4 bg-slate-50 p-5">
         {carregando && !dados ? (
           <div className="flex items-center justify-center py-16 text-slate-500">
-            <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Carregando dossiê...
+            <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Carregando relatório executivo...
           </div>
         ) : !dados ? (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
-            Salve a alocação para visualizar o dossiê da rota.
+            Salve a alocação para visualizar o Relatório Executivo da Operação.
           </div>
         ) : (
           <>
             {/* Resumo operacional e financeiro */}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <CardResumo titulo="Cliente" valor={resumo.cliente} icone={<Truck className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Cliente / Unidade" valor={`${resumo.cliente} · ${resumo.unidade}`} icone={<Truck className="h-3.5 w-3.5" />} />
               <CardResumo titulo="Romaneio / OC" valor={String(resumo.romaneio)} icone={<FileCheck2 className="h-3.5 w-3.5" />} />
               <CardResumo titulo="Paradas" valor={`${resumo.entregues} entregues · ${resumo.pendentes} pendentes · ${resumo.devolvidas} devolvidas`} icone={<Package className="h-3.5 w-3.5" />} />
               <CardResumo titulo="Status" valor={obterLabelStatus(resumo.status)} icone={<CheckCircle2 className="h-3.5 w-3.5" />} />
@@ -737,9 +764,10 @@ export default function DossieRotaFechada({
                           </p>
                         )}
 
-                        <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] md:grid-cols-4">
+                        <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] md:grid-cols-5">
                           <InfoPequena label="Recebedor" valor={pod?.nome_recebedor || "—"} />
                           <InfoPequena label="RG/CPF" valor={pod?.documento_recebedor || "—"} />
+                          <InfoPequena label="Vínculo" valor={pod?.receiver_relationship || "—"} />
                           <InfoPequena label="Data/Hora" valor={pod?.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")} />
                           <InfoPequena
                             label="Coordenadas"
@@ -796,22 +824,58 @@ export default function DossieRotaFechada({
                             </Badge>
                           )}
                           {pod?.foto_canhoto_url && (
-                            <Button size="sm" variant="outline" className="h-6 gap-1 text-[10px]" onClick={() => setLightboxUrl(pod.foto_canhoto_url)}>
-                              <FileCheck2 className="h-3 w-3" /> Canhoto
-                            </Button>
-                          )}
-                          {pod?.assinatura_url && (
-                            <Button size="sm" variant="outline" className="h-6 gap-1 text-[10px]" onClick={() => setLightboxUrl(pod.assinatura_url)}>
-                              <Signature className="h-3 w-3" /> Assinatura
-                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => setLightboxUrl(pod.foto_canhoto_url)}
+                              className="overflow-hidden rounded border border-slate-200 hover:opacity-80"
+                              title="Canhoto / NF Assinada"
+                            >
+                              <img src={pod.foto_canhoto_url} alt="Canhoto" className="h-14 w-20 object-cover" loading="lazy" />
+                            </button>
                           )}
                           {pod?.foto_entrega_url && (
-                            <Button size="sm" variant="outline" className="h-6 gap-1 text-[10px]" onClick={() => setLightboxUrl(pod.foto_entrega_url)}>
-                              <Camera className="h-3 w-3" /> Foto
-                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => setLightboxUrl(pod.foto_entrega_url)}
+                              className="overflow-hidden rounded border border-slate-200 hover:opacity-80"
+                              title="Foto da Entrega / Local"
+                            >
+                              <img src={pod.foto_entrega_url} alt="Foto da Entrega" className="h-14 w-20 object-cover" loading="lazy" />
+                            </button>
                           )}
-                          {pod?.observacao && <span className="text-[10px] text-slate-500">{pod.observacao}</span>}
                         </div>
+                        {pod?.assinatura_url && (
+                          <div className="mt-2 inline-block rounded-lg border border-slate-200 bg-white p-2">
+                            <p className="mb-1 flex items-center gap-1 text-[9px] font-black uppercase text-slate-500">
+                              <Signature className="h-3 w-3" /> Assinatura Digital do Recebedor
+                            </p>
+                            <button type="button" onClick={() => setLightboxUrl(pod.assinatura_url)} title="Ampliar assinatura">
+                              <img
+                                src={pod.assinatura_url}
+                                alt="Assinatura Digital do Recebedor"
+                                className="h-24 max-w-[260px] object-contain rounded bg-white"
+                                loading="lazy"
+                              />
+                            </button>
+                            <p className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[9px] font-semibold text-slate-500">
+                              <span>{pod.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")}</span>
+                              <span className="font-mono">
+                                {pod.latitude != null && pod.longitude != null
+                                  ? `${Number(pod.latitude).toFixed(5)}, ${Number(pod.longitude).toFixed(5)}`
+                                  : p.latitude != null && p.longitude != null
+                                    ? `${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}`
+                                    : "GPS —"}
+                              </span>
+                            </p>
+                          </div>
+                        )}
+                        {st === "devolvida" && (
+                          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-800">
+                            <p className="font-black uppercase text-amber-700">Comprovante de Devolução</p>
+                            <p className="mt-0.5">Motivo: {pod?.observacao || p.ocorrencia || p.status || "Devolução registrada"}</p>
+                          </div>
+                        )}
+                        {pod?.observacao && st !== "devolvida" && <p className="mt-1 text-[10px] text-slate-500">{pod.observacao}</p>}
                       </div>
                     );
                   })}
@@ -845,8 +909,8 @@ export default function DossieRotaFechada({
   if (embedded) return conteudo;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[92vh] w-[96vw] max-w-[1200px] flex-col overflow-hidden rounded-2xl p-0" aria-describedby={undefined}>
-        <DialogTitle className="sr-only">Dossiê Completo da Rota</DialogTitle>
+      <DialogContent showCloseButton={false} className="flex h-[92vh] w-[96vw] max-w-[1200px] flex-col overflow-hidden rounded-2xl p-0" aria-describedby={undefined}>
+        <DialogTitle className="sr-only">Relatório Executivo da Operação</DialogTitle>
         <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">{conteudo}</div>
       </DialogContent>
     </Dialog>

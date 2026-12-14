@@ -543,23 +543,46 @@ export function drawInfoBlock(
   const leftFields = fields.filter((f) => f.col !== "right");
   const rightFields = fields.filter((f) => f.col === "right");
 
+  // Mede o maior rótulo de cada coluna para que o valor nunca sobreponha o rótulo.
+  doc.setFontSize(7);
+  doc.setFont("helvetica", "normal");
+  const maxLeftLabelW = leftFields.reduce(
+    (max, f) => Math.max(max, doc.getTextWidth(`${f.label}: `)),
+    0,
+  );
+  const maxRightLabelW = rightFields.reduce(
+    (max, f) => Math.max(max, doc.getTextWidth(`${f.label}: `)),
+    0,
+  );
+
   leftFields.forEach((f, i) => {
+    const lineY = fieldY + 4 + i * lineHeight;
+    const valueX = x + padding + maxLeftLabelW + 1;
+    const colLimit = rightFields.length > 0 ? x + w / 2 - padding : x + w - padding;
     doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-    doc.text(f.label + ":", x + padding, fieldY + 4 + i * lineHeight);
+    doc.setFont("helvetica", "normal");
+    doc.text(`${f.label}:`, x + padding, lineY);
     doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
     doc.setFont("helvetica", "bold");
-    const labelW = doc.getTextWidth(f.label + ": ");
-    doc.text(f.value, x + padding + labelW + 1, fieldY + 4 + i * lineHeight);
+    const valor = String(f.value ?? "");
+    const valorAjustado = doc.splitTextToSize(valor, Math.max(12, colLimit - valueX))[0] || "";
+    doc.text(valorAjustado, valueX, lineY);
     doc.setFont("helvetica", "normal");
   });
 
   rightFields.forEach((f, i) => {
+    const lineY = fieldY + 4 + i * lineHeight;
+    const labelX = x + w / 2;
+    const valueX = labelX + maxRightLabelW + 1;
+    const colLimit = x + w - padding;
     doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-    doc.text(f.label + ":", x + w / 2, fieldY + 4 + i * lineHeight);
+    doc.setFont("helvetica", "normal");
+    doc.text(`${f.label}:`, labelX, lineY);
     doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
     doc.setFont("helvetica", "bold");
-    const labelW = doc.getTextWidth(f.label + ": ");
-    doc.text(f.value, x + w / 2 + labelW + 1, fieldY + 4 + i * lineHeight);
+    const valor = String(f.value ?? "");
+    const valorAjustado = doc.splitTextToSize(valor, Math.max(12, colLimit - valueX))[0] || "";
+    doc.text(valorAjustado, valueX, lineY);
     doc.setFont("helvetica", "normal");
   });
 
