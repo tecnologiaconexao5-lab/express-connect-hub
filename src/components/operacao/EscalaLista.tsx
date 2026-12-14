@@ -326,8 +326,95 @@ function mapAlocacaoRow(r: any) {
     repasse: Number(meta.totals?.prestador?.total ?? r.valor_total ?? total ?? 0),
     kmRodados: Number(r.km_realizados ?? meta.km?.rodados ?? Math.max((Number(meta.kmFinal) || 0) - (Number(meta.kmInicial) || 0), 0)),
     totals: { valorBase, totalAdicionais: adicionais, totalDescontos: descontoPrestador, total },
+    // Roteiro & Paradas persistido (reabertura do modal).
+    enderecoOrigem: r.endereco_origem || meta.endereco_origem || null,
+    enderecos: Array.isArray(r.enderecos) ? r.enderecos : (Array.isArray(meta.enderecos) ? meta.enderecos : []),
+    modalidade: r.modalidade || meta.modalidade || null,
+    romaneioCliente: r.romaneio_cliente || meta.romaneio_cliente || meta.numeroOC || "",
+    valorCliente: Number(r.valor_cliente ?? meta.totals?.cliente?.total ?? 0),
+    valorPrestador: Number(r.valor_prestador ?? r.valor_total ?? meta.totals?.prestador?.total ?? 0),
+    totalParadas: Number(r.total_paradas ?? 0),
     metadata: meta,
   };
+}
+
+function numeroOuNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** A linha "coleta" sintética representa a Origem do Cliente (fora da grade). */
+function paradaRotaEhOrigemSintetica(p: any): boolean {
+  if (!p) return false;
+  if (String(p.tipo || "").toLowerCase() !== "coleta") return false;
+  const dest = String(p.destinatario || p.cliente_nome || "").trim().toLowerCase();
+  if (dest === "origem do cliente") return true;
+  const meta = (p.metadata || {}) as Record<string, unknown>;
+  return meta.tipo_parada === "coleta" || meta.origem_importacao === "programacao_operacional";
+}
+
+function mapearParadasSalvasParaGrade(paradasSalvas: any[], alocacaoId: string): RomaneioParada[] {
+  const ordenadas = [...paradasSalvas].sort((a, b) => Number(a.sequencia || 0) - Number(b.sequencia || 0));
+  return ordenadas.map((p: any, idx: number) => {
+    const pin = p?.metadata?.pin_entrega || p?.pin_entrega || "";
+    return {
+      id: `rota-${alocacaoId}-${p?.id || idx}`,
+      sequencia: idx + 1,
+      numero_nota: p?.numero_nota || p?.nota_fiscal || "",
+      numero_pedido: p?.numero_pedido || p?.pedido || "",
+      destinatario: p?.destinatario || p?.cliente_nome || "",
+      endereco: p?.logradouro || p?.endereco || "",
+      numero: p?.numero || "",
+      complemento: p?.complemento || "",
+      bairro: p?.bairro || "",
+      cep: p?.cep || "",
+      cidade: p?.cidade || "",
+      uf: p?.uf || "",
+      volumes: Number(p?.volumes || 0),
+      peso_kg: Number(p?.peso || 0),
+      valor_nf: Number(p?.valor_nf || 0),
+      distancia_km: Number(p?.distancia_km || 0),
+      frete_item: Number(p?.frete_item || 0),
+      observacao: p?.observacoes || p?.observacao || "",
+      latitude: numeroOuNull(p?.latitude),
+      longitude: numeroOuNull(p?.longitude),
+      ...(pin ? { pin_entrega: String(pin) } : {}),
+    };
+  });
+}
+
+function origemAlocacaoExistente(existing: any): OrigemCliente | null {
+  const direta = existing?.enderecoOrigem;
+  if (direta && typeof direta === "object" && (direta.logradouro || direta.cidade || direta.cep)) {
+    return {
+      cep: direta.cep || "",
+      logradouro: direta.logradouro || "",
+      numero: direta.numero || "",
+      complemento: direta.complemento || "",
+      bairro: direta.bairro || "",
+      cidade: direta.cidade || "",
+      uf: direta.uf || "",
+      latitude: numeroOuNull(direta.latitude),
+      longitude: numeroOuNull(direta.longitude),
+    };
+  }
+  const lista = Array.isArray(existing?.enderecos) ? existing.enderecos : [];
+  const coleta = lista.find((e: any) => e && String(e.tipo || "").toLowerCase() === "coleta");
+  if (coleta && (coleta.logradouro || coleta.cidade || coleta.cep)) {
+    return {
+      cep: coleta.cep || "",
+      logradouro: coleta.logradouro || "",
+      numero: coleta.numero || "",
+      complemento: coleta.complemento || "",
+      bairro: coleta.bairro || "",
+      cidade: coleta.cidade || "",
+      uf: coleta.uf || "",
+      latitude: numeroOuNull(coleta.latitude),
+      longitude: numeroOuNull(coleta.longitude),
+    };
+  }
+  return null;
 }
 
 export default function EscalaLista() {
@@ -414,6 +501,10 @@ export default function EscalaLista() {
   const [origemCliente, setOrigemCliente] = useState<OrigemCliente | null>(null);
   const [roteiroParadas, setRoteiroParadas] = useState<RomaneioParada[]>([]);
   const [roteiroCabecalho, setRoteiroCabecalho] = useState<RomaneioCabecalho>(cabecalhoVazio());
+  const [carregandoParadasModal, setCarregandoParadasModal] = useState(false);
+  const paradasReqSeqRef = useRef(0);
+  const origemSalvaParaModalRef = useRef<OrigemCliente | null>(null);
+  const origemSalvaClienteRef = useRef<string>("");
   const [statusOperacional, setStatusOperacional] = useState("planejado");
   const [observacaoOperacional, setObservacaoOperacional] = useState("");
   // Tempos operacionais começam VAZIOS — só exibem valores reais (metadata/App).
@@ -450,6 +541,16 @@ export default function EscalaLista() {
       setOrigemCliente(null);
       return () => { ativo = false; };
     }
+    // Reabertura de alocação existente: preserva a origem salva em vez de
+    // sobrescrevê-la com o endereço padrão do cadastro do cliente.
+    if (origemSalvaParaModalRef.current && origemSalvaClienteRef.current === novoClienteId) {
+      setOrigemCliente(origemSalvaParaModalRef.current);
+      origemSalvaParaModalRef.current = null;
+      origemSalvaClienteRef.current = "";
+      return () => { ativo = false; };
+    }
+    origemSalvaParaModalRef.current = null;
+    origemSalvaClienteRef.current = "";
     (async () => {
       const { data } = await supabase
         .from("clientes")
@@ -842,7 +943,7 @@ export default function EscalaLista() {
             id, data_escala, status, status_pagamento, turno, tipo_veiculo, placa, codigo_alocacao,
             valor_fixo, valor_frete, valor_pedagio, valor_combustivel, valor_ajudante,
             valor_adicional, valor_desconto, valor_desconto_prestador, valor_total, km_realizados, metadata, observacoes,
-            origem, destino,
+            origem, destino, modalidade, enderecos, total_paradas, romaneio_cliente, valor_cliente, valor_prestador, endereco_origem,
             prestador_id, cliente_id, ordem_servico_id,
             prestadores!prestador_id!left(id, nome_completo, regiao_principal),
             clientes!cliente_id!left(id, nome_fantasia),
@@ -872,6 +973,54 @@ export default function EscalaLista() {
       }
     }, []);
 
+  // Carrega automaticamente as paradas gravadas em rota_paradas para a grade
+  // do Roteiro & Paradas (reabertura de alocação existente).
+  const carregarParadasDaAlocacao = useCallback(async (alocacaoId: string) => {
+    if (!alocacaoId) {
+      setRoteiroParadas([]);
+      setCarregandoParadasModal(false);
+      return;
+    }
+    const req = ++paradasReqSeqRef.current;
+    setCarregandoParadasModal(true);
+    try {
+      const { data: paradasSalvas, error } = await supabase
+        .from("rota_paradas")
+        .select("*")
+        .eq("alocacao_id", alocacaoId)
+        .order("sequencia", { ascending: true });
+      if (req !== paradasReqSeqRef.current) return;
+      if (error) {
+        console.warn("[Escala] Falha ao carregar paradas da alocação:", error.message);
+        return;
+      }
+      const rows = (paradasSalvas || []) as any[];
+      const origemRow = rows.find(paradaRotaEhOrigemSintetica);
+      const entregas = rows.filter((p) => !paradaRotaEhOrigemSintetica(p));
+      setRoteiroParadas(mapearParadasSalvasParaGrade(entregas, alocacaoId));
+      if (origemRow) {
+        const origem: OrigemCliente = {
+          cep: origemRow.cep || "",
+          logradouro: origemRow.logradouro || origemRow.endereco || "",
+          numero: origemRow.numero || "",
+          complemento: origemRow.complemento || "",
+          bairro: origemRow.bairro || "",
+          cidade: origemRow.cidade || "",
+          uf: origemRow.uf || "",
+          latitude: numeroOuNull(origemRow.latitude),
+          longitude: numeroOuNull(origemRow.longitude),
+        };
+        if (origem.logradouro || origem.cidade || origem.cep) setOrigemCliente(origem);
+      }
+    } catch (e) {
+      if (req === paradasReqSeqRef.current) {
+        console.warn("[Escala] Falha ao carregar paradas da alocação:", e);
+      }
+    } finally {
+      if (req === paradasReqSeqRef.current) setCarregandoParadasModal(false);
+    }
+  }, []);
+
   // Recarrega somente os dados do modal aberto (paradas, tempos reais e KM do App).
   const recarregarModalTempoReal = useCallback(async (alocacaoId: string) => {
     if (!alocacaoId) return;
@@ -879,34 +1028,15 @@ export default function EscalaLista() {
       const [{ data: paradasSalvas }, tempos, { data: alocRow }] = await Promise.all([
         supabase
           .from("rota_paradas")
-          .select("sequencia, tipo, destinatario, cliente_nome, endereco, logradouro, numero, complemento, bairro, cidade, uf, cep, volumes, peso, numero_nota, numero_pedido, valor_nf, distancia_km, frete_item, observacoes, status, data_hora")
+          .select("*")
           .eq("alocacao_id", alocacaoId)
           .order("sequencia", { ascending: true }),
         buscarTemposReaisAlocacao(alocacaoId).catch(() => null),
         supabase.from("alocacoes_escala").select("km_realizados, metadata, status").eq("id", alocacaoId).maybeSingle(),
       ]);
       if (paradasSalvas) {
-        const entregas = (paradasSalvas as any[]).filter((p) => (p.tipo || "entrega") !== "coleta");
-        setRoteiroParadas(entregas.map((p: any, idx: number) => ({
-          id: `rota-${alocacaoId}-${idx}`,
-          sequencia: idx + 1,
-          numero_nota: p.numero_nota || "",
-          numero_pedido: p.numero_pedido || "",
-          destinatario: p.destinatario || p.cliente_nome || "",
-          endereco: p.logradouro || p.endereco || "",
-          numero: p.numero || "",
-          complemento: p.complemento || "",
-          bairro: p.bairro || "",
-          cep: p.cep || "",
-          cidade: p.cidade || "",
-          uf: p.uf || "",
-          volumes: Number(p.volumes || 0),
-          peso_kg: Number(p.peso || 0),
-          valor_nf: Number(p.valor_nf || 0),
-          distancia_km: Number(p.distancia_km || 0),
-          frete_item: Number(p.frete_item || 0),
-          observacao: p.observacoes || "",
-        })));
+        const entregas = (paradasSalvas as any[]).filter((p) => !paradaRotaEhOrigemSintetica(p));
+        setRoteiroParadas(mapearParadasSalvasParaGrade(entregas, alocacaoId));
       }
       if (tempos) setTemposReais(tempos);
       const meta = ((alocRow as any)?.metadata || {}) as Record<string, any>;
@@ -918,6 +1048,12 @@ export default function EscalaLista() {
       console.warn("[Escala] Falha ao atualizar modal em tempo real:", e);
     }
   }, []);
+
+  // Ao abrir uma alocação existente, preenche a grade com as paradas salvas.
+  useEffect(() => {
+    if (!modalOpen || !modalAlocacaoId) return;
+    void carregarParadasDaAlocacao(modalAlocacaoId);
+  }, [modalOpen, modalAlocacaoId, carregarParadasDaAlocacao]);
 
   // Realtime: ações do App (status, paradas, PODs, KM, alertas) sem recarregar a página.
   useEffect(() => {
@@ -959,7 +1095,7 @@ export default function EscalaLista() {
           id, data_escala, status, status_pagamento, turno, tipo_veiculo, placa,
           valor_fixo, valor_frete, valor_pedagio, valor_combustivel, valor_ajudante,
           valor_adicional, valor_desconto, valor_desconto_prestador, valor_total, km_realizados, metadata, observacoes,
-          origem, destino,
+          origem, destino, modalidade, enderecos, total_paradas, romaneio_cliente, valor_cliente, valor_prestador, endereco_origem,
           prestador_id, cliente_id, ordem_servico_id,
           prestadores!prestador_id!left(id, nome_completo, regiao_principal),
           clientes!cliente_id!left(id, nome_fantasia),
@@ -1418,40 +1554,25 @@ export default function EscalaLista() {
       // A31-H — tempos REAIS derivados dos eventos do App (fonte única eventos_oficiais)
       if (existing.id && typeof existing.id === 'string' && existing.id.includes('-')) {
         buscarTemposReaisAlocacao(existing.id).then((t) => { if (t) setTemposReais(t); });
-        // Carrega o roteiro salvo (rota_paradas) para reabrir/editar.
-        supabase
-          .from("rota_paradas")
-          .select("sequencia, tipo, destinatario, cliente_nome, endereco, logradouro, numero, complemento, bairro, cidade, uf, cep, volumes, peso, numero_nota, numero_pedido, valor_nf, distancia_km, frete_item, observacoes")
-          .eq("alocacao_id", existing.id)
-          .order("sequencia", { ascending: true })
-          .then(({ data: paradasSalvas }) => {
-            if (!paradasSalvas || paradasSalvas.length === 0) {
-              setRoteiroParadas([]);
-              return;
-            }
-            const entregas = paradasSalvas.filter((p) => (p.tipo || "entrega") !== "coleta");
-            setRoteiroParadas(entregas.map((p, idx) => ({
-              id: `rota-${existing.id}-${idx}`,
-              sequencia: idx + 1,
-              numero_nota: p.numero_nota || "",
-              numero_pedido: p.numero_pedido || "",
-              destinatario: p.destinatario || p.cliente_nome || "",
-              endereco: p.logradouro || p.endereco || "",
-              numero: p.numero || "",
-              complemento: p.complemento || "",
-              bairro: p.bairro || "",
-              cep: p.cep || "",
-              cidade: p.cidade || "",
-              uf: p.uf || "",
-              volumes: Number(p.volumes || 0),
-              peso_kg: Number(p.peso || 0),
-              valor_nf: Number(p.valor_nf || 0),
-              distancia_km: Number(p.distancia_km || 0),
-              frete_item: Number(p.frete_item || 0),
-              observacao: p.observacoes || "",
-            })));
-          });
       }
+      // Origem persistida (endereco_origem/enderecos) preservada na reabertura.
+      const origemSalva = origemAlocacaoExistente(existing);
+      if (origemSalva) {
+        origemSalvaParaModalRef.current = origemSalva;
+        origemSalvaClienteRef.current = existing.clienteId || "";
+        setOrigemCliente(origemSalva);
+      } else {
+        origemSalvaParaModalRef.current = null;
+        origemSalvaClienteRef.current = "";
+        setOrigemCliente(null);
+      }
+      setRoteiroCabecalho({
+        numero_romaneio: existing.romaneioCliente || existing.metadata?.numeroOC || "",
+        data: existing.data ? String(existing.data).split("T")[0] : "",
+        veiculo_placa: existing.prestadorVeiculo?.placa || "",
+        km_total: Number(existing.kmRodados || 0),
+        valor_frete_cliente: Number(existing.valorCliente || 0),
+      });
       setNovoPrestadorId(existing.prestadorId);
       setNovoPrestadorNome(existing.prestadorNome || "");
       setNovoClienteId(existing.clienteId || "");
@@ -1532,6 +1653,10 @@ export default function EscalaLista() {
       setRoteiroParadas([]);
       setRoteiroCabecalho(cabecalhoVazio());
       setOrigemCliente(null);
+      origemSalvaParaModalRef.current = null;
+      origemSalvaClienteRef.current = "";
+      paradasReqSeqRef.current++;
+      setCarregandoParadasModal(false);
       setRegrasApp({ ...REGRAS_EXECUCAO_APP_PADRAO });
       setNovoTurno("integral");
       setNovoTipo("reserva");
@@ -1778,7 +1903,7 @@ export default function EscalaLista() {
     }
   };
 
-  const handleCreateReserva = async () => {
+  const handleCreateReserva = async (opts?: { despacharParaApp?: boolean }) => {
     if (!novoPrestadorId) {
       return toast.error("Selecione um prestador obrigatório.");
     }
@@ -2121,6 +2246,8 @@ export default function EscalaLista() {
       km_realizados: payload.km_realizados
     });
 
+    let alocacaoIdSalva =
+      existing?.id && typeof existing.id === 'string' && existing.id.includes('-') ? existing.id : "";
     try {
       setIsSaving(true);
 
@@ -2136,6 +2263,7 @@ export default function EscalaLista() {
           console.error('[Escala] Erro ao atualizar:', resultado.erro);
           return; // NÃO fechar modal
         }
+        alocacaoIdSalva = String((resultado.dados as { id?: string } | undefined)?.id || existing.id || alocacaoIdSalva);
         toast.success("Alocação atualizada com sucesso!");
       } else {
         // CREATE
@@ -2145,6 +2273,7 @@ export default function EscalaLista() {
           console.error('[Escala] Erro ao criar:', resultado.erro);
           return; // NÃO fechar modal
         }
+        alocacaoIdSalva = String((resultado.dados as { id?: string } | undefined)?.id || "");
 
         // PROMPT A — Recorrência na Semana: replica a escala nos dias marcados,
         // validando conflito de prestador/placa em CADA dia antes de criar.
@@ -2219,8 +2348,10 @@ export default function EscalaLista() {
       }
 
       // Roteiro & Paradas — grava rota_paradas + atualiza a alocação + notifica o App.
+      // Executado automaticamente em "Salvar na Grade" e "Despachar para App",
+      // independentemente de o operador ter clicado em "Aplicar Paradas".
       if (roteiroParadas.length > 0 || origemCliente) {
-        let alocacaoIdSalva = existing?.id || "";
+        if (!alocacaoIdSalva && modalAlocacaoId) alocacaoIdSalva = modalAlocacaoId;
         if (!alocacaoIdSalva) {
           const { data: novaAloc } = await supabase
             .from("alocacoes_escala")
@@ -2232,7 +2363,9 @@ export default function EscalaLista() {
             .maybeSingle();
           alocacaoIdSalva = (novaAloc as { id?: string } | null)?.id || "";
         }
-        if (alocacaoIdSalva) {
+        if (!alocacaoIdSalva) {
+          toast.warning("Alocação salva, mas não foi possível localizar o registro para persistir as paradas.");
+        } else {
           const resultadoRoteiro = await salvarRoteiroDaAlocacao({
             alocacaoId: alocacaoIdSalva,
             osId: novaOSId || null,
@@ -2244,7 +2377,8 @@ export default function EscalaLista() {
             modalidade: roteiroParadas.length > 1 ? "roteiro_ecommerce" : "programacao_dedicada",
             valorCliente: roteiroCabecalho.valor_frete_cliente > 0 ? roteiroCabecalho.valor_frete_cliente : totals.cliente.total,
             valorPrestador: totals.prestador.total,
-            notificarMotorista: regrasApp.disponibilizar_app,
+            // "Despachar para App" sempre avisa o motorista; salvar respeita a regra.
+            notificarMotorista: opts?.despacharParaApp ? true : regrasApp.disponibilizar_app,
             exigirPinEntrega: regrasApp.exigir_pin_entrega,
           });
           if (!resultadoRoteiro.sucesso) {
@@ -4433,6 +4567,7 @@ export default function EscalaLista() {
                     if (resumo) setNovaOrigem(resumo);
                   }}
                   paradas={roteiroParadas}
+                  carregandoParadas={carregandoParadasModal}
                   onParadasChange={setRoteiroParadas}
                   cabecalho={roteiroCabecalho}
                   onCabecalhoChange={(cab) => {
@@ -5501,7 +5636,7 @@ export default function EscalaLista() {
                     toast.error("Defina a Origem do Cliente (Local de Coleta) antes de despachar para o App.");
                     return;
                   }
-                  void handleCreateReserva();
+                  void handleCreateReserva({ despacharParaApp: true });
                 }}
               >
                 <Smartphone className="w-4 h-4"/> Despachar para App
@@ -5515,7 +5650,7 @@ export default function EscalaLista() {
               >
                 <MessageCircle className="w-4 h-4"/> Avisar Retorno
               </Button>
-              <Button onClick={handleCreateReserva} disabled={isSaving}>
+              <Button onClick={() => void handleCreateReserva()} disabled={isSaving}>
                 {isSaving ? "Salvando..." : "Salvar na Grade"}
               </Button>
             </DialogFooter></div>

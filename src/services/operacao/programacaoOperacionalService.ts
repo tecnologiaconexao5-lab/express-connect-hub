@@ -107,7 +107,6 @@ export function romaneioParadaParaRotaParada(
   roteiroPlanejadoId?: string | null,
   exigirPinEntrega?: boolean,
 ): Record<string, unknown> {
-  const primeira = indice === 0;
   const temOrigem = !!p.endereco || !!p.cidade || !!p.cep;
   const latitude = (p as RomaneioParada & { latitude?: number | null }).latitude ?? null;
   const longitude = (p as RomaneioParada & { longitude?: number | null }).longitude ?? null;
@@ -119,7 +118,9 @@ export function romaneioParadaParaRotaParada(
     os_id: osId || null,
     roteiro_planejado_id: roteiroPlanejadoId || null,
     sequencia: p.sequencia || indice + 1,
-    tipo: primeira ? "coleta" : "entrega",
+    // Linhas da grade são sempre entregas; a coleta na origem é gerada à parte
+    // (linhasOrigem) para não se perder a 1ª entrega quando não há origem.
+    tipo: "entrega",
     cliente_nome: p.destinatario || null,
     destinatario: p.destinatario || null,
     contato: p.destinatario || null,
@@ -167,13 +168,17 @@ export async function salvarRoteiroDaAlocacao(
 
   try {
     // 1) Substitui as paradas da alocação (idempotente por alocacao_id).
+    // Se a limpeza falhar, aborta para não duplicar paradas antigas + novas.
     const { error: delErr } = await supabase
       .from("rota_paradas")
       .delete()
       .eq("alocacao_id", input.alocacaoId);
     if (delErr) {
-      // A tabela pode não permitir delete por RLS: segue para insert e reporta se falhar.
-      console.warn("[programacao] Falha ao limpar paradas antigas:", delErr.message);
+      return {
+        sucesso: false,
+        paradasGravadas: 0,
+        erro: `Falha ao limpar paradas antigas: ${delErr.message}`,
+      };
     }
 
     let gravadas = 0;
@@ -266,12 +271,14 @@ export async function salvarRoteiroDaAlocacao(
     }
 
     // 4) Notificação para o motorista (trigger enfileira push_notificacoes_fila).
+    // Idempotente por alocação: salvar/despachar novamente atualiza o comunicado
+    // existente em vez de criar duplicatas (e não gera novo push).
     if (input.notificarMotorista !== false && input.prestadorId) {
       const titulo = input.tituloNotificacao || "Nova programação operacional";
       const mensagem = paradasValidas.length > 0
         ? `Você recebeu uma rota com ${paradasValidas.length} parada(s)${input.romaneio ? ` · Romaneio ${input.romaneio}` : ""}.`
         : "Você recebeu uma nova programação operacional.";
-      const { error: notifErr } = await supabase.from("portal_notificacoes").insert([{
+      const notifPayload = {
         prestador_id: input.prestadorId,
         tipo: "operacao",
         titulo,
@@ -289,9 +296,55 @@ export async function salvarRoteiroDaAlocacao(
           total_paradas: paradasValidas.length,
           romaneio: input.romaneio || null,
         },
-      }]);
-      if (notifErr) {
-        console.warn("[programacao] Falha ao notificar motorista:", notifErr.message);
+      };
+
+      const { data: notifExistente, error: findErr } = await supabase
+        .from("portal_notificacoes")
+        .select("id, prestador_id, titulo, mensagem, os_id")
+        .eq("event_type", "rota_alocada")
+        .eq("origem_tipo", "programacao_operacional")
+        .eq("origem_id", input.alocacaoId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (findErr) {
+        console.warn("[programacao] Falha ao verificar notificação existente:", findErr.message);
+      }
+
+      if (notifExistente?.id) {
+        const mudou =
+          notifExistente.prestador_id !== notifPayload.prestador_id ||
+          notifExistente.titulo !== notifPayload.titulo ||
+          notifExistente.mensagem !== notifPayload.mensagem ||
+          (notifExistente.os_id || null) !== notifPayload.os_id;
+        if (mudou) {
+          const { error: updNotifErr } = await supabase
+            .from("portal_notificacoes")
+            .update({
+              prestador_id: notifPayload.prestador_id,
+              titulo: notifPayload.titulo,
+              mensagem: notifPayload.mensagem,
+              os_id: notifPayload.os_id,
+              metadata: notifPayload.metadata,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", notifExistente.id);
+          if (updNotifErr) {
+            console.warn("[programacao] Falha ao atualizar notificação existente:", updNotifErr.message);
+          }
+        }
+      } else if (!findErr) {
+        const { error: notifErr } = await supabase.from("portal_notificacoes").insert([notifPayload]);
+        if (notifErr) {
+          console.warn("[programacao] Falha ao notificar motorista:", notifErr.message);
+        }
+      } else {
+        // Sem permissão de leitura para deduplicar: ainda assim não deixa o App sem aviso.
+        const { error: notifErr } = await supabase.from("portal_notificacoes").insert([notifPayload]);
+        if (notifErr) {
+          console.warn("[programacao] Falha ao notificar motorista:", notifErr.message);
+        }
       }
     }
 

@@ -30,6 +30,7 @@ import {
 export interface ImportadorRotaInteligenteProps {
   onAplicar: (dados: RomaneioExtraido) => void;
   valor?: RomaneioParada[];
+  carregando?: boolean;
   onChangeParadas?: (paradas: RomaneioParada[]) => void;
   valorCabecalho?: RomaneioCabecalho;
   onChangeCabecalho?: (cabecalho: RomaneioCabecalho) => void;
@@ -62,6 +63,7 @@ const COLUNAS: Array<{ key: keyof RomaneioParada; label: string; type?: string; 
 export default function ImportadorRotaInteligente({
   onAplicar,
   valor,
+  carregando = false,
   onChangeParadas,
   valorCabecalho,
   onChangeCabecalho,
@@ -309,7 +311,15 @@ export default function ImportadorRotaInteligente({
               </tr>
             </thead>
             <tbody>
-              {paradas.length === 0 ? (
+              {carregando ? (
+                <tr>
+                  <td colSpan={COLUNAS.length + 2} className="px-3 py-6 text-center text-slate-500">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Carregando paradas salvas...
+                    </span>
+                  </td>
+                </tr>
+              ) : paradas.length === 0 ? (
                 <tr>
                   <td colSpan={COLUNAS.length + 2} className="px-3 py-6 text-center text-slate-400">
                     Nenhuma parada. Importe um arquivo ou adicione linhas manualmente.

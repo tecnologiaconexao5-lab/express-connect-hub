@@ -32,6 +32,7 @@ export interface RoteiroParadasTabProps {
   origem: OrigemCliente | null;
   onOrigemChange: (origem: OrigemCliente) => void;
   paradas: RomaneioParada[];
+  carregandoParadas?: boolean;
   onParadasChange: (paradas: RomaneioParada[]) => void;
   cabecalho: RomaneioCabecalho;
   onCabecalhoChange: (cabecalho: RomaneioCabecalho) => void;
@@ -48,6 +49,7 @@ export default function RoteiroParadasTab({
   origem,
   onOrigemChange,
   paradas,
+  carregandoParadas,
   onParadasChange,
   cabecalho,
   onCabecalhoChange,
@@ -414,6 +416,7 @@ export default function RoteiroParadasTab({
       <ImportadorRotaInteligente
         valor={paradas}
         valorCabecalho={cabecalho}
+        carregando={carregandoParadas}
         onChangeParadas={onParadasChange}
         onChangeCabecalho={onCabecalhoChange}
         onAplicar={(dados) => {
@@ -424,7 +427,7 @@ export default function RoteiroParadasTab({
           }
         }}
         titulo="Importar Rota da Alocação (Foto, PDF ou Planilha)"
-        descricao="A grade abaixo alimenta o Roteiro & Paradas e o App do motorista."
+        descricao="A grade abaixo alimenta o Roteiro & Paradas e o App do motorista. As paradas são gravadas automaticamente ao clicar em Salvar na Grade ou Despachar para App."
         compacto
       />
 
