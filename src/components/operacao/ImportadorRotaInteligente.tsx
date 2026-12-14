@@ -149,7 +149,7 @@ export default function ImportadorRotaInteligente({
     setArrastando(false);
     const files = Array.from(e.dataTransfer.files || []).filter((f) => aceitaArquivo(f));
     if (files.length) void processarArquivos(files);
-    else toast.error("Arraste uma foto, PDF ou planilha válida.");
+    else toast.error("Arraste uma foto, PDF, planilha ou DOCX válido.");
   };
 
   const atualizar = (id: string, key: keyof RomaneioParada, raw: string) => {
@@ -216,7 +216,7 @@ export default function ImportadorRotaInteligente({
             ref={inputRef}
             type="file"
             multiple
-            accept=".jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv,image/*,application/pdf"
+            accept=".jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv,.docx,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             onChange={onSelecionarArquivos}
             disabled={processando}
@@ -235,7 +235,7 @@ export default function ImportadorRotaInteligente({
               {processando ? "Lendo com IA..." : "Arraste aqui ou clique para enviar"}
             </p>
             <p className="text-[11px] text-slate-500">
-              Foto/print (JPG, PNG, WEBP), PDF ou planilha (XLSX, XLS, CSV) · até 10 arquivos · 20 MB cada
+              Foto/print (JPG, PNG, WEBP), PDF, planilha (XLSX, XLS, CSV) ou Word (DOCX) · até 10 arquivos · 20 MB cada
             </p>
             {arquivosNomes.length > 0 && !processando && (
               <div className="mt-1 flex flex-wrap justify-center gap-1">

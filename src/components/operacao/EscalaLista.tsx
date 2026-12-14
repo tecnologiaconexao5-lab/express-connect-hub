@@ -20,6 +20,7 @@ import { SearchableSelect } from "@/components/ui/SearchableSelect";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
+import { CurrencyInput } from "@/components/ui/CurrencyInput";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
@@ -34,12 +35,13 @@ import { selecionarTabelaPorCondicaoTerica } from "@/helpers/condicaoTerica";
 import { obterLabelStatus, obterClasseBadgeStatus, normalizarStatusParaUI, normalizarStatusParaBanco, isStatusCancelado } from "./escalaStatus";
 import { enviarMensagem } from "@/services/integracoes/whatsappService";
 import DossieOperacaoDedicadaModal from "./DossieOperacaoDedicadaModal";
+import DossieRotaFechada from "./DossieRotaFechada";
 import SubstituicaoInteligenteModal from "./SubstituicaoInteligenteModal";
 import { ColetaReversaFields, emptyReversaFields, dbToReversaFields, hasReversaData, REVERSA_STATUS_LABELS, type ReversaFields } from "./ColetaReversaFields";
 import { ColetaReversaFinanceiro } from "./ColetaReversaFinanceiro";
 import { useEscalaRealtime } from "@/hooks/useEscalaRealtime";
 import RoteiroParadasTab from "./RoteiroParadasTab";
-import { salvarRoteiroDaAlocacao, REGRAS_EXECUCAO_APP_PADRAO, type OrigemCliente, type RegrasExecucaoApp } from "@/services/operacao/programacaoOperacionalService";
+import { salvarRoteiroDaAlocacao, REGRAS_EXECUCAO_APP_PADRAO, type OrigemCliente, type RegrasExecucaoApp, type ModoApuracaoKm } from "@/services/operacao/programacaoOperacionalService";
 import { cabecalhoVazio, type RomaneioCabecalho, type RomaneioParada } from "@/services/operacao/romaneioImportService";
 import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
 
@@ -323,6 +325,8 @@ export default function EscalaLista() {
   const [selectedCell, setSelectedCell] = useState<{prestadorId: string, data: Date} | null>(null);
   const [dataAlocacaoModal, setDataAlocacaoModal] = useState("");
   const [modalTab, setModalTab] = useState("dados");
+  const [modalAlocacaoId, setModalAlocacaoId] = useState("");
+  const [dossieRotaAlvo, setDossieRotaAlvo] = useState<any | null>(null);
   // Regras de execução no App do Motorista (persistidas em metadata.regras_app).
   const [regrasApp, setRegrasApp] = useState<RegrasExecucaoApp>({ ...REGRAS_EXECUCAO_APP_PADRAO });
   const [cancelTarget, setCancelTarget] = useState<any>(null);
@@ -853,6 +857,81 @@ export default function EscalaLista() {
       }
     }, []);
 
+  // Recarrega somente os dados do modal aberto (paradas, tempos reais e KM do App).
+  const recarregarModalTempoReal = useCallback(async (alocacaoId: string) => {
+    if (!alocacaoId) return;
+    try {
+      const [{ data: paradasSalvas }, tempos, { data: alocRow }] = await Promise.all([
+        supabase
+          .from("rota_paradas")
+          .select("sequencia, tipo, destinatario, cliente_nome, endereco, logradouro, numero, complemento, bairro, cidade, uf, cep, volumes, peso, numero_nota, numero_pedido, valor_nf, distancia_km, frete_item, observacoes, status, data_hora")
+          .eq("alocacao_id", alocacaoId)
+          .order("sequencia", { ascending: true }),
+        buscarTemposReaisAlocacao(alocacaoId).catch(() => null),
+        supabase.from("alocacoes_escala").select("km_realizados, metadata, status").eq("id", alocacaoId).maybeSingle(),
+      ]);
+      if (paradasSalvas) {
+        const entregas = (paradasSalvas as any[]).filter((p) => (p.tipo || "entrega") !== "coleta");
+        setRoteiroParadas(entregas.map((p: any, idx: number) => ({
+          id: `rota-${alocacaoId}-${idx}`,
+          sequencia: idx + 1,
+          numero_nota: p.numero_nota || "",
+          numero_pedido: p.numero_pedido || "",
+          destinatario: p.destinatario || p.cliente_nome || "",
+          endereco: p.logradouro || p.endereco || "",
+          numero: p.numero || "",
+          complemento: p.complemento || "",
+          bairro: p.bairro || "",
+          cep: p.cep || "",
+          cidade: p.cidade || "",
+          uf: p.uf || "",
+          volumes: Number(p.volumes || 0),
+          peso_kg: Number(p.peso || 0),
+          valor_nf: Number(p.valor_nf || 0),
+          distancia_km: Number(p.distancia_km || 0),
+          frete_item: Number(p.frete_item || 0),
+          observacao: p.observacoes || "",
+        })));
+      }
+      if (tempos) setTemposReais(tempos);
+      const meta = ((alocRow as any)?.metadata || {}) as Record<string, any>;
+      const kIni = Number(meta.kmInicial ?? meta.km?.inicial);
+      const kFin = Number(meta.kmFinal ?? meta.km?.final);
+      if (Number.isFinite(kIni)) setKmInicial(kIni);
+      if (Number.isFinite(kFin)) setKmFinal(kFin);
+    } catch (e) {
+      console.warn("[Escala] Falha ao atualizar modal em tempo real:", e);
+    }
+  }, []);
+
+  // Realtime: ações do App (status, paradas, PODs, KM, alertas) sem recarregar a página.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const agendar = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void loadAlocacoes();
+        if (modalAlocacaoId) void recarregarModalTempoReal(modalAlocacaoId);
+      }, 350);
+    };
+
+    const channel = supabase.channel(`escala-tempo-real-${modalAlocacaoId || "grade"}`);
+    channel.on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala" }, agendar);
+    if (modalAlocacaoId) {
+      channel
+        .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `alocacao_id=eq.${modalAlocacaoId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `alocacao_id=eq.${modalAlocacaoId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `operation_id=eq.${modalAlocacaoId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "operacao_alertas", filter: `alocacao_id=eq.${modalAlocacaoId}` }, agendar);
+    }
+    channel.subscribe();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
+  }, [modalAlocacaoId, loadAlocacoes, recarregarModalTempoReal]);
+
   // Carrega dados analíticos REAIS da janela selecionada (Indicadores/Gráficos).
   // Independente do filtro mensal da grade — respeita o período 7/30/90/180 dias.
   const loadAlocacoesAnaliticas = useCallback(async (dias: number) => {
@@ -1319,6 +1398,7 @@ export default function EscalaLista() {
     // Encontrar se já existe alocação para preencher os campos
     const existing = alocacoes.find(a => a.prestadorId === prestadorId && isSameDay(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), data));
     setTemposReais(null);
+    setModalAlocacaoId(existing && typeof existing.id === 'string' && existing.id.includes('-') ? existing.id : "");
     if (existing) {
       // A31-H — tempos REAIS derivados dos eventos do App (fonte única eventos_oficiais)
       if (existing.id && typeof existing.id === 'string' && existing.id.includes('-')) {
@@ -2431,6 +2511,62 @@ export default function EscalaLista() {
     }
   };
 
+  // Aviso de retorno: registra notificação no App e abre o WhatsApp do prestador.
+  const handleAvisarRetorno = async () => {
+    if (!novoPrestadorId) {
+      toast.error("Selecione o prestador para avisar o retorno.");
+      return;
+    }
+    const prestador = prestadores.find((p) => p.id === novoPrestadorId);
+    const ultima = roteiroParadas[roteiroParadas.length - 1];
+    const origemTxt = origemCliente
+      ? [
+          [origemCliente.logradouro, origemCliente.numero].filter(Boolean).join(", "),
+          origemCliente.bairro,
+          origemCliente.cidade && `${origemCliente.cidade}${origemCliente.uf ? `/${origemCliente.uf}` : ""}`,
+        ].filter(Boolean).join(" - ")
+      : (novaOrigem || "origem informada na alocação");
+    const destinoTxt = ultima?.destinatario || ultima?.endereco || "última entrega";
+    const nome = novoPrestadorNome || prestador?.nome || "prestador";
+
+    const msg =
+      `*CONEXÃO EXPRESS*\n` +
+      `*AVISO DE RETORNO*\n\n` +
+      `Olá, ${nome}!\n` +
+      `Após concluir a entrega em *${destinoTxt}*, retorne ao ponto de origem:\n` +
+      `📍 ${origemTxt}\n\n` +
+      `_Qualquer divergência, avise a operação._`;
+
+    if (alocacaoEmEdicao?.id) {
+      const { error } = await supabase.from("portal_notificacoes").insert([{
+        prestador_id: novoPrestadorId,
+        tipo: "operacao",
+        titulo: "Aviso de retorno",
+        mensagem: `Após a última entrega, retorne à origem: ${origemTxt}.`,
+        canal: "app",
+        prioridade: "alta",
+        referencia_id: alocacaoEmEdicao.id,
+        event_type: "aviso_retorno",
+        origem_tipo: "escala",
+        origem_id: alocacaoEmEdicao.id,
+      }]);
+      if (error) console.warn("[Escala] Falha ao registrar aviso de retorno:", error.message);
+    }
+
+    const telClean = String(prestador?.telefone || "").replace(/\D/g, "");
+    if (telClean) {
+      window.open(`https://wa.me/55${telClean}?text=${encodeURIComponent(msg)}`, "_blank");
+    } else {
+      navigator.clipboard.writeText(msg);
+      toast.success("Texto do aviso copiado! Prestador sem telefone cadastrado.");
+    }
+    toast.success(
+      alocacaoEmEdicao?.id
+        ? "Aviso de retorno registrado e notificação enviada ao App."
+        : "Aviso de retorno pronto. Salve a alocação na grade para enviar push ao App.",
+    );
+  };
+
   const handleExportPDF = () => {
     try {
       const fmtBRL = (v: any) => Number(v ?? 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -3146,6 +3282,9 @@ export default function EscalaLista() {
                                         <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(a); setShowDossie(true); }} title="Dossiê Executivo da Operação">
                                           <ClipboardList className="w-3.5 h-3.5" />
                                         </Button>
+                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(a); }} title="Dossiê Completo da Rota (paradas, evidências e geofencing)">
+                                          <FileSearch className="w-3.5 h-3.5" />
+                                        </Button>
                                         {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(statusRaw) && (
                                           <Button variant="ghost" size="icon" className="h-6 w-6 text-fuchsia-600 hover:text-fuchsia-700 hover:bg-fuchsia-100" onClick={(e) => { e.stopPropagation(); setSubstituicaoAlvo(a); setShowSubstituicao(true); }} title="Encontrar Substituto">
                                             <UserPlus className="w-3.5 h-3.5" />
@@ -3289,6 +3428,9 @@ export default function EscalaLista() {
                                           <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(c); setShowDossie(true); }} title="Dossiê Executivo da Operação">
                                             <ClipboardList className="w-3.5 h-3.5" />
                                           </Button>
+                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(c); }} title="Dossiê Completo da Rota (paradas, evidências e geofencing)">
+                                            <FileSearch className="w-3.5 h-3.5" />
+                                          </Button>
                                           {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(String(c.status || "").toLowerCase()) && (
                                             <Button variant="ghost" size="icon" className="h-6 w-6 text-fuchsia-600 hover:text-fuchsia-700 hover:bg-fuchsia-100" onClick={(e) => { e.stopPropagation(); setSubstituicaoAlvo(c); setShowSubstituicao(true); }} title="Encontrar Substituto">
                                               <UserPlus className="w-3.5 h-3.5" />
@@ -3310,13 +3452,38 @@ export default function EscalaLista() {
         {/* Modal de Reserva */}
         <Dialog open={modalOpen} onOpenChange={setModalOpen}>
           <DialogContent className="w-[98vw] max-w-[98vw] h-[94vh] max-h-[94vh] flex flex-col p-0 overflow-hidden bg-slate-50/90 backdrop-blur-xl border-slate-200/60 shadow-2xl rounded-3xl">
-            <div className="flex-none bg-white px-6 py-4 border-b border-slate-200 flex items-center justify-between z-20 shadow-sm"><DialogHeader>
-              <DialogTitle>Gerenciar Alocação de Recurso</DialogTitle>
-              <DialogDescription className="flex items-center flex-wrap gap-1 mt-1">
-                Alocação para <strong className="text-slate-800">{prestadorAtivo?.nome || 'Prestador em seleção'}</strong> em
+            <div className="flex-none bg-white px-6 py-3 border-b border-slate-200 flex items-start justify-between gap-4 z-20 shadow-sm">
+              <DialogHeader className="space-y-2">
+                <DialogTitle className="flex items-center gap-2"><Truck className="w-5 h-5 text-indigo-600"/> Gerenciar Alocação de Recurso</DialogTitle>
+                <div className="flex flex-wrap items-center gap-2 mt-1">
+                  <Badge variant="outline" className="h-7 gap-1.5 border-indigo-200 bg-indigo-50 text-indigo-700 font-semibold">
+                    <Truck className="w-3.5 h-3.5" />
+                    {novoPrestadorNome || "Prestador não selecionado"}
+                    {(prestadorVeiculo?.placa || prestadorVeiculo?.tipo_veiculo) && (
+                      <span className="text-indigo-500 font-medium">
+                        · {[prestadorVeiculo?.tipo_veiculo ? (TIPO_VEICULO_LABEL[prestadorVeiculo.tipo_veiculo] || prestadorVeiculo.tipo_veiculo) : "", prestadorVeiculo?.placa].filter(Boolean).join(" ")}
+                      </span>
+                    )}
+                  </Badge>
+                  <Badge variant="outline" className="h-7 gap-1.5 border-slate-200 bg-slate-50 text-slate-700 font-semibold">
+                    <FileText className="w-3.5 h-3.5 text-slate-500" />
+                    {novoClienteNome || "Cliente não vinculado"}
+                  </Badge>
+                  <Badge variant="outline" className="h-7 gap-1.5 border-amber-200 bg-amber-50 text-amber-700 font-semibold">
+                    <CalendarIcon className="w-3.5 h-3.5" />
+                    {dataAlocacaoModal ? format(new Date(dataAlocacaoModal + "T12:00:00"), "dd/MM/yyyy") : "Sem data"}
+                  </Badge>
+                  <Badge className="h-7 gap-1.5 border border-slate-200 bg-white text-slate-700 font-semibold">
+                    <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
+                    {alocacaoEmEdicao ? obterLabelStatus(String(alocacaoEmEdicao.status || "")) : "Nova alocação"}
+                  </Badge>
+                </div>
+              </DialogHeader>
+              <div className="flex items-center gap-2 text-[11px] text-slate-500 shrink-0">
+                <span className="font-semibold">Data:</span>
                 <Input 
                   type="date" 
-                  className="h-8 text-xs w-[130px] ml-1 bg-white" 
+                  className="h-8 text-xs w-[140px] bg-white" 
                   value={dataAlocacaoModal}
                   onChange={(e) => {
                      if(e.target.value) {
@@ -3325,8 +3492,8 @@ export default function EscalaLista() {
                      }
                   }}
                 />
-              </DialogDescription>
-            </DialogHeader></div>
+              </div>
+            </div>
             
             
               
@@ -3865,7 +4032,7 @@ export default function EscalaLista() {
                      ["validar_geofencing", "Validar Geofencing / Raio nas Paradas", "Usa a regra de raio do cliente/transportadora."],
                      ["notificar_whatsapp", "Notificar Destinatários por WhatsApp (Chegada / Próxima Entrega)", "Avisos automáticos de chegada e de próxima entrega."],
                      ["disponibilizar_app", "Disponibilizar Imediatamente no App do Motorista", "Cria/atualiza rota e envia alerta push ao salvar."],
-                   ] as Array<[keyof RegrasExecucaoApp, string, string]>).map(([chave, titulo, ajuda]) => (
+                   ] as Array<[keyof Omit<RegrasExecucaoApp, "modo_apuracao_km">, string, string]>).map(([chave, titulo, ajuda]) => (
                      <div key={chave} className="flex items-start justify-between gap-3 rounded-lg bg-white/70 border border-indigo-100 px-3 py-2">
                        <div className="min-w-0">
                          <p className="text-xs font-semibold text-slate-800">{titulo}</p>
@@ -3877,6 +4044,25 @@ export default function EscalaLista() {
                        />
                      </div>
                    ))}
+
+                   <div className="rounded-lg bg-white/70 border border-indigo-100 px-3 py-2 space-y-1.5">
+                     <p className="text-xs font-semibold text-slate-800">Modo de Apuração de KM</p>
+                     <Select
+                       value={regrasApp.modo_apuracao_km}
+                       onValueChange={(v) => setRegrasApp((prev) => ({ ...prev, modo_apuracao_km: v as ModoApuracaoKm }))}
+                     >
+                       <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                       <SelectContent>
+                         <SelectItem value="rota">KM Definido pela Rota (Roteirizador/Romaneio)</SelectItem>
+                         <SelectItem value="app">KM Informado pelo Prestador no App (Início e Fim)</SelectItem>
+                       </SelectContent>
+                     </Select>
+                     <p className="text-[10px] text-slate-500">
+                       {regrasApp.modo_apuracao_km === "rota"
+                         ? "Usa a distância calculada pelos endereços e oculta a digitação manual de KM Inicial/Final no App."
+                         : "O motorista digita KM Inicial e Final no App; o sistema calcula KM Total e KM Excedente acima da franquia."}
+                     </p>
+                   </div>
                  </div>
                </TabsContent>
               
@@ -3916,10 +4102,9 @@ export default function EscalaLista() {
                       <div className="grid grid-cols-3 gap-4 pt-1">
                          <div className="space-y-1">
                             <Label className="text-xs text-blue-900 font-semibold">Ajuste Manual (R$)</Label>
-                            <Input 
-                              type="number" 
+                            <CurrencyInput 
                               value={ajusteClienteValor} 
-                              onChange={e => setAjusteClienteValor(Number(e.target.value))} 
+                              onValueChange={setAjusteClienteValor} 
                               className="h-9 border-blue-200 focus-visible:ring-blue-500" 
                             />
                          </div>
@@ -3996,16 +4181,17 @@ export default function EscalaLista() {
                             ) : (
                               <>
                                 <Label className="text-xs">{financeiro.valorTipo === 'percentual' ? 'Percentual (%)' : 'Valor Fixo (R$)'}</Label>
-                                <Input type="number" value={financeiro.valorTipo === 'percentual' ? financeiro.valorPercentual : financeiro.valorFixo} onChange={e => {
-                                  if (financeiro.valorTipo === 'percentual') setFinanceiro(f => ({...f, valorPercentual: Number(e.target.value)}));
-                                  else setFinanceiro(f => ({...f, valorFixo: Number(e.target.value)}));
-                                }} className="h-9" />
+                                {financeiro.valorTipo === 'percentual' ? (
+                                  <Input type="number" value={financeiro.valorPercentual} onChange={e => setFinanceiro(f => ({ ...f, valorPercentual: Number(e.target.value) }))} className="h-9" />
+                                ) : (
+                                  <CurrencyInput value={financeiro.valorFixo} onValueChange={(v) => setFinanceiro(f => ({ ...f, valorFixo: v }))} className="h-9" />
+                                )}
                               </>
                             )}
                          </div>
                          <div className="space-y-1">
                             <Label className="text-xs">KM Excedente (R$)</Label>
-                            <Input type="number" value={kmExcedentePrestador} onChange={e => setKmExcedentePrestador(Number(e.target.value))} className="h-9" />
+                            <CurrencyInput value={kmExcedentePrestador} onValueChange={setKmExcedentePrestador} className="h-9" />
                          </div>
                       </div>
                     </div>
@@ -4015,11 +4201,11 @@ export default function EscalaLista() {
                        <div className="grid grid-cols-3 gap-3">
                           <div className="space-y-1">
                              <Label className="text-[10px] font-semibold text-slate-600">Combustível (R$)</Label>
-                             <Input type="number" value={financeiro.combustivel} onChange={e => setFinanceiro(f => ({ ...f, combustivel: Number(e.target.value) }))} className="h-8 text-xs" />
+                             <CurrencyInput value={financeiro.combustivel} onValueChange={(v) => setFinanceiro(f => ({ ...f, combustivel: v }))} className="h-8 text-xs" />
                           </div>
                           <div className="space-y-1">
                              <Label className="text-[10px] font-semibold text-slate-600">Pedágio (R$)</Label>
-                             <Input type="number" value={financeiro.pedagio} onChange={e => setFinanceiro(f => ({ ...f, pedagio: Number(e.target.value) }))} className="h-8 text-xs" />
+                             <CurrencyInput value={financeiro.pedagio} onValueChange={(v) => setFinanceiro(f => ({ ...f, pedagio: v }))} className="h-8 text-xs" />
                           </div>
                           <div className="space-y-1">
                              <Label className="text-[10px] font-semibold text-slate-600">Ajudantes (qtd)</Label>
@@ -4027,15 +4213,15 @@ export default function EscalaLista() {
                           </div>
                           <div className="space-y-1">
                              <Label className="text-[10px] font-semibold text-slate-600">R$/Ajudante</Label>
-                             <Input type="number" value={financeiro.valorAjudante} onChange={e => setFinanceiro(f => ({ ...f, valorAjudante: Number(e.target.value) }))} className="h-8 text-xs" />
+                             <CurrencyInput value={financeiro.valorAjudante} onValueChange={(v) => setFinanceiro(f => ({ ...f, valorAjudante: v }))} className="h-8 text-xs" />
                           </div>
                           <div className="space-y-1">
                              <Label className="text-[10px] font-semibold text-slate-600">Diárias Adic.</Label>
-                             <Input type="number" value={financeiro.diariasAdicionais} onChange={e => setFinanceiro(f => ({ ...f, diariasAdicionais: Number(e.target.value) }))} className="h-8 text-xs" />
+                             <CurrencyInput value={financeiro.diariasAdicionais} onValueChange={(v) => setFinanceiro(f => ({ ...f, diariasAdicionais: v }))} className="h-8 text-xs" />
                           </div>
                           <div className="space-y-1">
                              <Label className="text-[10px] font-semibold text-slate-600">Desconto (R$)</Label>
-                             <Input type="number" value={financeiro.desconto} onChange={e => setFinanceiro(f => ({ ...f, desconto: Number(e.target.value) }))} className="h-8 text-xs border-red-200" />
+                             <CurrencyInput value={financeiro.desconto} onValueChange={(v) => setFinanceiro(f => ({ ...f, desconto: v }))} className="h-8 text-xs border-red-200" />
                           </div>
                        </div>
                        
@@ -4046,8 +4232,8 @@ export default function EscalaLista() {
                                <span className="text-[9px] text-slate-400">Adicionar valor fixo</span>
                              </div>
                              <div className="flex items-center gap-2">
-                               <Switch checked={financeiro.segundaSaida} onCheckedChange={v => setFinanceiro(f => ({ ...f, segundaSaida: v }))} />
-                               <Input type="number" value={financeiro.valorSegundaSaida} onChange={e => setFinanceiro(f => ({ ...f, valorSegundaSaida: Number(e.target.value) }))} disabled={!financeiro.segundaSaida} className="w-16 h-8 text-xs" />
+                                <Switch checked={financeiro.segundaSaida} onCheckedChange={v => setFinanceiro(f => ({ ...f, segundaSaida: v }))} />
+                                <CurrencyInput value={financeiro.valorSegundaSaida} onValueChange={(v) => setFinanceiro(f => ({ ...f, valorSegundaSaida: v }))} disabled={!financeiro.segundaSaida} className="w-24 h-8 text-xs" />
                              </div>
                           </div>
                           
@@ -4057,8 +4243,8 @@ export default function EscalaLista() {
                                <span className="text-[9px] text-slate-400">Adicionar valor fixo</span>
                              </div>
                              <div className="flex items-center gap-2">
-                               <Switch checked={financeiro.terceiraSaida} onCheckedChange={v => setFinanceiro(f => ({ ...f, terceiraSaida: v }))} />
-                               <Input type="number" value={financeiro.valorTerceiraSaida} onChange={e => setFinanceiro(f => ({ ...f, valorTerceiraSaida: Number(e.target.value) }))} disabled={!financeiro.terceiraSaida} className="w-16 h-8 text-xs" />
+                                <Switch checked={financeiro.terceiraSaida} onCheckedChange={v => setFinanceiro(f => ({ ...f, terceiraSaida: v }))} />
+                                <CurrencyInput value={financeiro.valorTerceiraSaida} onValueChange={(v) => setFinanceiro(f => ({ ...f, valorTerceiraSaida: v }))} disabled={!financeiro.terceiraSaida} className="w-24 h-8 text-xs" />
                              </div>
                           </div>
                        </div>
@@ -4181,7 +4367,11 @@ export default function EscalaLista() {
                   paradas={roteiroParadas}
                   onParadasChange={setRoteiroParadas}
                   cabecalho={roteiroCabecalho}
-                  onCabecalhoChange={setRoteiroCabecalho}
+                  onCabecalhoChange={(cab) => {
+                    setRoteiroCabecalho(cab);
+                    // Extrator IA / modelo: romaneio/OC importado espelha no campo da aba Dados.
+                    if (cab.numero_romaneio) setNumeroOC(cab.numero_romaneio);
+                  }}
                   onUsarValorCliente={(valor) => {
                     const base = Number(calcularTotalAlocacao().cliente.valorBase) || 0;
                     setAjusteClienteValor(Number((valor - base).toFixed(2)));
@@ -4198,6 +4388,9 @@ export default function EscalaLista() {
               </TabsContent>
               
               <TabsContent value="resumo" className="py-4 space-y-4 flex-1 min-h-0 overflow-y-auto pr-1">
+                {alocacaoEmEdicao?.id && (
+                  <DossieRotaFechada alocacao={alocacaoEmEdicao} embedded />
+                )}
                 {/* 1. HISTÓRICO OPERACIONAL */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
                   <div className="text-xs font-bold text-slate-700 uppercase tracking-wider border-b pb-2 flex items-center justify-between">
@@ -5178,24 +5371,52 @@ export default function EscalaLista() {
                   </TabsContent>
 
                 </Tabs>
-</div></div><div className="flex-none bg-white border-t border-slate-200 p-4 z-20 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]"><DialogFooter className="flex justify-between items-center sm:justify-between w-full">
-              <Button variant="outline" className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-emerald-50/50 gap-2 font-bold text-xs" disabled={!alocacaoEmEdicao} onClick={() => { if (alocacaoEmEdicao) handleShareWhatsApp(alocacaoEmEdicao); }}>
+</div></div><div className="flex-none bg-white border-t border-slate-200 p-4 z-20 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]"><DialogFooter className="flex flex-wrap justify-between items-center gap-2 sm:justify-between w-full">
+              <Button
+                variant="outline"
+                className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-emerald-50/50 gap-2 font-bold text-xs"
+                disabled={isSaving || (!novoPrestadorId && !alocacaoEmEdicao)}
+                onClick={() => {
+                  if (!alocacaoEmEdicao) {
+                    toast.error("Salve a alocação na grade antes de confirmar via WhatsApp.");
+                    return;
+                  }
+                  handleShareWhatsApp(alocacaoEmEdicao);
+                }}
+              >
                 <MessageCircle className="w-4 h-4"/> Confirmar via WA
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 className="border-indigo-200 text-indigo-700 hover:bg-indigo-50 bg-indigo-50/50 gap-2 font-bold text-xs"
-                disabled={isSaving || roteiroParadas.length === 0}
+                disabled={isSaving || !novoPrestadorId}
                 onClick={() => {
+                  if (!novoPrestadorId) {
+                    toast.error("Selecione o prestador antes de despachar para o App.");
+                    return;
+                  }
                   if (!roteiroParadas.length) {
                     toast.error("Carregue o romaneio/paradas antes de despachar para o App.");
+                    return;
+                  }
+                  if (!origemCliente?.logradouro && !origemCliente?.cidade && !origemCliente?.cep) {
+                    toast.error("Defina a Origem do Cliente (Local de Coleta) antes de despachar para o App.");
                     return;
                   }
                   void handleCreateReserva();
                 }}
               >
                 <Smartphone className="w-4 h-4"/> Despachar para App
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="border-amber-200 text-amber-700 hover:bg-amber-50 bg-amber-50/50 gap-2 font-bold text-xs"
+                disabled={isSaving || !novoPrestadorId}
+                onClick={handleAvisarRetorno}
+              >
+                <MessageCircle className="w-4 h-4"/> Avisar Retorno
               </Button>
               <Button onClick={handleCreateReserva} disabled={isSaving}>
                 {isSaving ? "Salvando..." : "Salvar na Grade"}
@@ -5400,6 +5621,12 @@ export default function EscalaLista() {
         alocacao={dossieAlvo}
         open={showDossie}
         onOpenChange={(open) => { setShowDossie(open); if (!open) setDossieAlvo(null); }}
+      />
+
+      <DossieRotaFechada
+        alocacao={dossieRotaAlvo}
+        open={Boolean(dossieRotaAlvo)}
+        onOpenChange={(open) => { if (!open) setDossieRotaAlvo(null); }}
       />
 
       <SubstituicaoInteligenteModal

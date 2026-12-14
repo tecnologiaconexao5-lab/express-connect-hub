@@ -706,6 +706,12 @@ export interface EntregaOS {
   destino: string | null;
   /** Horário em que o motorista chegou à coleta (alocacoes_escala.horario_inicio_real). */
   coleta_data_hora: string | null;
+  /** Coordenadas e geofencing do POD (entregas_protocolo). */
+  latitude: number | null;
+  longitude: number | null;
+  fora_geofence: boolean;
+  distancia_parada_metros: number | null;
+  justificativa_geofence: string | null;
 }
 
 /**
@@ -746,6 +752,11 @@ export function montarEntregaOS(raw: {
     canhoto_devolvido_em?: string | null;
     data_hora_entrega?: string | null;
     status?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    fora_geofence?: boolean | null;
+    distancia_parada_metros?: number | null;
+    justificativa_geofence?: string | null;
   } | null;
   prestador_nome?: string | null;
   parada?: {
@@ -812,6 +823,11 @@ export function montarEntregaOS(raw: {
     origem: aloc.origem || null,
     destino: aloc.destino || null,
     coleta_data_hora: aloc.horario_inicio_real || null,
+    latitude: pod?.latitude != null ? Number(pod.latitude) : null,
+    longitude: pod?.longitude != null ? Number(pod.longitude) : null,
+    fora_geofence: pod?.fora_geofence === true,
+    distancia_parada_metros: pod?.distancia_parada_metros != null ? Number(pod.distancia_parada_metros) : null,
+    justificativa_geofence: pod?.justificativa_geofence || null,
   };
 }
 
@@ -841,7 +857,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
     const [podsRes, prestadoresRes, paradasRes, deliveryProofsRes] = await Promise.all([
       supabase
         .from("entregas_protocolo")
-        .select("id, alocacao_id, nome_recebedor, documento_recebedor, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, data_hora_entrega, status")
+        .select("id, alocacao_id, nome_recebedor, documento_recebedor, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, data_hora_entrega, status, latitude, longitude, distancia_parada_metros, fora_geofence, justificativa_geofence, autorizacao_geofence_id")
         .in("alocacao_id", alocacaoIds),
       prestadorIds.length > 0
         ? supabase.from("prestadores").select("id, nome_completo").in("id", prestadorIds)
@@ -1014,6 +1030,12 @@ export interface PontoComprovanteOS {
   canhotoFisicoDevolvido: boolean;
   canhotoDevolvidoPor: string | null;
   canhotoDevolvidoEm: string | null;
+  /** Coordenadas e geofencing do POD vinculado ao ponto. */
+  latitude?: number | null;
+  longitude?: number | null;
+  foraGeofence?: boolean;
+  distanciaMetros?: number | null;
+  justificativaGeofence?: string | null;
 }
 
 export interface ComprovanteOSResumo {
@@ -1349,6 +1371,11 @@ export async function buscarComprovanteOS(
         alvoPonto.canhotoFisicoDevolvido = !!ent.canhoto_fisico_devolvido || alvoPonto.canhotoFisicoDevolvido;
         alvoPonto.canhotoDevolvidoPor = ent.canhoto_devolvido_por || alvoPonto.canhotoDevolvidoPor || null;
         alvoPonto.canhotoDevolvidoEm = ent.canhoto_devolvido_em || alvoPonto.canhotoDevolvidoEm || null;
+        alvoPonto.latitude = ent.latitude ?? alvoPonto.latitude ?? null;
+        alvoPonto.longitude = ent.longitude ?? alvoPonto.longitude ?? null;
+        alvoPonto.foraGeofence = ent.fora_geofence || alvoPonto.foraGeofence || false;
+        alvoPonto.distanciaMetros = ent.distancia_parada_metros ?? alvoPonto.distanciaMetros ?? null;
+        alvoPonto.justificativaGeofence = ent.justificativa_geofence || alvoPonto.justificativaGeofence || null;
         const ehCanhotoFisico = ent.tipo_comprovante === "canhoto_fisico_foto";
         // Ordem obrigatória: chegada → entrega → canhoto (frente/verso) → assinatura.
         const novasEvidencias: { url: string; label: string }[] = [];

@@ -1,0 +1,697 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import jsPDF from "jspdf";
+import {
+  Activity,
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Download,
+  FileCheck2,
+  Gauge,
+  Image as ImageIcon,
+  Loader2,
+  MapPin,
+  Package,
+  ShieldAlert,
+  ShieldCheck,
+  Signature,
+  Truck,
+  Wallet,
+} from "lucide-react";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
+import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
+import { resolverMidiaPod } from "@/services/comprovantes/podMediaService";
+import {
+  buscarKmEvidenciasDaOS,
+  type AlocacaoKmEvidencias,
+} from "@/services/operacao/kmEvidenciasService";
+import {
+  buscarTemposReaisAlocacao,
+  formatarDuracaoMin,
+  type TemposOperacionaisReais,
+} from "@/services/escala/escalaTemposService";
+import { obterLabelStatus } from "./escalaStatus";
+import { formatarDataHoraBR, formatarHoraBR } from "@/lib/formatDates";
+
+interface ParadaRota {
+  id: string;
+  sequencia: number;
+  tipo: string | null;
+  status: string | null;
+  destinatario: string | null;
+  endereco: string | null;
+  numero: string | null;
+  bairro: string | null;
+  cidade: string | null;
+  uf: string | null;
+  numero_nota: string | null;
+  data_hora: string | null;
+  ocorrencia: string | null;
+  latitude: number | null;
+  longitude: number | null;
+}
+
+interface PodRota {
+  id: string;
+  nome_recebedor: string | null;
+  documento_recebedor: string | null;
+  data_hora_entrega: string | null;
+  status: string | null;
+  observacao: string | null;
+  foto_entrega_url: string | null;
+  foto_canhoto_url: string | null;
+  assinatura_url: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  fora_geofence: boolean;
+  distancia_parada_metros: number | null;
+  justificativa_geofence: string | null;
+}
+
+interface AlertaOperacao {
+  id: string;
+  tipo: string | null;
+  severidade: string | null;
+  mensagem: string | null;
+  status: string | null;
+  created_at: string | null;
+}
+
+interface DadosDossie {
+  aloc: Record<string, any>;
+  paradas: ParadaRota[];
+  pods: PodRota[];
+  km: AlocacaoKmEvidencias | null;
+  tempos: TemposOperacionaisReais | null;
+  alertas: AlertaOperacao[];
+  midiasExtras: { chegada: string | null; coleta: string | null };
+}
+
+export interface DossieRotaFechadaProps {
+  alocacao: any | null;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  embedded?: boolean;
+}
+
+const STATUS_PARADA_BADGE: Record<string, string> = {
+  entregue: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  concluida: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  no_local: "border-blue-200 bg-blue-50 text-blue-700",
+  devolvida: "border-amber-200 bg-amber-50 text-amber-700",
+  ocorrencia: "border-rose-200 bg-rose-50 text-rose-700",
+  pendente: "border-slate-200 bg-slate-50 text-slate-600",
+};
+
+const fmtDataHora = (d?: string | null) => formatarDataHoraBR(d) || "—";
+const fmtHora = (d?: string | null) => formatarHoraBR(d) || "—";
+const money = (v: unknown) => {
+  const n = Number(v);
+  return (Number.isFinite(n) ? n : 0).toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  });
+};
+
+function normalizarStatusParada(status: string | null | undefined): string {
+  const s = String(status || "").toLowerCase();
+  if (/entreg|baixa|conclu/.test(s)) return "entregue";
+  if (/devolu|recus|reversa/.test(s)) return "devolvida";
+  if (/ocorr|falha|problema/.test(s)) return "ocorrencia";
+  if (/no_local|chegou|chegada/.test(s)) return "no_local";
+  return "pendente";
+}
+
+async function urlParaDataUrl(url: string): Promise<string | null> {
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Falha ao ler imagem"));
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export default function DossieRotaFechada({
+  alocacao,
+  open = true,
+  onOpenChange,
+  embedded = false,
+}: DossieRotaFechadaProps) {
+  const alocacaoId = String(alocacao?.id || "");
+  const osIdInicial = String(alocacao?.osId || alocacao?.metadata?.ordem_servico_id || "").trim();
+  const [carregando, setCarregando] = useState(false);
+  const [dados, setDados] = useState<DadosDossie | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [gerandoPdf, setGerandoPdf] = useState(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alocacaoRef = useRef(alocacao);
+  alocacaoRef.current = alocacao;
+
+  const carregar = useCallback(async () => {
+    if (!alocacaoId) return;
+    setCarregando(true);
+    try {
+      const [alocRes, paradasRes, podsRes, alertasRes] = await Promise.all([
+        supabase.from("alocacoes_escala").select("*").eq("id", alocacaoId).maybeSingle(),
+        supabase
+          .from("rota_paradas")
+          .select("id, sequencia, tipo, status, destinatario, endereco, numero, bairro, cidade, uf, numero_nota, data_hora, ocorrencia, latitude, longitude")
+          .eq("alocacao_id", alocacaoId)
+          .order("sequencia", { ascending: true }),
+        supabase
+          .from("entregas_protocolo")
+          .select("id, nome_recebedor, documento_recebedor, data_hora_entrega, status, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, latitude, longitude, fora_geofence, distancia_parada_metros, justificativa_geofence")
+          .eq("alocacao_id", alocacaoId)
+          .order("data_hora_entrega", { ascending: true }),
+        supabase
+          .from("operacao_alertas")
+          .select("id, tipo, severidade, mensagem, status, created_at")
+          .eq("alocacao_id", alocacaoId)
+          .order("created_at", { ascending: false })
+          .limit(20),
+      ]);
+
+      const alocRow = (alocRes.data || {}) as Record<string, any>;
+      const osId = String(osIdInicial || alocRow.ordem_servico_id || "").trim();
+
+      const [kmRes, tempos] = await Promise.all([
+        osId ? buscarKmEvidenciasDaOS(osId).catch(() => null) : Promise.resolve(null),
+        buscarTemposReaisAlocacao(alocacaoId).catch(() => null),
+      ]);
+
+      const kmAloc = (kmRes?.alocacoes || []).find((a) => a.alocacao_id === alocacaoId) || kmRes?.alocacoes?.[0] || null;
+
+      const pods: PodRota[] = await Promise.all(
+        ((podsRes.data || []) as Record<string, unknown>[]).map(async (p) => ({
+          id: String(p.id),
+          nome_recebedor: (p.nome_recebedor as string) || null,
+          documento_recebedor: (p.documento_recebedor as string) || null,
+          data_hora_entrega: (p.data_hora_entrega as string) || null,
+          status: (p.status as string) || null,
+          observacao: (p.observacao as string) || null,
+          foto_entrega_url: await resolverMidiaPod((p.foto_entrega_url as string) || null),
+          foto_canhoto_url: await resolverMidiaPod((p.foto_canhoto_url as string) || null),
+          assinatura_url: await resolverMidiaPod((p.assinatura_url as string) || null),
+          latitude: p.latitude != null ? Number(p.latitude) : null,
+          longitude: p.longitude != null ? Number(p.longitude) : null,
+          fora_geofence: p.fora_geofence === true,
+          distancia_parada_metros: p.distancia_parada_metros != null ? Number(p.distancia_parada_metros) : null,
+          justificativa_geofence: (p.justificativa_geofence as string) || null,
+        })),
+      );
+
+      const appMotorista = ((alocRow.metadata || {}) as Record<string, any>)?.app_motorista || {};
+      const [chegadaResolvida, coletaResolvida] = await Promise.all([
+        resolverMidiaPod(typeof appMotorista.foto_chegada_url === "string" ? appMotorista.foto_chegada_url : null),
+        resolverMidiaPod(typeof appMotorista.foto_coleta_url === "string" ? appMotorista.foto_coleta_url : null),
+      ]);
+
+      setDados({
+        aloc: { ...(alocacaoRef.current || {}), ...alocRow },
+        paradas: ((paradasRes.data || []) as Record<string, unknown>[]).map((p) => ({
+          id: String(p.id),
+          sequencia: Number(p.sequencia) || 0,
+          tipo: (p.tipo as string) || null,
+          status: (p.status as string) || null,
+          destinatario: (p.destinatario as string) || null,
+          endereco: (p.endereco as string) || null,
+          numero: (p.numero as string) || null,
+          bairro: (p.bairro as string) || null,
+          cidade: (p.cidade as string) || null,
+          uf: (p.uf as string) || null,
+          numero_nota: (p.numero_nota as string) || null,
+          data_hora: (p.data_hora as string) || null,
+          ocorrencia: (p.ocorrencia as string) || null,
+          latitude: p.latitude != null ? Number(p.latitude) : null,
+          longitude: p.longitude != null ? Number(p.longitude) : null,
+        })),
+        pods,
+        km: kmAloc,
+        tempos: tempos || null,
+        alertas: (alertasRes.data || []) as AlertaOperacao[],
+        midiasExtras: { chegada: chegadaResolvida, coleta: coletaResolvida },
+      });
+    } catch (e) {
+      console.error("[DossieRotaFechada] Falha ao carregar dossiê:", e);
+    } finally {
+      setCarregando(false);
+    }
+  }, [alocacaoId, osIdInicial]);
+
+  useEffect(() => {
+    if (!alocacaoId) {
+      setDados(null);
+      return;
+    }
+    void carregar();
+  }, [alocacaoId, carregar]);
+
+  // Realtime: qualquer ação do App atualiza o dossiê aberto.
+  useEffect(() => {
+    if (!alocacaoId || (!embedded && !open)) return;
+    const agendar = () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => void carregar(), 400);
+    };
+    const channel = supabase
+      .channel(`dossie-rota-${alocacaoId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala", filter: `id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `operation_id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "operacao_alertas", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
+      .subscribe();
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [alocacaoId, embedded, open, carregar]);
+
+  const resumo = useMemo(() => {
+    const aloc = dados?.aloc || {};
+    const meta = (aloc.metadata || {}) as Record<string, any>;
+    const tempos = dados?.tempos;
+    const kmMeta = (meta.km || {}) as Record<string, unknown>;
+    const kmInicial = Number(meta.kmInicial ?? kmMeta.inicial ?? dados?.km?.km?.km_inicial ?? 0) || 0;
+    const kmFinal = Number(meta.kmFinal ?? kmMeta.final ?? dados?.km?.km?.km_final ?? 0) || 0;
+    const kmTotal = Math.max(
+      Number(dados?.km?.km?.km_rodado ?? aloc.km_realizados ?? kmFinal - kmInicial) || 0,
+      0,
+    );
+    const franquia = Number(meta.faturamento?.franquia_km ?? 0) || 0;
+    const kmExcedente = Math.max(kmTotal - franquia, 0);
+    const paradas = dados?.paradas || [];
+    const entregues = paradas.filter((p) => normalizarStatusParada(p.status) === "entregue").length;
+    const devolvidas = paradas.filter((p) => normalizarStatusParada(p.status) === "devolvida").length;
+    const pendentes = paradas.length - entregues - devolvidas;
+    const valorCliente =
+      Number(aloc.valor_cliente ?? meta.totals?.cliente?.total ?? 0) ||
+      Number(meta.faturamento?.ajuste_manual ?? 0);
+    const valorPrestador =
+      Number(aloc.valor_prestador ?? meta.totals?.prestador?.total ?? aloc.valor_repasse ?? 0) || 0;
+    return {
+      cliente: aloc.clienteNome || aloc.cliente_nome || meta.clienteNome || "—",
+      prestador: aloc.prestadorNome || meta.prestadorNome || "—",
+      placa: aloc.placa || aloc.prestadorVeiculo?.placa || "—",
+      veiculo: aloc.tipo_veiculo || aloc.prestadorVeiculo?.tipo_veiculo || null,
+      romaneio: aloc.romaneio_cliente || meta.numeroOC || "—",
+      origem:
+        aloc.origem ||
+        [aloc.endereco_origem?.logradouro, aloc.endereco_origem?.numero, aloc.endereco_origem?.cidade]
+          .filter(Boolean)
+          .join(", ") ||
+        "—",
+      status: aloc.status || "",
+      kmInicial,
+      kmFinal,
+      kmTotal,
+      franquia,
+      kmExcedente,
+      valorCliente,
+      valorPrestador,
+      entregues,
+      devolvidas,
+      pendentes,
+      totalParadas: paradas.length,
+      tempos,
+    };
+  }, [dados]);
+
+  const midias = useMemo<LightboxMedia[]>(() => {
+    const lista: LightboxMedia[] = [];
+    const aloc = dados?.aloc || {};
+    const meta = (aloc.metadata || {}) as Record<string, any>;
+    const app = (meta.app_motorista || {}) as Record<string, unknown>;
+    const push = (url?: string | null, label?: string) => {
+      if (url) lista.push({ url, label });
+    };
+    push(dados?.midiasExtras?.chegada || (typeof app.foto_chegada_url === "string" ? app.foto_chegada_url : null), "Chegada no Pátio");
+    push(dados?.midiasExtras?.coleta || (typeof app.foto_coleta_url === "string" ? app.foto_coleta_url : null), "Foto do Carregamento");
+    push(dados?.km?.km?.foto_km_inicial_url, "Hodômetro — KM Inicial");
+    push(dados?.km?.km?.foto_km_final_url, "Hodômetro — KM Final");
+    (dados?.pods || []).forEach((p, i) => {
+      push(p.foto_entrega_url, `Foto da Entrega ${i + 1}`);
+      push(p.foto_canhoto_url, `Canhoto ${i + 1}`);
+      push(p.assinatura_url, `Assinatura ${i + 1}`);
+    });
+    return lista;
+  }, [dados]);
+
+  const gerarPdf = useCallback(async () => {
+    if (!dados) return;
+    setGerandoPdf(true);
+    try {
+      const doc = new jsPDF({ unit: "mm", format: "a4" });
+      const pageW = doc.internal.pageSize.getWidth();
+      let y = 18;
+
+      doc.setFillColor(46, 16, 101);
+      doc.rect(0, 0, pageW, 24, "F");
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.text("CONEXÃO EXPRESS — Dossiê da Rota", 14, 12);
+      doc.setFontSize(9);
+      doc.text(`Gerado em ${new Date().toLocaleString("pt-BR")}`, 14, 18);
+      doc.setTextColor(30, 41, 59);
+      y = 34;
+
+      const linha = (texto: string, size = 10, bold = false) => {
+        if (y > 282) {
+          doc.addPage();
+          y = 18;
+        }
+        doc.setFontSize(size);
+        doc.setFont("helvetica", bold ? "bold" : "normal");
+        doc.text(texto, 14, y);
+        y += size <= 9 ? 5 : 6;
+      };
+
+      linha("RESUMO OPERACIONAL E FINANCEIRO", 12, true);
+      linha(`Cliente: ${resumo.cliente}`);
+      linha(`Prestador: ${resumo.prestador}   ·   Placa: ${resumo.placa}`);
+      linha(`Romaneio/OC: ${resumo.romaneio}   ·   Status: ${obterLabelStatus(resumo.status)}`);
+      linha(`Origem: ${resumo.origem}`);
+      linha(`Paradas: ${resumo.totalParadas} (entregues ${resumo.entregues}, pendentes ${resumo.pendentes}, devolvidas ${resumo.devolvidas})`);
+      linha(`KM: inicial ${resumo.kmInicial} · final ${resumo.kmFinal} · total ${resumo.kmTotal} · franquia ${resumo.franquia} · excedente ${resumo.kmExcedente}`);
+      linha(`Faturamento do Cliente: ${money(resumo.valorCliente)}`);
+      linha(`Repasse Líquido do Prestador: ${money(resumo.valorPrestador)}`);
+      y += 3;
+
+      linha("MARCOS DA VIAGEM", 12, true);
+      linha(`Chegada no Pátio: ${fmtHora(resumo.tempos?.chegadaOrigem)}`);
+      linha(`Início Carregamento: ${fmtHora(resumo.tempos?.inicioCarregamento)}`);
+      linha(`Fim Carregamento: ${fmtHora(resumo.tempos?.fimCarregamento)}`);
+      linha(`Saída para Rua: ${fmtHora(resumo.tempos?.saidaRota)}`);
+      linha(`Finalização das Entregas: ${fmtHora(resumo.tempos?.finalizacao)}`);
+      y += 3;
+
+      linha("PARADAS / PROTOCOLOS", 12, true);
+      (dados.paradas || []).forEach((p, i) => {
+        const pod = dados.pods[i];
+        linha(
+          `${p.sequencia}. ${p.destinatario || "Parada"} — ${normalizarStatusParada(p.status)}` +
+            (pod?.nome_recebedor ? ` · Recebedor: ${pod.nome_recebedor}` : "") +
+            (pod?.data_hora_entrega ? ` · ${fmtDataHora(pod.data_hora_entrega)}` : ""),
+          9,
+        );
+        linha(
+          `   Geofencing: ${pod?.fora_geofence ? `FORA DO RAIO${pod.distancia_parada_metros != null ? ` (${Math.round(pod.distancia_parada_metros)}m)` : ""}` : "Dentro do raio"}` +
+            (pod?.justificativa_geofence ? ` · Justificativa: ${pod.justificativa_geofence}` : ""),
+          8,
+        );
+      });
+      y += 3;
+
+      if (midias.length > 0) {
+        linha("EVIDÊNCIAS FOTOGRÁFICAS", 12, true);
+        let fotosInseridas = 0;
+        for (const m of midias.slice(0, 8)) {
+          if (fotosInseridas >= 6) break;
+          const dataUrl = await urlParaDataUrl(m.url);
+          if (!dataUrl) {
+            linha(`${m.label || "Evidência"}: ${m.url}`, 7);
+            continue;
+          }
+          if (y > 230) {
+            doc.addPage();
+            y = 18;
+          }
+          try {
+            const formato = dataUrl.includes("image/png") ? "PNG" : "JPEG";
+            doc.addImage(dataUrl, formato, 14, y, 58, 40);
+            doc.setFontSize(7);
+            doc.text(m.label || "Evidência", 76, y + 6);
+            y += 44;
+            fotosInseridas++;
+          } catch {
+            linha(`${m.label || "Evidência"}: ${m.url}`, 7);
+          }
+        }
+      }
+
+      doc.save(`dossie-rota-${String(resumo.romaneio || alocacaoId).replace(/[^\w.-]+/g, "-")}.pdf`);
+      toast.success("Dossiê PDF da rota gerado.");
+    } catch (e) {
+      console.error("[DossieRotaFechada] Erro ao gerar PDF:", e);
+      toast.error("Não foi possível gerar o Dossiê PDF.");
+    } finally {
+      setGerandoPdf(false);
+    }
+  }, [dados, resumo, midias, alocacaoId]);
+
+  const conteudo = (
+    <div className="flex flex-col min-h-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
+            <FileCheck2 className="h-5 w-5" />
+          </div>
+          <div>
+            <p className="text-sm font-extrabold text-slate-800">Dossiê Completo da Rota</p>
+            <p className="text-[11px] text-slate-500">
+              {resumo.cliente} · {resumo.placa} · {obterLabelStatus(resumo.status)}
+            </p>
+          </div>
+        </div>
+        <Button size="sm" className="h-8 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700" onClick={gerarPdf} disabled={gerandoPdf || !dados}>
+          {gerandoPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+          Gerar Dossiê PDF da Rota
+        </Button>
+      </div>
+
+      <div className="space-y-4 bg-slate-50 p-5">
+        {carregando && !dados ? (
+          <div className="flex items-center justify-center py-16 text-slate-500">
+            <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Carregando dossiê...
+          </div>
+        ) : !dados ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+            Salve a alocação para visualizar o dossiê da rota.
+          </div>
+        ) : (
+          <>
+            {/* Resumo operacional e financeiro */}
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <CardResumo titulo="Cliente" valor={resumo.cliente} icone={<Truck className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Romaneio / OC" valor={String(resumo.romaneio)} icone={<FileCheck2 className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Paradas" valor={`${resumo.entregues} entregues · ${resumo.pendentes} pendentes · ${resumo.devolvidas} devolvidas`} icone={<Package className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Status" valor={obterLabelStatus(resumo.status)} icone={<CheckCircle2 className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="KM Inicial" valor={String(resumo.kmInicial)} icone={<Gauge className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="KM Final" valor={String(resumo.kmFinal)} icone={<Gauge className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="KM Total / Excedente" valor={`${resumo.kmTotal} km · exc. ${resumo.kmExcedente} km`} icone={<Activity className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Franquia" valor={`${resumo.franquia} km`} icone={<ShieldCheck className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Faturamento do Cliente" valor={money(resumo.valorCliente)} icone={<Wallet className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Repasse Líquido do Prestador" valor={money(resumo.valorPrestador)} icone={<Wallet className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Origem" valor={String(resumo.origem)} icone={<MapPin className="h-3.5 w-3.5" />} />
+              <CardResumo titulo="Prestador / Placa" valor={`${resumo.prestador} · ${resumo.placa}`} icone={<Truck className="h-3.5 w-3.5" />} />
+            </div>
+
+            {/* Marcos da viagem */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-700">Marcos Reais da Viagem</p>
+              <div className="grid grid-cols-2 gap-2 text-[11px] md:grid-cols-5">
+                <Marco label="Chegada no Pátio" hora={resumo.tempos?.chegadaOrigem} />
+                <Marco label="Início Carregamento" hora={resumo.tempos?.inicioCarregamento} />
+                <Marco label="Fim Carregamento" hora={resumo.tempos?.fimCarregamento} />
+                <Marco label="Saída para Rua" hora={resumo.tempos?.saidaRota} />
+                <Marco label="Finalização das Entregas" hora={resumo.tempos?.finalizacao} />
+              </div>
+              <p className="mt-2 text-[10px] text-slate-400">
+                Tempo total: {formatarDuracaoMin(resumo.tempos?.tempoTotalMin ?? null)}
+              </p>
+            </div>
+
+            {/* Galeria auditável */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
+                <Camera className="h-3.5 w-3.5" /> Galeria Visual Auditável
+              </p>
+              {midias.length === 0 ? (
+                <p className="text-[11px] text-slate-400">Nenhuma evidência fotográfica recebida do App.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {midias.map((m) => (
+                    <button
+                      key={m.url}
+                      type="button"
+                      onClick={() => setLightboxUrl(m.url)}
+                      className="group relative overflow-hidden rounded-lg border border-slate-200"
+                      title={m.label}
+                    >
+                      <img src={m.url} alt={m.label || "Evidência"} loading="lazy" className="h-20 w-24 object-cover transition group-hover:opacity-80" />
+                      <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">
+                        {m.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="mt-2 flex items-center gap-1 text-[10px] text-slate-400">
+                <ImageIcon className="h-3 w-3" /> Clique em uma evidência para ampliar (lightbox).
+              </p>
+            </div>
+
+            {/* Paradas / protocolos */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
+                <Package className="h-3.5 w-3.5" /> Paradas & Protocolos ({dados.paradas.length})
+              </p>
+              {dados.paradas.length === 0 ? (
+                <p className="text-[11px] text-slate-400">Nenhuma parada registrada.</p>
+              ) : (
+                <div className="space-y-2">
+                  {dados.paradas.map((p, idx) => {
+                    const pod = dados.pods[idx];
+                    const st = normalizarStatusParada(p.status);
+                    return (
+                      <div key={p.id} className="rounded-lg border border-slate-200 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-800">
+                              {p.sequencia}. {p.destinatario || p.endereco || "Parada"}
+                              {p.numero_nota ? <span className="ml-2 text-[10px] font-semibold text-slate-500">NF {p.numero_nota}</span> : null}
+                            </p>
+                            <p className="truncate text-[10px] text-slate-500">
+                              {[p.endereco, p.numero, p.bairro, p.cidade && `${p.cidade}/${p.uf || ""}`].filter(Boolean).join(", ") || "—"}
+                            </p>
+                          </div>
+                          <Badge variant="outline" className={`text-[10px] ${STATUS_PARADA_BADGE[st] || STATUS_PARADA_BADGE.pendente}`}>
+                            {p.status || "pendente"}
+                          </Badge>
+                        </div>
+
+                        {p.ocorrencia && (
+                          <p className="mt-1 flex items-start gap-1 text-[10px] text-rose-600">
+                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> {p.ocorrencia}
+                          </p>
+                        )}
+
+                        <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] md:grid-cols-4">
+                          <InfoPequena label="Recebedor" valor={pod?.nome_recebedor || "—"} />
+                          <InfoPequena label="RG/CPF" valor={pod?.documento_recebedor || "—"} />
+                          <InfoPequena label="Data/Hora" valor={pod?.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")} />
+                          <InfoPequena
+                            label="Coordenadas"
+                            valor={
+                              pod?.latitude != null && pod?.longitude != null
+                                ? `${Number(pod.latitude).toFixed(5)}, ${Number(pod.longitude).toFixed(5)}`
+                                : p.latitude != null && p.longitude != null
+                                  ? `${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}`
+                                  : "—"
+                            }
+                          />
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          {pod?.fora_geofence ? (
+                            <Badge className="gap-1 border border-rose-200 bg-rose-50 text-[10px] text-rose-700">
+                              <ShieldAlert className="h-3 w-3" />
+                              Fora do Raio{pod.distancia_parada_metros != null ? ` • ${Math.round(pod.distancia_parada_metros)}m` : ""}
+                              {pod.justificativa_geofence ? ` · ${pod.justificativa_geofence}` : ""}
+                            </Badge>
+                          ) : (
+                            <Badge className="gap-1 border border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700">
+                              <ShieldCheck className="h-3 w-3" /> Dentro do Raio
+                            </Badge>
+                          )}
+                          {pod?.foto_canhoto_url && (
+                            <Button size="sm" variant="outline" className="h-6 gap-1 text-[10px]" onClick={() => setLightboxUrl(pod.foto_canhoto_url)}>
+                              <FileCheck2 className="h-3 w-3" /> Canhoto
+                            </Button>
+                          )}
+                          {pod?.assinatura_url && (
+                            <Button size="sm" variant="outline" className="h-6 gap-1 text-[10px]" onClick={() => setLightboxUrl(pod.assinatura_url)}>
+                              <Signature className="h-3 w-3" /> Assinatura
+                            </Button>
+                          )}
+                          {pod?.foto_entrega_url && (
+                            <Button size="sm" variant="outline" className="h-6 gap-1 text-[10px]" onClick={() => setLightboxUrl(pod.foto_entrega_url)}>
+                              <Camera className="h-3 w-3" /> Foto
+                            </Button>
+                          )}
+                          {pod?.observacao && <span className="text-[10px] text-slate-500">{pod.observacao}</span>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Alertas da operação */}
+            {dados.alertas.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-amber-800">
+                  <AlertTriangle className="h-3.5 w-3.5" /> Alertas de Geofencing / Operação
+                </p>
+                <div className="space-y-1">
+                  {dados.alertas.map((a) => (
+                    <p key={a.id} className="text-[10px] text-amber-800">
+                      {fmtDataHora(a.created_at)} · {a.tipo || "alerta"} · {a.severidade || "—"} · {a.mensagem || ""} ({a.status || "aberto"})
+                    </p>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <Lightbox open={Boolean(lightboxUrl)} media={midias} currentUrl={lightboxUrl} onUrlChange={setLightboxUrl} />
+    </div>
+  );
+
+  if (embedded) return conteudo;
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex h-[92vh] w-[96vw] max-w-[1200px] flex-col overflow-hidden rounded-2xl p-0" aria-describedby={undefined}>
+        <DialogTitle className="sr-only">Dossiê Completo da Rota</DialogTitle>
+        <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">{conteudo}</div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CardResumo({ titulo, valor, icone }: { titulo: string; valor: string; icone: React.ReactNode }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-3">
+      <p className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-wide text-slate-500">
+        {icone} {titulo}
+      </p>
+      <p className="mt-1 truncate text-xs font-bold text-slate-800" title={valor}>
+        {valor}
+      </p>
+    </div>
+  );
+}
+
+function InfoPequena({ label, valor }: { label: string; valor: string }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[9px] font-semibold uppercase text-slate-400">{label}</p>
+      <p className="truncate text-slate-700" title={valor}>{valor}</p>
+    </div>
+  );
+}
+
+function Marco({ label, hora }: { label: string; hora?: string | null }) {
+  const feito = Boolean(hora);
+  return (
+    <div className={`rounded-lg border px-2 py-1.5 ${feito ? "border-emerald-200 bg-emerald-50" : "border-slate-200 bg-slate-50"}`}>
+      <p className="text-[9px] font-bold text-slate-500">{label}</p>
+      <p className={`text-[11px] font-bold ${feito ? "text-emerald-700" : "text-slate-400"}`}>{feito ? fmtHora(hora) : "—"}</p>
+    </div>
+  );
+}

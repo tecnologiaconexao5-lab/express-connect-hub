@@ -1,5 +1,48 @@
 ﻿# Summary
 
+## MISSÃO REALTIME-INSTANTANEO-DOSSIE-ROTA (2026-12-13)
+
+**Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m04s) · `npx vitest run` roteiros 15/15 + escala_os 11/11 + e2e 7/7 + refino 22/22 + POD/endereços 12/12 (67/67) · ESLint 0 no componente novo.
+
+### Entregas
+1. **Realtime instantâneo na grade e no modal** (`EscalaLista`): canal único com `postgres_changes` em `alocacoes_escala` (grade) e, filtrado pela alocação aberta (`alocacao_id=eq`), em `rota_paradas`, `entregas_protocolo`, `delivery_proofs` (`operation_id=eq`) e `operacao_alertas`. Debounce de 350 ms recarrega a grade (`loadAlocacoes`) e, com o modal aberto, reidrata **paradas/dossiê**, **tempos reais** (`buscarTemposReaisAlocacao`) e **KM Inicial/Final/Total** do App (`metadata.kmInicial/km.kmFinal`), atualizando status da escala e marcos sem recarregar a página.
+2. **Dossiê completo da rota** (`DossieRotaFechada.tsx`, NOVO): painel consolidado (cliente, prestador/placa, romaneio/OC, origem, entregues/pendentes/devolvidas, KM inicial/final/total/franquia/excedente, faturamento do cliente, repasse líquido), marcos reais (Chegada no Pátio, Início/Fim Carregamento, Saída para Rua, Finalização), **galeria auditável com lightbox** (chegada/carregamento, hodômetro inicial/final via `f_km_evidencias_operacao`, fotos/canhotos/assinaturas de cada POD), lista de **paradas/protocolos** com recebedor, RG/CPF, data/hora, coordenadas e selo **Dentro do Raio x Fora do Raio • Xm + justificativa**, além dos alertas de geofencing. Exportação **"Gerar Dossiê PDF da Rota"** (jsPDF com resumo, marcos, paradas e evidências; imagens embutidas quando acessíveis).
+3. **Integração**: o dossiê aparece embutido na aba **Resumo do Dia** (quando há alocação aberta) e é acessível pelo novo ícone **FileSearch** na linha da grade (Controle Diário e Grade Horizontal). O próprio dossiê assina realtime das 5 tabelas filtradas pela alocação e se atualiza sozinho.
+4. **Serviço de comprovantes**: `EntregaOS`/`PontoComprovanteOS` ganharam `latitude`, `longitude`, `fora_geofence`, `distancia_parada_metros` e `justificativa_geofence`, com `entregas_protocolo` selecionando os campos — habilitando o selo de geofencing no dossiê e nos comprovantes.
+
+### Arquivos
+- `src/components/operacao/DossieRotaFechada.tsx` (NOVO) · `src/components/operacao/EscalaLista.tsx` · `src/services/comprovantes/comprovantesService.ts` · `AGENTS.md`
+
+### Pendências
+1. (QA) Abrir a alocação e simular ações do App (aceite, chegada, carregamento, paradas, POD, KM, geofence): grade/modal/dossiê devem atualizar em segundos sem F5.
+2. (QA) Dossiê em rota finalizada: conferir galeria/lightbox, coordenadas, selo de raio com justificativa e PDF.
+3. (deploy) `git push` (Vercel).
+
+---
+
+## MISSÃO REFINO-VISUAL-ALOCACAO-FAVORITOS-MOEDA-KM (2026-12-13)
+
+**Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m03s) · `npx vitest run` roteiros 15/15 + escala_os 11/11 + e2e 7/7 + refino 22/22 + osmobile endereços 18/18 (73/73) · ESLint 0 nos arquivos novos.
+
+### Entregas
+1. **Cabeçalho sofisticado + rodapé claro**: o modal Gerenciar Alocação exibe badges em tempo real de **Prestador (+ tipo/placa)**, **Cliente vinculado**, **Data** e **Status** (edição ou "Nova alocação"). Rodapé com **Confirmar via WA**, **Despachar para App**, **Avisar Retorno** (novo) e **Salvar na Grade**; habilitados quando há prestador, com toast explicando o campo faltante ao clicar. **Avisar Retorno** registra `portal_notificacoes` (event_type `aviso_retorno`) quando a alocação já existe e abre o WhatsApp do prestador.
+2. **Origem automática + favoritos (★)**: continua preenchendo Origem ao selecionar Cliente (cadastro + geocoding). `RoteiroParadasTab` agora lista os favoritos de `enderecos_clientes` do cliente (chips com ★, 1 clique aplica e re-geocodifica) e o botão **Favoritos (★) — Salvar Endereço** persiste a origem atual via `salvarEnderecoFavoritoCliente` (dedup por logradouro+número).
+3. **Importador IA → Romaneio/OC + moeda**: botão de exemplo renomeado para **Carregar Romaneio Modelo**; quando a extração (foto/print/PDF/Excel/CSV/**DOCX**) traz `numero_romaneio`, o `onCabecalhoChange` espelha automaticamente no campo **Romaneio / OC do Cliente** da aba Dados. DOCX é lido localmente (`docxParaTexto` via JSZip → `planilha_texto` sem envio binário). Novo `CurrencyInput` (`R$ 0,00`) aplicado a Ajuste Manual, Valor Fixo, KM Excedente, Combustível, Pedágio, R$/Ajudante, Diárias, Desconto e 2ª/3ª Saída.
+4. **Modo de Apuração de KM**: novo seletor em Regras de Execução do App (`modo_apuracao_km`: `rota` | `app`) persistido em `alocacoes_escala.metadata.regras_app`; resumo em Roteiro & Paradas. `rota` usa a distância do roteirizador/romaneio e oculta KM Inicial/Final no App; `app` exige KM Inicial/Final e calcula KM total/excedente.
+
+### Arquivos
+- `src/components/ui/CurrencyInput.tsx` (NOVO) · `src/components/operacao/EscalaLista.tsx` · `src/components/operacao/RoteiroParadasTab.tsx` · `src/components/operacao/ImportadorRotaInteligente.tsx`
+- `src/services/operacao/romaneioImportService.ts` (DOCX + aceite/mime) · `src/services/operacao/programacaoOperacionalService.ts` (`ModoApuracaoKm`, padrão das regras) · `AGENTS.md`
+
+### Pendências
+1. (QA) Headers/rodapé: validar toasts de campos faltantes, Avisar Retorno (WhatsApp + push) e status badges em edição.
+2. (QA) Favoritos: salvar 2+ endereços, alternar por chip e confirmar `enderecos_clientes`/geocoding.
+3. (QA) Importar DOCX/XLSX/PDF com romaneio → conferir `numeroOC` preenchido e máscara `R$ 0,00` nos campos financeiros.
+4. (QA/App) Modo de KM `rota` oculta KM no App; `app` exige Início/Fim e calcula excedente.
+5. (deploy) `git push` (Vercel).
+
+---
+
 ## MISSÃO REFINO-MODAL-ALOCACAO-FULLSCREEN — Tela cheia, regras do App e romaneio 7Oliveiras (2026-12-13)
 
 **Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (1m36s) · `npx vitest run src/test/roteiros_programacao_extrator.test.ts` 15/15 + regressão `escala_os_01` 5/5, `escala_os_03` 6/6, `escala_e2e_08h` 7/7, `refino_operacao_premium` 22/22 (55/55) · ESLint 0 erros nos arquivos novos.

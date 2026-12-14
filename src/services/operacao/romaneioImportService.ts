@@ -11,6 +11,7 @@
 //   - modelo de planilha para importação manual.
 // ============================================================================
 import * as XLSX from "xlsx";
+import JSZip from "jszip";
 import { supabase } from "@/lib/supabase";
 import type { PedidoRoteirizacao } from "@/types/roteirizacao";
 
@@ -74,6 +75,8 @@ const MIMES_IMAGEM = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
 const EXT_IMAGEM = [".jpg", ".jpeg", ".png", ".webp"];
 const EXT_PDF = [".pdf"];
 const EXT_PLANILHA = [".xlsx", ".xls", ".csv"];
+const EXT_WORD = [".docx"];
+const MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 export const COLUNAS_ROMANEIO: Array<{ chave: keyof RomaneioParada | "sequencia"; label: string }> = [
   { chave: "sequencia", label: "#" },
@@ -138,6 +141,7 @@ export function mimeDoArquivo(file: File): string {
   if (nome.endsWith(".xlsx")) {
     return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   }
+  if (nome.endsWith(".docx")) return MIME_DOCX;
   if (nome.endsWith(".png")) return "image/png";
   if (nome.endsWith(".webp")) return "image/webp";
   return "image/jpeg";
@@ -152,9 +156,11 @@ export function aceitaArquivo(file: File): boolean {
     mime.includes("spreadsheet") ||
     mime.includes("ms-excel") ||
     mime === "text/csv" ||
+    mime.includes("wordprocessingml") ||
     EXT_IMAGEM.some((e) => nome.endsWith(e)) ||
     EXT_PDF.some((e) => nome.endsWith(e)) ||
-    EXT_PLANILHA.some((e) => nome.endsWith(e))
+    EXT_PLANILHA.some((e) => nome.endsWith(e)) ||
+    EXT_WORD.some((e) => nome.endsWith(e))
   );
 }
 
@@ -167,6 +173,12 @@ function ehPlanilha(file: File): boolean {
     mime === "text/csv" ||
     EXT_PLANILHA.some((e) => nome.endsWith(e))
   );
+}
+
+function ehWord(file: File): boolean {
+  const nome = file.name.toLowerCase();
+  const mime = mimeDoArquivo(file).toLowerCase();
+  return mime.includes("wordprocessingml") || EXT_WORD.some((e) => nome.endsWith(e));
 }
 
 function arrayBufferParaBase64(buffer: ArrayBuffer): string {
@@ -200,6 +212,30 @@ export async function planilhaParaTexto(file: File): Promise<string> {
     partes.push(`### ABA: ${nomeAba}\n${csv}`);
   }
   return partes.join("\n\n");
+}
+
+/**
+ * Extrai o texto de um arquivo Word (.docx) localmente, sem depender de
+ * conversão no servidor: lê word/document.xml via JSZip e limpa o XML.
+ */
+export async function docxParaTexto(file: File): Promise<string> {
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const documento = zip.file("word/document.xml");
+  if (!documento) return "";
+  const xml = await documento.async("string");
+  const texto = xml
+    .replace(/<w:tab[^>]*\/>/g, "\t")
+    .replace(/<\/w:p>/g, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+  return texto;
 }
 
 function numero(v: unknown): number {
@@ -269,7 +305,7 @@ export async function extrairRomaneioIA(files: File[]): Promise<ResultadoRomanei
   if (invalidos.length) {
     return {
       ok: false,
-      erro: `Formato não suportado: ${invalidos.map((f) => f.name).join(", ")}. Use JPG/PNG/WEBP, PDF, XLSX, XLS ou CSV.`,
+      erro: `Formato não suportado: ${invalidos.map((f) => f.name).join(", ")}. Use JPG/PNG/WEBP, PDF, XLSX, XLS, CSV ou DOCX.`,
     };
   }
   const grandes = files.filter((f) => f.size > MAX_BYTES);
@@ -290,6 +326,13 @@ export async function extrairRomaneioIA(files: File[]): Promise<ResultadoRomanei
         } catch (e) {
           console.warn("[romaneioImport] Falha ao ler planilha local:", e);
         }
+      } else if (ehWord(file)) {
+        try {
+          textosPlanilha.push(await docxParaTexto(file));
+        } catch (e) {
+          console.warn("[romaneioImport] Falha ao ler DOCX local:", e);
+        }
+        continue;
       }
       arquivos.push(await arquivoParaPayload(file));
     }

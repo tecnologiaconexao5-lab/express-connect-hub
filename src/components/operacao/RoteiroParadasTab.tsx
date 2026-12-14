@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { MapPin, Search, Loader2, FileSpreadsheet, Wallet, Download, ShieldCheck } from "lucide-react";
+import { MapPin, Search, Loader2, FileSpreadsheet, Wallet, Download, ShieldCheck, Star } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,6 +18,11 @@ import {
 } from "@/services/operacao/tabelaFaixaKmService";
 import type { OrigemCliente, RegrasExecucaoApp } from "@/services/operacao/programacaoOperacionalService";
 import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
+import {
+  buscarHistoricoEnderecosCliente,
+  salvarEnderecoFavoritoCliente,
+  type EnderecoHistoricoCliente,
+} from "@/services/clientes/historicoEnderecosCliente";
 
 export interface RoteiroParadasTabProps {
   clienteId: string;
@@ -54,6 +59,9 @@ export default function RoteiroParadasTab({
   const [buscandoFaixa, setBuscandoFaixa] = useState(false);
   const [geocodificando, setGeocodificando] = useState(false);
   const [carregandoModelo, setCarregandoModelo] = useState(false);
+  const [favoritos, setFavoritos] = useState<EnderecoHistoricoCliente[]>([]);
+  const [carregandoFavoritos, setCarregandoFavoritos] = useState(false);
+  const [salvandoFavorito, setSalvandoFavorito] = useState(false);
   const [faixa, setFaixa] = useState<FaixaKmCliente | null>(null);
   const [valorSugerido, setValorSugerido] = useState(0);
   const [detalheFaixa, setDetalheFaixa] = useState("");
@@ -64,6 +72,25 @@ export default function RoteiroParadasTab({
     setValorSugerido(0);
     setDetalheFaixa("");
   }, [clienteId, tipoVeiculo]);
+
+  // Endereços favoritos (★) do cliente vinculado (tabela enderecos_clientes).
+  useEffect(() => {
+    let ativo = true;
+    setFavoritos([]);
+    if (!clienteId) return () => { ativo = false; };
+    setCarregandoFavoritos(true);
+    buscarHistoricoEnderecosCliente(clienteId)
+      .then((lista) => {
+        if (ativo) setFavoritos(lista);
+      })
+      .catch(() => {
+        if (ativo) setFavoritos([]);
+      })
+      .finally(() => {
+        if (ativo) setCarregandoFavoritos(false);
+      });
+    return () => { ativo = false; };
+  }, [clienteId]);
 
   const o = origem || {};
 
@@ -199,6 +226,59 @@ export default function RoteiroParadasTab({
     }
   };
 
+  // Aplica um endereço favorito (★) como origem de coleta.
+  const aplicarFavorito = (f: EnderecoHistoricoCliente) => {
+    onOrigemChange({
+      cep: f.cep || "",
+      logradouro: f.logradouro || "",
+      numero: f.numero || "",
+      complemento: f.complemento || "",
+      bairro: f.bairro || "",
+      cidade: f.cidade || "",
+      uf: f.uf || "",
+      latitude: f.latitude ?? null,
+      longitude: f.longitude ?? null,
+    });
+    toast.success(`Endereço "${f.nomeLocal || f.logradouro || "favorito"}" aplicado à origem.`);
+  };
+
+  // Salva o endereço atual da origem como favorito do cliente.
+  const salvarFavoritoAtual = async () => {
+    if (!clienteId) {
+      toast.error("Vincule um cliente para salvar endereços favoritos.");
+      return;
+    }
+    if (!o.logradouro) {
+      toast.error("Preencha ao menos o logradouro da origem para salvar o favorito.");
+      return;
+    }
+    setSalvandoFavorito(true);
+    try {
+      const res = await salvarEnderecoFavoritoCliente(clienteId, {
+        tipoEndereco: "Coleta",
+        nomeLocal: [o.logradouro, o.numero].filter(Boolean).join(", "),
+        cep: o.cep,
+        logradouro: o.logradouro,
+        numero: o.numero,
+        complemento: o.complemento,
+        bairro: o.bairro,
+        cidade: o.cidade,
+        uf: o.uf,
+        latitude: o.latitude ?? null,
+        longitude: o.longitude ?? null,
+      });
+      if (!res.ok) {
+        toast.error(res.erro || "Não foi possível salvar o favorito.");
+        return;
+      }
+      toast.success(res.atualizado ? "Endereço favorito atualizado (★)." : "Endereço salvo nos favoritos (★).");
+      const lista = await buscarHistoricoEnderecosCliente(clienteId);
+      setFavoritos(lista);
+    } finally {
+      setSalvandoFavorito(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <Card>
@@ -256,6 +336,46 @@ export default function RoteiroParadasTab({
               <Loader2 className="w-3 h-3 animate-spin" /> Geocodificando origem...
             </p>
           ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs text-amber-700 border-amber-200 bg-amber-50 hover:bg-amber-100"
+              onClick={salvarFavoritoAtual}
+              disabled={salvandoFavorito || !clienteId || !o.logradouro}
+              title="Salvar o endereço atual como favorito (★) do cliente"
+            >
+              {salvandoFavorito ? (
+                <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+              ) : (
+                <Star className="w-3.5 h-3.5 mr-1" />
+              )}
+              Favoritos (★) — Salvar Endereço
+            </Button>
+            {carregandoFavoritos ? (
+              <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                <Loader2 className="w-3 h-3 animate-spin" /> Carregando favoritos...
+              </span>
+            ) : favoritos.length === 0 ? (
+              <span className="text-[10px] text-slate-400">Nenhum endereço favorito do cliente.</span>
+            ) : (
+              favoritos.slice(0, 8).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => aplicarFavorito(f)}
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-amber-400 hover:bg-amber-50"
+                  title={[f.logradouro, f.numero, f.bairro, f.cidade].filter(Boolean).join(", ")}
+                >
+                  <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                  {f.nomeLocal || f.logradouro || "Endereço"}
+                  {f.cidade && <span className="text-slate-400">· {f.cidade}</span>}
+                </button>
+              ))
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -276,7 +396,7 @@ export default function RoteiroParadasTab({
           ) : (
             <Download className="w-3.5 h-3.5 mr-1" />
           )}
-          Carregar Romaneio Modelo (7Oliveiras - 9 Entregas)
+          Carregar Romaneio Modelo
         </Button>
       </div>
 
@@ -402,6 +522,9 @@ export default function RoteiroParadasTab({
                 {ativo ? "✓" : "—"} {label}
               </span>
             ))}
+            <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-700">
+              KM: {regrasApp.modo_apuracao_km === "rota" ? "definido pela rota" : "informado pelo prestador"}
+            </span>
           </CardContent>
         </Card>
       )}
