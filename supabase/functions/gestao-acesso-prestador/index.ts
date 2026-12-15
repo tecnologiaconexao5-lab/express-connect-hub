@@ -36,21 +36,14 @@ function json(status: number, body: Record<string, unknown>): Response {
 }
 
 function gerarSenhaTemporaria(): string {
-  const grupos = [
-    "ABCDEFGHJKLMNPQRSTUVWXYZ",
-    "abcdefghijkmnopqrstuvwxyz",
-    "23456789",
-    "!@#$%&*",
-  ];
-  const todos = grupos.join("");
-  const bytes = crypto.getRandomValues(new Uint8Array(20));
-  const senha = grupos.map((grupo, i) => grupo[bytes[i] % grupo.length]);
-  for (let i = grupos.length; i < bytes.length; i++) senha.push(todos[bytes[i] % todos.length]);
-  for (let i = senha.length - 1; i > 0; i--) {
-    const j = crypto.getRandomValues(new Uint8Array(1))[0] % (i + 1);
-    [senha[i], senha[j]] = [senha[j], senha[i]];
-  }
-  return senha.join("");
+  const limite = 900000;
+  const faixa = 0x100000000;
+  const maximo = Math.floor(faixa / limite) * limite;
+  const buffer = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(buffer);
+  } while (buffer[0] >= maximo);
+  return String(100000 + (buffer[0] % limite));
 }
 
 function habilitarPermissoesApp(metadata: unknown): Record<string, unknown> {

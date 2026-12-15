@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { listarOcorrenciasAtivasPrestador } from "@/services/operacao/segurancaAppService";
-import { ArrowLeft, Star, FileSignature, Upload, Plus, Trash2, Edit, Camera, Sparkles, Loader2, Truck, CreditCard, Users, List, ShieldAlert, ShieldCheck, CalendarDays, ClipboardCheck, MessageCircle, BellRing, RefreshCw, Gauge, KeyRound, Mail, Copy } from "lucide-react";
+import { ArrowLeft, Star, FileSignature, FileText, Upload, Plus, Trash2, Edit, Camera, Sparkles, Loader2, Truck, CreditCard, Users, List, ShieldAlert, ShieldCheck, CalendarDays, ClipboardCheck, MessageCircle, BellRing, RefreshCw, Gauge, KeyRound, Mail, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,7 +20,7 @@ import { supabase } from "@/lib/supabase";
 import {
   Prestador, TIPO_PARCEIRO_LABEL, TIPO_PARCEIRO_COR, STATUS_LABEL, STATUS_COR,
   TIPO_VEICULO_LABEL, TipoParceiro, StatusPrestador, TipoVeiculo, StatusDocumento,
-  VeiculoPrestador, PermissoesPrestador, normalizarStatusPrestador, STATUS_OPCOES_CANONICAS,
+  VeiculoPrestador, PermissoesPrestador, DocumentoPrestador, normalizarStatusPrestador, STATUS_OPCOES_CANONICAS,
 } from "./types";
 import { DocumentoIAReportModal } from "@/components/documentos/DocumentoIAReportModal";
 import { DocumentoAcoesDropdown } from "@/components/documentos/DocumentoAcoesDropdown";
@@ -63,6 +63,8 @@ import {
 } from "@/services/recrutamento/talentComunicacaoService";
 import { gerirAcessoPrestador, type AcaoGestaoAcessoPrestador } from "@/services/prestadores/gestaoAcessoPrestadorService";
 import { AprovarPrestadorModal } from "./AprovarPrestadorModal";
+import { ehSenhaNumerica6, gerarSenhaNumerica6 } from "@/lib/senhaPrestador";
+import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 
 const BUCKET_PRESTADORES = "documentos_prestadores";
 const DRAFT_KEY = "conexao_prestador_draft";
@@ -141,9 +143,58 @@ const calculateAge = (birthDate?: string) => {
 
 const DOCS_TIPOS = [
   "CNH Frente", "CNH Verso", "Documento Pessoal", "Comprovante de Residência",
-  "Comprovante Bancário", "Contrato", "CRLV", "Documento do Veículo", "ANTT",
-  "Apólice de Seguro", "Outros",
+  "Comprovante Bancário", "Contrato", "CRLV", "Documento do Veículo",
+  "Foto do Veículo", "ANTT", "Apólice de Seguro", "Outros",
 ];
+
+function normalizarTipoDocumentoExibicao(tipoRaw: unknown, jaExistentes?: Set<string>): string {
+  const original = String(tipoRaw || "").trim();
+  const norm = original
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  if (!norm) return "Outros";
+  if (norm.includes("cnh frente")) return "CNH Frente";
+  if (norm.includes("cnh verso")) return "CNH Verso";
+  if (norm === "cnh" || norm.includes("habilitacao")) {
+    if (jaExistentes && !jaExistentes.has("CNH Frente")) return "CNH Frente";
+    if (jaExistentes && !jaExistentes.has("CNH Verso")) return "CNH Verso";
+    return "CNH Frente";
+  }
+  if (norm.includes("crlv")) return "CRLV";
+  if (norm.includes("foto") && (norm.includes("veiculo") || norm.includes("placa"))) return "Foto do Veículo";
+  if (norm.includes("placa")) return "Foto do Veículo";
+  if (
+    norm.includes("documento do veiculo") ||
+    norm.includes("veiculo frente") ||
+    norm.includes("veiculo traseira") ||
+    norm.includes("lateral do veiculo") ||
+    norm.includes("interna do bau") ||
+    norm.includes("doc. veiculo") ||
+    norm.includes("doc veiculo")
+  ) {
+    return "Documento do Veículo";
+  }
+  if (norm.includes("selfie") || norm.includes("documento pessoal") || norm.includes("rg") || norm.includes("cpf")) {
+    return "Documento Pessoal";
+  }
+  if (norm.includes("resid") || norm.includes("endereco")) return "Comprovante de Residência";
+  if (norm.includes("banc")) return "Comprovante Bancário";
+  if (norm.includes("antt") || norm.includes("rntrc")) return "ANTT";
+  if (norm.includes("seguro") || norm.includes("apolice")) return "Apólice de Seguro";
+  if (norm.includes("contrato")) return "Contrato";
+  if (DOCS_TIPOS.includes(original)) return original;
+  return "Outros";
+}
+
+const urlDocumentoEhPdf = (url?: string | null): boolean =>
+  /\.pdf(?:$|\?)/i.test(String(url || ""));
+
+const nomeArquivoDeUrl = (url?: string | null, padrao?: string): string => {
+  const semQuery = String(url || "").split("?")[0];
+  const ultimo = semQuery.split("/").filter(Boolean).pop();
+  return ultimo || padrao || "documento";
+};
 
 const documentoAcoesFallback = (
   tipo: string,
@@ -323,6 +374,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   const [fotoRef, setFotoRef] = useState<string | null>(initial?.foto || null);
   const [fotoPreview, setFotoPreview] = useState<string | null>(null);
   const [documentosPendentes, setDocumentosPendentes] = useState<Array<{tipo: string, file: File}>>([]);
+  const [docLightboxUrl, setDocLightboxUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!p.id) return;
@@ -401,9 +453,9 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     if (!senhaTemporaria) return;
     try {
       await navigator.clipboard.writeText(senhaTemporaria);
-      toast.success("Senha temporária copiada.");
+      toast.success("Senha numérica copiada.");
     } catch (error: unknown) {
-      console.error("Erro ao copiar senha temporária:", error);
+      console.error("Erro ao copiar senha numérica:", error);
       toast.error("Não foi possível copiar a senha. Selecione e copie manualmente.");
     }
   };
@@ -411,7 +463,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   const copiarCredenciaisAcesso = async () => {
     const texto = [
       emailAcesso ? `E-mail de login: ${emailAcesso}` : "",
-      senhaTemporaria ? `Senha temporária: ${senhaTemporaria}` : "",
+      senhaTemporaria ? `Senha numérica: ${senhaTemporaria}` : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -442,7 +494,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       "",
       "*Seu acesso ao App do Motorista:*",
       `*E-mail:* ${emailAcesso}`,
-      senhaTemporaria ? `*Senha temporária:* ${senhaTemporaria}` : "Use a senha já cadastrada no App.",
+      senhaTemporaria ? `*Senha numérica:* ${senhaTemporaria}` : "Use a senha já cadastrada no App.",
       "",
       "Baixe o aplicativo da Conexão Express e troque a senha no primeiro acesso.",
     ].join("\n");
@@ -476,8 +528,8 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       return;
     }
     const senha = novaSenhaManual.trim();
-    if (senha.length < 8) {
-      toast.error("A senha deve ter pelo menos 8 caracteres.");
+    if (!ehSenhaNumerica6(senha)) {
+      toast.error("A senha deve ter exatamente 6 dígitos numéricos.");
       return;
     }
     setSalvandoSenhaManual(true);
@@ -509,7 +561,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       "*Conexão Express* 🟠",
       "*Acesso ao App do Motorista*",
       `*E-mail:* ${email}`,
-      senha ? `*Senha:* ${senha}` : "Use a opção “Esqueci minha senha” no app para criar sua senha.",
+      senha ? `*Senha numérica:* ${senha}` : "Use a opção “Esqueci minha senha” no app para criar sua senha.",
       "",
       "Baixe o aplicativo da Conexão Express e altere a senha no primeiro acesso.",
     ].join("\n");
@@ -546,7 +598,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       const [legadoRes, metadata] = await Promise.all([
         supabase
           .from("documentos_prestadores")
-          .select("id, tipo, url, created_at")
+          .select("id, tipo, tipo_documento, url, arquivo_path, status, status_validacao, observacao, data_validade, data_vencimento, created_at, updated_at")
           .eq("prestador_id", p.id)
           .order("created_at", { ascending: false }),
         listarDocumentosMetadata("prestadores", p.id),
@@ -556,21 +608,57 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
         console.error("[Documentos] Erro ao carregar tabela legada:", legadoRes.error);
       }
 
-      const porTipo = new Map<string, {
-        tipo: string;
-        url?: string;
-        status: StatusDocumento;
-        dataEnvio?: string;
-      }>();
+      const docsPorTipo = new Map<string, DocumentoPrestador[]>();
+      const tiposExistentes = new Set<string>();
+      const pushDoc = (doc: DocumentoPrestador) => {
+        const lista = docsPorTipo.get(doc.tipo) || [];
+        const refNova = referenciaEstavelDocumento(doc.url) || doc.url || "";
+        const duplicado = lista.some((d) => {
+          const refAtual = referenciaEstavelDocumento(d.url) || d.url || "";
+          return refNova && refAtual && refNova === refAtual;
+        });
+        if (duplicado) return;
+        lista.push(doc);
+        docsPorTipo.set(doc.tipo, lista);
+        tiposExistentes.add(doc.tipo);
+      };
 
       for (const d of legadoRes.data || []) {
-        const row = d as { tipo?: string; url?: string; created_at?: string };
-        if (!row.tipo) continue;
-        porTipo.set(row.tipo, {
-          tipo: row.tipo,
-          url: (await resolverUrlDocumento(row.url, { prestadorId: p.id })) ?? undefined,
-          status: "valido",
-          dataEnvio: row.created_at,
+        const row = d as {
+          tipo?: string;
+          tipo_documento?: string;
+          url?: string;
+          arquivo_path?: string;
+          status?: string;
+          status_validacao?: string;
+          observacao?: string;
+          data_validade?: string;
+          data_vencimento?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        const tipoRaw = row.tipo || row.tipo_documento;
+        if (!tipoRaw) continue;
+        const tipo = normalizarTipoDocumentoExibicao(tipoRaw, tiposExistentes);
+        const refBruta = row.arquivo_path || row.url || undefined;
+        const urlAssinada = await resolverUrlDocumento(refBruta, { prestadorId: p.id });
+        const validade = row.data_validade || row.data_vencimento || undefined;
+        let status: StatusDocumento = "em_analise";
+        const statusLegado = String(row.status_validacao || row.status || "").toLowerCase();
+        if (/aprov|valid/.test(statusLegado)) status = "valido";
+        else if (/reprov|rejeit/.test(statusLegado)) status = "reprovado";
+        else if (/venc/.test(statusLegado)) status = "vencido";
+        else if (/pend/.test(statusLegado)) status = "pendente";
+        pushDoc({
+          id: (d as { id?: string }).id,
+          tipo,
+          url: urlAssinada ?? undefined,
+          status,
+          dataEnvio: row.created_at || row.updated_at,
+          dataVencimento: validade,
+          caminhoStorage: refBruta,
+          nomeArquivo: nomeArquivoDeUrl(refBruta, tipoRaw),
+          observacaoInterna: row.observacao,
         });
       }
 
@@ -582,18 +670,21 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       );
 
       for (const item of metadataResolvida) {
-        const tipo = item.metadata.tipo;
-        if (!tipo) continue;
-        porTipo.set(tipo, {
+        if (!item.metadata.tipo) continue;
+        const tipo = normalizarTipoDocumentoExibicao(item.metadata.tipo, tiposExistentes);
+        pushDoc({
+          id: item.metadata.id,
           tipo,
           url: item.url ?? undefined,
           status: statusIAParaStatusDocumento(item.metadata.status_ia),
           dataEnvio: item.metadata.data_inclusao,
+          caminhoStorage: item.metadata.url,
+          nomeArquivo: item.metadata.nome || nomeArquivoDeUrl(item.metadata.url, tipo),
         });
       }
 
       setDocumentosMetadata(metadata);
-      setP(prev => ({ ...prev, documentos: Array.from(porTipo.values()) }));
+      setP(prev => ({ ...prev, documentos: Array.from(docsPorTipo.values()).flat() }));
     };
     carregarDocumentos();
   }, [p.id]);
@@ -1051,6 +1142,24 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     if (file) void handleDocFile(tipoDocumento, file);
   };
 
+  const baixarDocumento = async (url: string, nomeArquivo: string) => {
+    try {
+      const resposta = await fetch(url, { cache: "no-store" });
+      if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
+      const blob = await resposta.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = nomeArquivo || "documento";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
   const handleAnalisarIA = async (tipoDocumento: string) => {
     const prestadorId = p.id;
     if (!prestadorId) {
@@ -1441,6 +1550,17 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     if (!veiculo) return "";
     return TIPO_VEICULO_LABEL[veiculo.tipoVeiculo] || String(veiculo.tipoVeiculo || "");
   }, [p.veiculos]);
+
+  const documentosMidias = useMemo<LightboxMedia[]>(
+    () =>
+      (p.documentos || [])
+        .filter((d) => d.url && !urlDocumentoEhPdf(d.url))
+        .map((d) => ({
+          url: d.url as string,
+          label: `${d.tipo}${d.nomeArquivo ? ` — ${d.nomeArquivo}` : ""}`,
+        })),
+    [p.documentos],
+  );
 
   // Regra 12: isCandidato quando o prestador está em etapas iniciais do funil
   const isCandidatoTalento = useMemo(() => {
@@ -2002,9 +2122,15 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {DOCS_TIPOS.map((tipo) => {
-                const doc = p.documentos?.find((d) => d.tipo === tipo);
-                const meta = documentosMetadata.find((m) => m.tipo === tipo);
+                const docsDoTipo = (p.documentos || []).filter((d) => d.tipo === tipo);
+                const doc = docsDoTipo[0];
+                const meta = documentosMetadata.find((m) => normalizarTipoDocumentoExibicao(m.tipo) === tipo);
                 const docAcoes = meta ?? (doc ? documentoAcoesFallback(tipo, doc.url, p.id, p.nomeCompleto) : null);
+                const arquivos = docsDoTipo.length > 0
+                  ? docsDoTipo
+                  : doc?.url
+                    ? [doc]
+                    : [];
                 return (
                   <Card
                     key={tipo}
@@ -2055,6 +2181,48 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       </p>
                       {doc?.dataVencimento && (
                         <p className="text-xs text-muted-foreground mb-2">Vencimento: {new Date(doc.dataVencimento).toLocaleDateString("pt-BR")}</p>
+                      )}
+                      {arquivos.length > 0 && (
+                        <div className="mb-2 flex flex-wrap gap-2">
+                          {arquivos.map((arquivo, idx) => {
+                            const url = arquivo.url;
+                            if (!url) return null;
+                            const pdf = urlDocumentoEhPdf(url);
+                            const nome = arquivo.nomeArquivo || nomeArquivoDeUrl(url, `${tipo}-${idx + 1}`);
+                            return (
+                              <div key={`${arquivo.id || url}-${idx}`} className="relative">
+                                {pdf ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
+                                    className="flex h-20 w-24 flex-col items-center justify-center gap-1 rounded border border-slate-200 bg-slate-50 px-1 text-[9px] font-semibold text-slate-600 hover:bg-slate-100"
+                                    title={nome}
+                                  >
+                                    <FileText className="h-6 w-6 text-rose-600" />
+                                    <span className="w-full truncate text-center">PDF</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDocLightboxUrl(url)}
+                                    className="block overflow-hidden rounded border border-slate-200 hover:opacity-80"
+                                    title={`Ampliar ${nome}`}
+                                  >
+                                    <img src={url} alt={`${tipo} — ${nome}`} className="h-20 w-24 object-cover" loading="lazy" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void baixarDocumento(url, nome)}
+                                  className="absolute right-0.5 top-0.5 rounded bg-black/65 px-1 py-0.5 text-[8px] font-bold text-white hover:bg-black/80"
+                                  title="Baixar arquivo"
+                                >
+                                  Baixar
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
                       {meta?.relatorio_ia && (
                         <p className="text-[11px] text-muted-foreground mb-2">
@@ -2641,6 +2809,16 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       type="button"
                       variant="outline"
                       className="gap-2"
+                      onClick={() => void executarAcaoAcesso("gerar_credenciais")}
+                      disabled={!!acaoAcessoEmCurso || !emailAcesso.trim() || !p.id}
+                    >
+                      {acaoAcessoEmCurso === "gerar_credenciais" ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                      Gerar Nova Senha Numérica
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="gap-2"
                       onClick={() => void enviarLinkRedefinicaoSenha()}
                       disabled={enviandoLinkSenha || !emailAcesso.trim()}
                     >
@@ -2659,25 +2837,36 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                   </div>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <Input
-                      type="password"
-                      autoComplete="new-password"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      autoComplete="off"
                       value={novaSenhaManual}
-                      onChange={(event) => setNovaSenhaManual(event.target.value)}
-                      placeholder="Definir nova senha (mín. 8 caracteres)"
+                      onChange={(event) => setNovaSenhaManual(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="Senha numérica de 6 dígitos"
                       disabled={salvandoSenhaManual}
                     />
                     <Button
                       type="button"
+                      variant="outline"
+                      className="gap-2"
+                      onClick={() => setNovaSenhaManual(gerarSenhaNumerica6())}
+                      disabled={salvandoSenhaManual}
+                    >
+                      <Sparkles className="h-4 w-4" /> Gerar 6 dígitos
+                    </Button>
+                    <Button
+                      type="button"
                       className="gap-2"
                       onClick={() => void definirSenhaManual()}
-                      disabled={salvandoSenhaManual || novaSenhaManual.trim().length < 8 || !p.id}
+                      disabled={salvandoSenhaManual || !ehSenhaNumerica6(novaSenhaManual) || !p.id}
                     >
                       {salvandoSenhaManual ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
                       Definir Nova Senha Manualmente
                     </Button>
                   </div>
                   <p className="text-[11px] text-muted-foreground">
-                    A senha manual é aplicada diretamente na conta do app (RPC administrativa para staff).
+                    A senha numérica de 6 dígitos é aplicada diretamente na conta do app (RPC administrativa para staff).
                   </p>
                 </div>
                 <p className="text-xs text-muted-foreground">
@@ -2695,24 +2884,30 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                         <p className="break-all text-sm font-semibold text-slate-900">{emailAcesso || "—"}</p>
                       </div>
                       <div className="min-w-0">
-                        <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">Senha temporária</p>
-                        <code className="break-all text-sm font-semibold text-amber-900">{senhaTemporaria}</code>
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">Senha numérica (6 dígitos)</p>
+                        <code className="break-all text-lg font-black tracking-[0.2em] text-amber-900">{senhaTemporaria}</code>
                       </div>
                     </div>
                     <p className="text-[11px] text-emerald-800">
                       Senha gerada agora. Use “Copiar Acesso para WhatsApp” para enviar ao motorista; recomende a troca no primeiro acesso.
                     </p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="button" size="sm" variant="outline" className="gap-2" onClick={() => void copiarCredenciaisAcesso()}>
-                        <Copy className="h-4 w-4" /> Copiar Credenciais
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-auto min-h-9 w-full justify-center gap-2 whitespace-normal py-2 text-center leading-tight"
+                        onClick={() => void copiarCredenciaisAcesso()}
+                      >
+                        <Copy className="h-4 w-4 shrink-0" /> <span>Copiar Credenciais</span>
                       </Button>
                       <Button
                         type="button"
                         size="sm"
-                        className="gap-2 bg-[#25D366] text-white hover:bg-[#1ebe5b]"
+                        className="h-auto min-h-9 w-full justify-center gap-2 whitespace-normal bg-[#25D366] py-2 text-center leading-tight text-white hover:bg-[#1ebe5b]"
                         onClick={enviarCredenciaisWhatsApp}
                       >
-                        <MessageCircle className="h-4 w-4" /> Enviar Acesso via WhatsApp
+                        <MessageCircle className="h-4 w-4 shrink-0" /> <span>Enviar Acesso via WhatsApp</span>
                       </Button>
                       <Button type="button" size="sm" variant="ghost" className="gap-2 text-xs" onClick={() => void copiarSenhaTemporaria()}>
                         <Copy className="h-3.5 w-3.5" /> Copiar senha
@@ -3624,6 +3819,13 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
           </div>
         </DialogContent>
       </Dialog>
+
+      <Lightbox
+        open={Boolean(docLightboxUrl)}
+        media={documentosMidias}
+        currentUrl={docLightboxUrl}
+        onUrlChange={setDocLightboxUrl}
+      />
 
       <AprovarPrestadorModal
         prestador={p}

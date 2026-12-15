@@ -54,7 +54,7 @@ const montarConviteWhatsApp = (
     "*Seu acesso ao App do Motorista:*",
     `*E-mail:* ${email}`,
     senhaTemporaria
-      ? `*Senha temporária:* ${senhaTemporaria}`
+      ? `*Senha numérica:* ${senhaTemporaria}`
       : "Use a senha já cadastrada no App.",
     "",
     "Baixe o aplicativo da Conexão Express e troque a senha no primeiro acesso.",
@@ -74,7 +74,7 @@ const numeroWhatsApp = (prestador: PrestadorAprovar | null): string => {
 const montarCredenciaisTexto = (email: string, senhaTemporaria?: string): string =>
   [
     `E-mail de login: ${email}`,
-    senhaTemporaria ? `Senha temporária: ${senhaTemporaria}` : "",
+    senhaTemporaria ? `Senha numérica: ${senhaTemporaria}` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -174,7 +174,7 @@ export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess
 
   return (
     <Dialog open={open} onOpenChange={fechar}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="w-[94vw] max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="h-5 w-5 text-emerald-600" />
@@ -232,11 +232,15 @@ export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess
                 <p className="break-all text-sm font-semibold">{resultado.email}</p>
               </div>
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Senha temporária</p>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Senha numérica (6 dígitos)</p>
                 {resultado.senhaTemporaria ? (
                   <>
-                    <code className="break-all text-sm font-semibold text-amber-900">{resultado.senhaTemporaria}</code>
-                    <p className="mt-1 text-xs text-amber-800">Exibida somente nesta tela. Solicite a troca no primeiro acesso.</p>
+                    <code className="block rounded-md bg-amber-50 px-2 py-1 text-lg font-black tracking-[0.2em] text-amber-900">
+                      {resultado.senhaTemporaria}
+                    </code>
+                    <p className="mt-1 text-xs text-amber-800">
+                      Senha numérica: <strong>{resultado.senhaTemporaria}</strong> · exibida somente nesta tela. Solicite a troca no primeiro acesso.
+                    </p>
                   </>
                 ) : (
                   <Badge variant="secondary" className="text-xs">
@@ -246,19 +250,24 @@ export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <Button type="button" variant="outline" className="gap-2" onClick={() => void copiarCredenciais()}>
-                <Copy className="h-4 w-4" />
-                Copiar Credenciais
+            <div className="grid grid-cols-1 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="h-auto min-h-10 w-full justify-center gap-2 whitespace-normal py-2 text-center leading-tight"
+                onClick={() => void copiarCredenciais()}
+              >
+                <Copy className="h-4 w-4 shrink-0" />
+                <span>Copiar Credenciais</span>
               </Button>
               <Button
                 type="button"
-                className="gap-2 bg-[#25D366] text-white hover:bg-[#1ebe5b]"
+                className="h-auto min-h-10 w-full justify-center gap-2 whitespace-normal bg-[#25D366] py-2 text-center leading-tight text-white hover:bg-[#1ebe5b]"
                 onClick={enviarAcessoWhatsApp}
                 title={numeroWhatsApp(prestador) ? "Abrir WhatsApp com login e senha" : "Abrir WhatsApp para escolher o contato"}
               >
-                <MessageCircle className="h-4 w-4" />
-                Enviar Acesso via WhatsApp
+                <MessageCircle className="h-4 w-4 shrink-0" />
+                <span>Enviar Acesso via WhatsApp</span>
               </Button>
             </div>
             <Button type="button" variant="ghost" size="sm" className="w-full gap-2 text-xs" onClick={() => void copiarConvite()}>

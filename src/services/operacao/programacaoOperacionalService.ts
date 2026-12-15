@@ -11,6 +11,9 @@
 import { supabase } from "@/lib/supabase";
 import type { RomaneioParada } from "./romaneioImportService";
 import { formatarEnderecoCompleto } from "./romaneioImportService";
+import { buscarTemposReaisAlocacao, type TemposOperacionaisReais } from "@/services/escala/escalaTemposService";
+import { buscarComprovanteOS, type ComprovanteOSResumo, type PontoComprovanteOS } from "@/services/comprovantes/comprovantesService";
+import { resolverUrlMidiaOperacional } from "@/services/documentos/documentoStorageService";
 
 export type ModalidadeRoteiro = "programacao_dedicada" | "roteiro_ecommerce";
 
@@ -448,4 +451,879 @@ export async function excluirRoteiroPlanejado(id: string): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Relatório Executivo da Operação — leitura consolidada e em tempo real
+// ---------------------------------------------------------------------------
+
+export interface RelatorioExecutivoInput {
+  alocacaoId: string;
+  osId?: string | null;
+  osNumero?: string | null;
+  codigoAlocacao?: string | null;
+}
+
+export interface RelatorioExecutivoTimelineItem {
+  id: string;
+  tipo: string;
+  titulo: string;
+  descricao: string | null;
+  dataHora: string | null;
+  origem: string | null;
+}
+
+export interface RelatorioExecutivoChecklistItem {
+  id: string;
+  etapa: string;
+  titulo: string;
+  rigor: string;
+  concluido: boolean;
+  horario: string | null;
+  fotoUrl: string | null;
+  valor: string | null;
+}
+
+export interface RelatorioExecutivoOcorrencia {
+  id: string;
+  descricao: string;
+  status: string | null;
+  protocolo: string | null;
+  dataHora: string | null;
+}
+
+export interface RelatorioExecutivoJornada {
+  agendado: string | null;
+  chegadaReal: string | null;
+  inicioCarregamento: string | null;
+  fimCarregamento: string | null;
+  saidaRota: string | null;
+  encerramento: string | null;
+  kmInicial: number | null;
+  kmFinal: number | null;
+  kmRodado: number | null;
+}
+
+export interface RelatorioExecutivoMidia {
+  url: string;
+  label: string;
+}
+
+export interface RelatorioExecutivoDados {
+  alocacao: Record<string, unknown>;
+  os: Record<string, unknown> | null;
+  tempos: TemposOperacionaisReais | null;
+  checklist: RelatorioExecutivoChecklistItem[];
+  comprovante: ComprovanteOSResumo | null;
+  pontosFallback: PontoComprovanteOS[];
+  ocorrencias: RelatorioExecutivoOcorrencia[];
+  timeline: RelatorioExecutivoTimelineItem[];
+  jornada: RelatorioExecutivoJornada;
+  midiasExtras: RelatorioExecutivoMidia[];
+  eventos: Array<Record<string, unknown>>;
+  codigoAlocacao: string | null;
+}
+
+type LinhaRel = Record<string, unknown>;
+
+const REL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function relTxt(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  return String(v).trim();
+}
+
+function relObj(v: unknown): LinhaRel {
+  if (v && typeof v === "object" && !Array.isArray(v)) return v as LinhaRel;
+  if (typeof v === "string" && v.trim()) {
+    try {
+      const parsed = JSON.parse(v);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as LinhaRel;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function relNum(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function relBool(v: unknown): boolean {
+  if (typeof v === "boolean") return v;
+  const t = relTxt(v).toLowerCase();
+  return t === "true" || t === "1" || t === "sim" || t === "ok" || t === "concluido" || t === "concluído" || t === "marcado";
+}
+
+export function parseInstanteOperacao(valor: string | null | undefined): Date | null {
+  const bruto = relTxt(valor);
+  if (!bruto) return null;
+  const semTimezone = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(bruto);
+  const normalizado = bruto.includes(" ") ? bruto.replace(" ", "T") : bruto;
+  const d = new Date(semTimezone ? `${normalizado}-03:00` : normalizado);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function formatarHoraOperacao(valor: string | null | undefined): string {
+  const bruto = relTxt(valor);
+  if (/^\d{2}:\d{2}/.test(bruto)) return bruto.slice(0, 5);
+  const d = parseInstanteOperacao(bruto);
+  if (!d) return "—";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d);
+}
+
+export function formatarDataHoraOperacao(valor: string | null | undefined): string {
+  const d = parseInstanteOperacao(valor);
+  if (!d) return "—";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(d);
+}
+
+export function minutosEntreOperacao(
+  inicio: string | null | undefined,
+  fim: string | null | undefined,
+): number | null {
+  const aTxt = relTxt(inicio);
+  const bTxt = relTxt(fim);
+  if (/^\d{2}:\d{2}/.test(aTxt) && /^\d{2}:\d{2}/.test(bTxt)) {
+    const paraMin = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3, 5));
+    const diff = paraMin(bTxt) - paraMin(aTxt);
+    return diff >= 0 ? diff : null;
+  }
+  const a = parseInstanteOperacao(aTxt);
+  const b = parseInstanteOperacao(bTxt);
+  if (!a || !b) return null;
+  const diff = Math.round((b.getTime() - a.getTime()) / 60000);
+  return diff >= 0 ? diff : null;
+}
+
+function extrairUrlsFotos(valor: unknown): string[] {
+  if (!valor) return [];
+  if (typeof valor === "string") {
+    const t = valor.trim();
+    if (!t) return [];
+    if (t.startsWith("[") || t.startsWith("{")) {
+      try {
+        return extrairUrlsFotos(JSON.parse(t));
+      } catch {
+        return [t];
+      }
+    }
+    return [t];
+  }
+  if (Array.isArray(valor)) {
+    return valor.flatMap((item) => {
+      if (typeof item === "string") return [item.trim()].filter(Boolean);
+      const o = relObj(item);
+      const url = relTxt(o.url || o.foto_url || o.foto || o.src || o.path);
+      return url ? [url] : [];
+    });
+  }
+  const o = relObj(valor);
+  const url = relTxt(o.url || o.foto_url || o.foto || o.src || o.path);
+  return url ? [url] : [];
+}
+
+async function buscarLinhasOpcionais(tabela: string, coluna: string, valor: string): Promise<LinhaRel[]> {
+  if (!valor) return [];
+  try {
+    const consulta = supabase.from(tabela).select("*").eq(coluna, valor).limit(500);
+    const { data, error } = await consulta;
+    if (error) return [];
+    return (data || []) as unknown as LinhaRel[];
+  } catch {
+    return [];
+  }
+}
+
+function rotuloTimelineEvento(tipo: string): string | null {
+  const mapa: Record<string, string> = {
+    operation_accepted: "Aceite da Operação",
+    escala_alocacao_aceita: "Aceite da Operação",
+    arrived_pickup: "Chegada no CD",
+    loading_started: "Foto da Carga / Início do Carregamento",
+    loading_finished: "Carregamento Concluído",
+    km_registered: "KM Inicial Registrado",
+    route_started: "Início da Rota",
+    arrived_delivery: "Chegada na Entrega",
+    delivery_completed: "Baixa da Parada",
+    operation_finished: "Encerramento",
+    checklist_executado: "Checklist Diário",
+    foto_carga: "Foto da Carga",
+    documento_assinado: "Assinatura / Canhoto",
+    ocorrencia_reportada: "Ocorrência Reportada",
+  };
+  return mapa[tipo] || null;
+}
+
+function descreverEvento(ev: LinhaRel): string | null {
+  const payload = relObj(ev.payload);
+  const interno = relObj(payload.payload);
+  const partes: string[] = [];
+  const recebedor = relTxt(interno.recebedor || interno.nome_recebedor || payload.recebedor);
+  const km = relNum(interno.km_inicial ?? payload.km_inicial);
+  const recebidoPor = relTxt(interno.recebido_por);
+  const motivo = relTxt(interno.motivo || payload.motivo);
+  if (recebedor) partes.push(`Recebedor: ${recebedor}`);
+  if (recebidoPor) partes.push(`Recebido por: ${recebidoPor}`);
+  if (km !== null) partes.push(`KM: ${km}`);
+  if (motivo) partes.push(`Motivo: ${motivo}`);
+  const etapa = relTxt(payload.etapa || interno.etapa);
+  if (partes.length === 0 && etapa) partes.push(etapa);
+  return partes.length > 0 ? partes.join(" · ") : null;
+}
+
+export async function buscarRelatorioExecutivoOperacao(
+  input: RelatorioExecutivoInput,
+): Promise<RelatorioExecutivoDados> {
+  const alocacaoIdEntrada = relTxt(input.alocacaoId);
+  const cacheUrls = new Map<string, Promise<string | null>>();
+  const assinarUrl = async (valor: unknown): Promise<string | null> => {
+    const bruto = relTxt(valor);
+    if (!bruto) return null;
+    if (!cacheUrls.has(bruto)) cacheUrls.set(bruto, resolverUrlMidiaOperacional(bruto));
+    return cacheUrls.get(bruto) || null;
+  };
+
+  let alocRow: LinhaRel | null = null;
+  if (alocacaoIdEntrada) {
+    if (REL_UUID_RE.test(alocacaoIdEntrada)) {
+      const { data } = await supabase.from("alocacoes_escala").select("*").eq("id", alocacaoIdEntrada).maybeSingle();
+      alocRow = (data as unknown as LinhaRel) || null;
+    }
+    if (!alocRow) {
+      const { data } = await supabase
+        .from("alocacoes_escala")
+        .select("*")
+        .eq("codigo_alocacao", input.codigoAlocacao || alocacaoIdEntrada)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      alocRow = (data as unknown as LinhaRel) || null;
+    }
+  }
+
+  const alocacaoId = relTxt(alocRow?.id) || alocacaoIdEntrada;
+  const codigoAlocacao = relTxt(alocRow?.codigo_alocacao || input.codigoAlocacao) || null;
+  const metaAloc = relObj(alocRow?.metadata);
+  const appMeta = relObj(metaAloc.app_motorista);
+  const checklistVeiculo = relObj(metaAloc.checklist_veiculo || metaAloc.checklistVeiculo);
+
+  let osId = relTxt(input.osId || alocRow?.ordem_servico_id || metaAloc.ordem_servico_id || metaAloc.os_id);
+  let osRow: LinhaRel | null = null;
+  if (osId && REL_UUID_RE.test(osId)) {
+    const { data } = await supabase.from("ordens_servico").select("*").eq("id", osId).maybeSingle();
+    osRow = (data as unknown as LinhaRel) || null;
+  }
+  if (!osRow) {
+    const numeroOs = relTxt(input.osNumero || metaAloc.numero_os || metaAloc.os_numero || metaAloc.os);
+    if (numeroOs) {
+      const { data } = await supabase
+        .from("ordens_servico")
+        .select("*")
+        .eq("numero", numeroOs)
+        .maybeSingle();
+      osRow = (data as unknown as LinhaRel) || null;
+      if (osRow?.id) osId = relTxt(osRow.id);
+    }
+  }
+  if (!osRow && osId && !REL_UUID_RE.test(osId)) {
+    const { data } = await supabase.from("ordens_servico").select("*").eq("numero", osId).maybeSingle();
+    osRow = (data as unknown as LinhaRel) || null;
+    if (osRow?.id) osId = relTxt(osRow.id);
+  }
+
+  const idsEventos = [alocacaoId, osId].filter((v) => v && REL_UUID_RE.test(v));
+
+  const buscarParadas = async (): Promise<LinhaRel[]> => {
+    const consultas: Array<Promise<{ data: unknown }>> = [];
+    if (alocacaoId && REL_UUID_RE.test(alocacaoId)) {
+      consultas.push(Promise.resolve(supabase.from("rota_paradas").select("*").eq("alocacao_id", alocacaoId).order("sequencia", { ascending: true })));
+    }
+    if (osId && REL_UUID_RE.test(osId)) {
+      consultas.push(Promise.resolve(supabase.from("rota_paradas").select("*").eq("os_id", osId).order("sequencia", { ascending: true })));
+    }
+    const respostas = await Promise.all(consultas.map(async (p) => (await p)?.data));
+    const mapa = new Map<string, LinhaRel>();
+    for (const lista of respostas) {
+      for (const item of (Array.isArray(lista) ? lista : []) as LinhaRel[]) {
+        const id = relTxt(item.id);
+        if (id && !mapa.has(id)) mapa.set(id, item);
+      }
+    }
+    return Array.from(mapa.values()).sort((a, b) => (relNum(a.sequencia) || 0) - (relNum(b.sequencia) || 0));
+  };
+
+  const buscarChecklistRespostas = async (): Promise<LinhaRel[]> => {
+    const listas: LinhaRel[][] = [];
+    if (alocacaoId) {
+      const { data } = await supabase
+        .from("alocacao_checklist_respostas")
+        .select("id, alocacao_id, modelo_id, item_id, etapa, concluido, valor_resposta, foto_url, protocolo, respondido_por, respondido_em, created_at")
+        .eq("alocacao_id", alocacaoId)
+        .order("created_at", { ascending: true });
+      listas.push((data || []) as unknown as LinhaRel[]);
+      listas.push(await buscarLinhasOpcionais("checklist_respostas", "alocacao_id", alocacaoId));
+      listas.push(await buscarLinhasOpcionais("checklist_execucoes", "alocacao_id", alocacaoId));
+    }
+    const mapa = new Map<string, LinhaRel>();
+    for (const lista of listas) {
+      for (const row of lista) {
+        const chave = relTxt(row.id) || `${relTxt(row.item_id)}:${relTxt(row.created_at || row.respondido_em)}`;
+        if (chave && !mapa.has(chave)) mapa.set(chave, row);
+      }
+    }
+    return Array.from(mapa.values());
+  };
+
+  const buscarEntregasProtocolo = async (paradaIds: string[]): Promise<LinhaRel[]> => {
+    const consultas: Array<Promise<unknown>> = [];
+    if (alocacaoId && REL_UUID_RE.test(alocacaoId)) {
+      consultas.push(supabase.from("entregas_protocolo").select("*").eq("alocacao_id", alocacaoId).order("created_at", { ascending: false }));
+    }
+    if (osId && REL_UUID_RE.test(osId)) {
+      consultas.push(supabase.from("entregas_protocolo").select("*").eq("ordem_servico_id", osId).order("created_at", { ascending: false }));
+    }
+    if (paradaIds.length > 0) {
+      consultas.push(supabase.from("entregas_protocolo").select("*").in("parada_id", paradaIds).order("created_at", { ascending: false }));
+    }
+    const respostas = await Promise.all(consultas.map(async (p) => (await p as { data?: unknown })?.data));
+    const mapa = new Map<string, LinhaRel>();
+    for (const lista of respostas) {
+      for (const item of (Array.isArray(lista) ? lista : []) as LinhaRel[]) {
+        const id = relTxt(item.id);
+        if (id && !mapa.has(id)) mapa.set(id, item);
+      }
+    }
+    return Array.from(mapa.values());
+  };
+
+  const buscarDeliveryProofs = async (paradaIds: string[]): Promise<LinhaRel[]> => {
+    const consultas: Array<Promise<unknown>> = [];
+    if (alocacaoId) {
+      consultas.push(supabase.from("delivery_proofs").select("*").eq("operation_id", alocacaoId).order("delivered_at", { ascending: false }));
+      consultas.push(supabase.from("delivery_proofs").select("*").eq("rota_id", alocacaoId).order("delivered_at", { ascending: false }));
+    }
+    if (osId) {
+      consultas.push(supabase.from("delivery_proofs").select("*").eq("os_id", osId).order("delivered_at", { ascending: false }));
+    }
+    if (paradaIds.length > 0) {
+      consultas.push(supabase.from("delivery_proofs").select("*").in("parada_id", paradaIds).order("delivered_at", { ascending: false }));
+    }
+    const respostas = await Promise.all(consultas.map(async (p) => (await p as { data?: unknown })?.data));
+    const mapa = new Map<string, LinhaRel>();
+    for (const lista of respostas) {
+      for (const item of (Array.isArray(lista) ? lista : []) as LinhaRel[]) {
+        const id = relTxt(item.id);
+        if (id && !mapa.has(id)) mapa.set(id, item);
+      }
+    }
+    return Array.from(mapa.values());
+  };
+
+  const buscarEventos = async (): Promise<LinhaRel[]> => {
+    const mapa = new Map<string, LinhaRel>();
+    if (idsEventos.length > 0) {
+      const { data } = await supabase
+        .from("eventos_oficiais")
+        .select("id, event_type, entity_type, entity_id, entity_number, payload, metadata, created_at, source")
+        .in("entity_id", idsEventos)
+        .order("created_at", { ascending: true })
+        .limit(500);
+      for (const ev of (data || []) as unknown as LinhaRel[]) {
+        const id = relTxt(ev.id) || `${relTxt(ev.event_type)}:${relTxt(ev.created_at)}`;
+        if (!mapa.has(id)) mapa.set(id, ev);
+      }
+    }
+    if (osId && !REL_UUID_RE.test(osId)) {
+      const { data } = await supabase
+        .from("eventos_oficiais")
+        .select("id, event_type, entity_type, entity_id, entity_number, payload, metadata, created_at, source")
+        .eq("entity_number", osId)
+        .order("created_at", { ascending: true })
+        .limit(500);
+      for (const ev of (data || []) as unknown as LinhaRel[]) {
+        const id = relTxt(ev.id) || `${relTxt(ev.event_type)}:${relTxt(ev.created_at)}`;
+        if (!mapa.has(id)) mapa.set(id, ev);
+      }
+    }
+    const extras: LinhaRel[][] = [];
+    if (alocacaoId) extras.push(await buscarLinhasOpcionais("eventos_operacionais", "alocacao_id", alocacaoId));
+    if (osId) extras.push(await buscarLinhasOpcionais("eventos_operacionais", "os_id", osId));
+    for (const lista of extras) {
+      for (const ev of lista) {
+        const id = relTxt(ev.id) || `${relTxt(ev.event_type || ev.tipo)}:${relTxt(ev.created_at || ev.data_hora)}`;
+        if (!mapa.has(id)) mapa.set(id, ev);
+      }
+    }
+    return Array.from(mapa.values()).sort((a, b) => {
+      const da = parseInstanteOperacao(relTxt(a.created_at || a.data_hora || a.created_at))?.getTime() || 0;
+      const db = parseInstanteOperacao(relTxt(b.created_at || b.data_hora || b.created_at))?.getTime() || 0;
+      return da - db;
+    });
+  };
+
+  const paradas = await buscarParadas();
+  const paradaIds = paradas.map((p) => relTxt(p.id)).filter((id) => id && REL_UUID_RE.test(id));
+  const [respostas, entregasRaw, proofsRaw, eventosRaw, tempos] = await Promise.all([
+    buscarChecklistRespostas(),
+    buscarEntregasProtocolo(paradaIds),
+    buscarDeliveryProofs(paradaIds),
+    buscarEventos(),
+    buscarTemposReaisAlocacao(alocacaoId).catch(() => null),
+  ]);
+  let comprovante: ComprovanteOSResumo | null = null;
+  if (osId && REL_UUID_RE.test(osId)) {
+    comprovante = await buscarComprovanteOS(osId, relTxt(input.osNumero || alocRow?.os_numero || metaAloc.numero_os)).catch(() => null);
+  }
+
+  const itemIds = [...new Set(respostas.map((r) => relTxt(r.item_id)).filter(Boolean))];
+  const itensMap = new Map<string, LinhaRel>();
+  if (itemIds.length > 0) {
+    const { data: itens } = await supabase
+      .from("checklist_modelo_itens")
+      .select("id, etapa, titulo, rigor, exige_foto, ordem")
+      .in("id", itemIds);
+    for (const item of (itens || []) as unknown as LinhaRel[]) {
+      itensMap.set(relTxt(item.id), item);
+    }
+  }
+
+  const checklist: RelatorioExecutivoChecklistItem[] = [];
+  for (const r of respostas) {
+    const item = itensMap.get(relTxt(r.item_id)) || {};
+    const foto = await assinarUrl(r.foto_url);
+    checklist.push({
+      id: relTxt(r.id) || `resp-${checklist.length + 1}`,
+      etapa: relTxt(item.etapa || r.etapa) || "execucao",
+      titulo: relTxt(item.titulo || r.titulo || r.descricao || r.item) || "Item de checklist",
+      rigor: relTxt(item.rigor) || "informativo",
+      concluido: r.concluido === undefined ? relBool(r.status) : relBool(r.concluido),
+      horario: relTxt(r.respondido_em || r.created_at || r.data_hora) || null,
+      fotoUrl: foto,
+      valor: relTxt(r.valor_resposta || r.resposta || r.observacao) || null,
+    });
+  }
+
+  const fotoChecklist = await assinarUrl(checklistVeiculo.foto_url || checklistVeiculo.foto_veiculo_url);
+  const horarioChecklist = relTxt(checklistVeiculo.registrado_em || appMeta.cheguei_coleta_em) || null;
+  const chavesIgnoradasChecklist = new Set(["foto_url", "foto_veiculo_url", "registrado_em"]);
+  let idxChecklistMeta = 0;
+  for (const [chave, valor] of Object.entries(checklistVeiculo)) {
+    if (chavesIgnoradasChecklist.has(chave)) continue;
+    if (valor === null || valor === undefined || valor === "" || typeof valor === "object") continue;
+    const titulo = chave.replace(/_/g, " ").trim();
+    const temChecklistTabela = checklist.some(
+      (c) => c.titulo.toLowerCase() === titulo.toLowerCase(),
+    );
+    if (temChecklistTabela) continue;
+    idxChecklistMeta += 1;
+    const concluido = !/^(false|nao|não|pendente|0)$/i.test(String(valor).trim());
+    checklist.push({
+      id: `meta-checklist-${idxChecklistMeta}-${chave}`,
+      etapa: "veiculo",
+      titulo,
+      rigor: "obrigatorio",
+      concluido,
+      horario: horarioChecklist,
+      fotoUrl: fotoChecklist,
+      valor: typeof valor === "string" ? valor : concluido ? "Sim" : "Não",
+    });
+  }
+
+  const resolverPonto = async (
+    base: Partial<PontoComprovanteOS> & { sequencia: number; tipo: string; rotulo: string },
+    protocolo?: LinhaRel,
+    proof?: LinhaRel,
+    parada?: LinhaRel,
+  ): Promise<PontoComprovanteOS> => {
+    const prov = protocolo || {};
+    const prf = proof || {};
+    const par = parada || {};
+    const metaParada = relObj(par.metadata);
+    const fotosParada = extrairUrlsFotos(par.fotos);
+    const statusBruto = relTxt(prov.status || prf.status || par.status || "pendente");
+    const observacao = relTxt(
+      prov.observacao || prf.observation || par.ocorrencia || par.observacoes || base.observacao,
+    ) || null;
+    const tipoComprovante = relTxt(prf.tipo_comprovante || metaParada.tipo_comprovante) || null;
+    const dataHora = relTxt(
+      prov.data_hora_entrega || prf.delivered_at || par.data_entrega || par.data_hora || base.dataHora,
+    ) || null;
+    const ehDevolucao = /devolu|nao_entregue|não_entregue|not_delivered|recus/i.test(
+      `${statusBruto} ${observacao || ""} ${tipoComprovante || ""}`,
+    );
+
+    const evidenciasBrutas: Array<{ url: string; label: string }> = [];
+    const pushEv = (url: unknown, label: string) => {
+      const u = relTxt(url);
+      if (u) evidenciasBrutas.push({ url: u, label });
+    };
+    pushEv(prov.foto_entrega_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Local");
+    pushEv(prf.photo_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Local");
+    for (const url of fotosParada) {
+      pushEv(url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Local");
+    }
+    for (const ev of base.evidencia || []) {
+      if (ev.url) pushEv(ev.url, ev.label || "Evidência");
+    }
+    const canhotoFrenteRaw = relTxt(
+      prov.foto_canhoto_url || prf.foto_canhoto_url || prf.canhoto_frente_url || par.pod_url || par.assinatura_url,
+    );
+    const canhotoVersoRaw = relTxt(prf.canhoto_verso_url || metaParada.canhoto_verso_url);
+    pushEv(prov.foto_canhoto_url || prf.foto_canhoto_url || prf.canhoto_frente_url, "Canhoto / NF Assinada — Frente");
+    pushEv(prf.canhoto_verso_url, "Canhoto / NF Assinada — Verso");
+    pushEv(par.pod_url, "Canhoto / NF Assinada — Frente");
+    const assinaturaRaw = relTxt(prov.assinatura_url || prf.signature_url || par.assinatura_url);
+    pushEv(assinaturaRaw, "Assinatura Digital");
+
+    const vistosEv = new Set<string>();
+    const evidencia: Array<{ url: string; label: string }> = [];
+    for (const ev of evidenciasBrutas) {
+      const urlAssinada = await assinarUrl(ev.url);
+      if (!urlAssinada) continue;
+      const chave = `${ev.label}|${urlAssinada}`;
+      if (vistosEv.has(chave)) continue;
+      vistosEv.add(chave);
+      evidencia.push({ url: urlAssinada, label: ev.label });
+    }
+
+    const canhotoFrenteUrl = await assinarUrl(canhotoFrenteRaw);
+    const canhotoVersoUrl = await assinarUrl(canhotoVersoRaw);
+    const statusConcluido = /entreg|deliver|conclu|baixa|realiz|finaliz/i.test(statusBruto) || Boolean(dataHora);
+    const statusLabel = ehDevolucao
+      ? "Devolução"
+      : /delivered_with_note/i.test(statusBruto)
+        ? "Entregue com ressalva"
+        : /not_delivered|nao_entregue/i.test(statusBruto)
+          ? "Não entregue"
+          : /entreg|deliver|conclu|baixa/i.test(statusBruto)
+            ? "Entregue"
+            : /ocorr|falha|recus/i.test(statusBruto)
+              ? "Ocorrência"
+              : statusBruto || "Pendente";
+
+    return {
+      sequencia: base.sequencia,
+      tipo: base.tipo,
+      rotulo: base.rotulo,
+      nomeLocal: relTxt(par.destinatario || par.cliente_nome || base.nomeLocal) || null,
+      logradouro: relTxt(par.logradouro || par.endereco || base.logradouro),
+      numero: relTxt(par.numero || base.numero),
+      bairro: relTxt(par.bairro || base.bairro),
+      cidade: relTxt(par.cidade || base.cidade),
+      uf: relTxt(par.uf || base.uf),
+      cep: relTxt(par.cep || base.cep),
+      enderecoCompleto:
+        base.enderecoCompleto ||
+        [relTxt(par.endereco || par.logradouro), relTxt(par.numero), relTxt(par.bairro), relTxt(par.cidade), relTxt(par.uf)]
+          .filter(Boolean)
+          .join(", ") ||
+        "Endereço não informado",
+      statusConcluido,
+      statusLabel,
+      recebedor: relTxt(prov.nome_recebedor || prf.receiver_name || par.recebedor || par.destinatario || base.recebedor) || null,
+      documentoRecebedor: relTxt(prov.documento_recebedor || prf.receiver_document || base.documentoRecebedor) || null,
+      parentesco: relTxt(prov.receiver_relationship || prf.receiver_relationship || base.parentesco) || null,
+      dataHora,
+      observacao,
+      evidencia,
+      podId: relTxt(prov.id || prf.id || base.podId) || null,
+      tipoComprovante,
+      canhotoFrenteUrl,
+      canhotoVersoUrl,
+      canhotoFisicoDevolvido: Boolean(prf.canhoto_fisico_devolvido ?? base.canhotoFisicoDevolvido ?? false),
+      canhotoDevolvidoPor: relTxt(prf.canhoto_devolvido_por || base.canhotoDevolvidoPor) || null,
+      canhotoDevolvidoEm: relTxt(prf.canhoto_devolvido_em || base.canhotoDevolvidoEm) || null,
+      latitude: relNum(prov.latitude) ?? relNum(prf.latitude) ?? relNum(par.latitude_fim) ?? relNum(par.latitude) ?? base.latitude ?? null,
+      longitude: relNum(prov.longitude) ?? relNum(prf.longitude) ?? relNum(par.longitude_fim) ?? relNum(par.longitude) ?? base.longitude ?? null,
+      foraGeofence: prov.fora_geofence === true || base.foraGeofence === true,
+      distanciaMetros: relNum(prov.distancia_parada_metros) ?? base.distanciaMetros ?? null,
+      justificativaGeofence: relTxt(prov.justificativa_geofence || base.justificativaGeofence) || null,
+    };
+  };
+
+  const pontosPorParada: PontoComprovanteOS[] = [];
+  let contadorEntrega = 0;
+  for (let idx = 0; idx < paradas.length; idx += 1) {
+    const par = paradas[idx];
+    const paradaId = relTxt(par.id);
+    const sequencia = relNum(par.sequencia) ?? idx + 1;
+    const metaParada = relObj(par.metadata);
+    const tipoParada = relTxt(par.tipo || metaParada.tipo_parada).toLowerCase();
+    const ehColeta = /coleta|retirada|origem/.test(tipoParada) || (paradas.length > 1 && sequencia === 1 && !/entrega/.test(tipoParada) && relTxt(par.cliente_nome) === "Origem do Cliente");
+    if (!ehColeta) contadorEntrega += 1;
+    const protocolo = entregasRaw.find((e) => relTxt(e.parada_id) === paradaId) || entregasRaw.find((e) => relTxt(e.alocacao_id) === alocacaoId && relNum(e.sequencia) === sequencia);
+    const proof = proofsRaw.find((p) => relTxt(p.parada_id) === paradaId)
+      || proofsRaw.find((p) => relTxt(p.stop_id) === paradaId)
+      || proofsRaw.find((p) => relTxt(p.stop_id) === String(sequencia));
+    const rotulo = ehColeta ? "Coleta" : `Entrega ${contadorEntrega}`;
+    const endereco = [relTxt(par.endereco || par.logradouro), relTxt(par.numero), relTxt(par.bairro), relTxt(par.cidade), relTxt(par.uf)].filter(Boolean).join(", ");
+    const base: Partial<PontoComprovanteOS> & { sequencia: number; tipo: string; rotulo: string } = {
+      sequencia,
+      tipo: ehColeta ? "coleta" : "entrega",
+      rotulo,
+      nomeLocal: relTxt(par.destinatario || par.cliente_nome) || null,
+      logradouro: relTxt(par.logradouro || par.endereco),
+      numero: relTxt(par.numero),
+      bairro: relTxt(par.bairro),
+      cidade: relTxt(par.cidade),
+      uf: relTxt(par.uf),
+      cep: relTxt(par.cep),
+      enderecoCompleto: endereco || "Endereço não informado",
+      observacao: relTxt(par.ocorrencia || par.observacoes) || null,
+    };
+    pontosPorParada.push(await resolverPonto(base, protocolo, proof, par));
+  }
+
+  const paradasComPod = new Set(
+    pontosPorParada.filter((p) => p.podId || p.recebedor || p.evidencia.length > 0).map((p) => p.sequencia),
+  );
+  if (pontosPorParada.length === 0 || paradasComPod.size === 0) {
+    const proofsSemParada = [...entregasRaw, ...proofsRaw].filter((item) => {
+      const pid = relTxt(item.parada_id);
+      return !pid || !paradas.some((p) => relTxt(p.id) === pid);
+    });
+    const idsVistos = new Set<string>();
+    for (const item of proofsSemParada) {
+      const chave = relTxt(item.id);
+      if (chave && idsVistos.has(chave)) continue;
+      if (chave) idsVistos.add(chave);
+      const sequencia = pontosPorParada.length + 1;
+      const ehProtocolo = "nome_recebedor" in item || "documento_recebedor" in item;
+      const ponto = await resolverPonto(
+        {
+          sequencia,
+          tipo: "entrega",
+          rotulo: `Parada ${sequencia}`,
+          enderecoCompleto: "Endereço não informado",
+        },
+        ehProtocolo ? item : undefined,
+        ehProtocolo ? undefined : item,
+      );
+      pontosPorParada.push(ponto);
+    }
+  }
+
+  if (comprovante?.pontos?.length) {
+    if (pontosPorParada.length === 0) {
+      for (const cp of comprovante.pontos) {
+        pontosPorParada.push({
+          ...cp,
+          evidencia: await Promise.all(
+            (cp.evidencia || []).map(async (ev) => ({ ...ev, url: (await assinarUrl(ev.url)) || ev.url })),
+          ),
+          canhotoFrenteUrl: (await assinarUrl(cp.canhotoFrenteUrl)) || cp.canhotoFrenteUrl,
+          canhotoVersoUrl: (await assinarUrl(cp.canhotoVersoUrl)) || cp.canhotoVersoUrl,
+        });
+      }
+    } else {
+      for (const ponto of pontosPorParada) {
+        const cp = comprovante.pontos.find((c) => c.sequencia === ponto.sequencia)
+          || comprovante.pontos.find((c) => c.enderecoCompleto && c.enderecoCompleto === ponto.enderecoCompleto);
+        if (!cp) continue;
+        if (!ponto.recebedor) ponto.recebedor = cp.recebedor;
+        if (!ponto.documentoRecebedor) ponto.documentoRecebedor = cp.documentoRecebedor;
+        if (!ponto.parentesco) ponto.parentesco = cp.parentesco;
+        if (!ponto.dataHora) ponto.dataHora = cp.dataHora;
+        if (!ponto.observacao) ponto.observacao = cp.observacao;
+        if (!ponto.canhotoFrenteUrl) ponto.canhotoFrenteUrl = cp.canhotoFrenteUrl;
+        if (!ponto.canhotoVersoUrl) ponto.canhotoVersoUrl = cp.canhotoVersoUrl;
+        if (!ponto.latitude) ponto.latitude = cp.latitude;
+        if (!ponto.longitude) ponto.longitude = cp.longitude;
+        if (!ponto.podId) ponto.podId = cp.podId;
+        if (!ponto.tipoComprovante) ponto.tipoComprovante = cp.tipoComprovante;
+        const existentes = new Set(ponto.evidencia.map((e) => `${e.label}|${e.url}`));
+        for (const ev of cp.evidencia || []) {
+          const url = (await assinarUrl(ev.url)) || ev.url;
+          const chave = `${ev.label}|${url}`;
+          if (!existentes.has(chave)) {
+            existentes.add(chave);
+            ponto.evidencia.push({ url, label: ev.label });
+          }
+        }
+      }
+    }
+  }
+
+  pontosPorParada.forEach((p, i) => {
+    if (!p.sequencia) p.sequencia = i + 1;
+  });
+
+  const ocorrencias: RelatorioExecutivoOcorrencia[] = paradas
+    .filter((p) => relTxt(p.ocorrencia) || /devolu|ocorr|falha|recus/i.test(relTxt(p.status)))
+    .map((p) => ({
+      id: relTxt(p.id) || `oc-${relTxt(p.sequencia)}`,
+      descricao: relTxt(p.ocorrencia) || `Status da parada: ${relTxt(p.status)}`,
+      status: relTxt(p.status) || null,
+      protocolo: relTxt(p.nota_fiscal) || null,
+      dataHora: relTxt(p.data_hora || p.data_entrega) || null,
+    }));
+
+  // Separa eventos de aplicativo dos eventos internos do TMS.
+  const eventosApp = eventosRaw.filter((ev) => {
+    const source = relTxt(ev.source).toLowerCase();
+    if (source === "app_motorista" || source === "app_prestador") return true;
+    const tipo = relTxt(ev.event_type);
+    return Boolean(rotuloTimelineEvento(tipo)) && source !== "trigger" && source !== "sistema";
+  });
+
+  const tsEvento = (tipo: string): string | null => {
+    const ev = eventosApp.find((e) => relTxt(e.event_type) === tipo) || eventosRaw.find((e) => relTxt(e.event_type) === tipo);
+    return ev ? relTxt(ev.created_at || ev.data_hora) || null : null;
+  };
+
+  const kmMeta = relObj(metaAloc.km);
+  const kmInicial = relNum(kmMeta.inicial) ?? relNum(metaAloc.kmInicial) ?? relNum(appMeta.km_inicial) ?? relNum(alocRow?.km_inicial);
+  const kmFinal = relNum(kmMeta.final) ?? relNum(metaAloc.kmFinal) ?? relNum(appMeta.km_final) ?? relNum(alocRow?.km_final);
+  const kmRodado =
+    relNum(kmMeta.rodados) ??
+    relNum(metaAloc.kmRodados) ??
+    relNum(alocRow?.km_rodados) ??
+    relNum(alocRow?.km_realizados) ??
+    (kmFinal !== null && kmInicial !== null && kmFinal >= kmInicial ? kmFinal - kmInicial : null);
+
+  const jornada: RelatorioExecutivoJornada = {
+    agendado: relTxt(alocRow?.horario_inicio || metaAloc.horarioInicio || alocRow?.horario_saida) || null,
+    chegadaReal:
+      relTxt(appMeta.cheguei_coleta_em || alocRow?.horario_chegada_real || metaAloc.tempoChegadaPatio || tempos?.chegadaOrigem || tsEvento("arrived_pickup")) || null,
+    inicioCarregamento:
+      relTxt(appMeta.carregamento_iniciado_em || alocRow?.horario_inicio_carregamento || metaAloc.tempoInicioCarregamento || tempos?.inicioCarregamento || tsEvento("loading_started")) || null,
+    fimCarregamento:
+      relTxt(appMeta.carregamento_finalizado_em || alocRow?.horario_fim_carregamento || metaAloc.tempoFimCarregamento || tempos?.fimCarregamento || tsEvento("loading_finished")) || null,
+    saidaRota:
+      relTxt(appMeta.saiu_rota_em || alocRow?.horario_saida_real || metaAloc.tempoSaidaRua || tempos?.saidaRota || tsEvento("route_started")) || null,
+    encerramento:
+      relTxt(alocRow?.data_finalizacao || alocRow?.horario_fim_real || metaAloc.tempoFinalizacaoEntregas || tempos?.finalizacao || tsEvento("operation_finished")) || null,
+    kmInicial,
+    kmFinal,
+    kmRodado,
+  };
+
+  const timelineMap = new Map<string, RelatorioExecutivoTimelineItem>();
+  const addTimeline = (
+    chave: string,
+    tipo: string,
+    titulo: string,
+    dataHora: string | null | undefined,
+    descricao?: string | null,
+    origem?: string | null,
+  ) => {
+    const dt = relTxt(dataHora);
+    if (!dt) return;
+    if (timelineMap.has(chave)) return;
+    timelineMap.set(chave, {
+      id: chave,
+      tipo,
+      titulo,
+      descricao: descricao || null,
+      dataHora: dt,
+      origem: origem || "app_motorista",
+    });
+  };
+
+  for (const ev of eventosApp) {
+    const tipo = relTxt(ev.event_type);
+    const titulo = rotuloTimelineEvento(tipo) || tipo.replace(/[._]/g, " ");
+    addTimeline(
+      `event:${tipo}`,
+      tipo,
+      titulo,
+      relTxt(ev.created_at || ev.data_hora) || null,
+      descreverEvento(ev),
+      relTxt(ev.source) || null,
+    );
+  }
+
+  addTimeline("aceite", "operation_accepted", "Aceite da Operação", appMeta.aceite_em || alocRow?.data_aceite || tsEvento("operation_accepted"), null, "app_motorista");
+  addTimeline("chegada_cd", "arrived_pickup", "Chegada no CD", appMeta.cheguei_coleta_em || alocRow?.horario_chegada_real || metaAloc.tempoChegadaPatio || tsEvento("arrived_pickup"), null, "app_motorista");
+  addTimeline("checklist_diario", "checklist_diario", "Checklist Diário", horarioChecklist, `${checklist.filter((c) => c.concluido).length}/${checklist.length} itens concluídos`, "app_motorista");
+  addTimeline("foto_carga_inicio", "loading_started", "Foto da Carga / Início do Carregamento", appMeta.carregamento_iniciado_em || alocRow?.horario_inicio_carregamento || tsEvento("loading_started"), null, "app_motorista");
+  addTimeline("carregamento_fim", "loading_finished", "Carregamento Concluído", appMeta.carregamento_finalizado_em || alocRow?.horario_fim_carregamento || tsEvento("loading_finished"), null, "app_motorista");
+  addTimeline("km_inicial", "km_registered", "KM Inicial Registrado", appMeta.km_inicial_registrado_em || tsEvento("km_registered"), kmInicial !== null ? `KM inicial: ${kmInicial}` : null, "app_motorista");
+  addTimeline("inicio_rota", "route_started", "Início da Rota", appMeta.saiu_rota_em || alocRow?.horario_saida_real || tsEvento("route_started"), null, "app_motorista");
+  for (const p of pontosPorParada) {
+    const descricao = [
+      p.recebedor ? `Recebedor: ${p.recebedor}` : null,
+      p.documentoRecebedor ? `Documento: ${p.documentoRecebedor}` : null,
+      p.statusLabel ? `Status: ${p.statusLabel}` : null,
+    ].filter(Boolean).join(" · ");
+    addTimeline(
+      `parada:${p.sequencia}:${p.dataHora || "sem-hora"}`,
+      /devolu/i.test(`${p.statusLabel} ${p.observacao || ""}`) ? "devolucao" : "parada",
+      /devolu/i.test(`${p.statusLabel} ${p.observacao || ""}`)
+        ? `Devolução — ${p.rotulo}`
+        : `Chegada / Baixa — ${p.rotulo}`,
+      p.dataHora,
+      descricao || null,
+      "app_motorista",
+    );
+  }
+  addTimeline("encerramento", "operation_finished", "Encerramento", alocRow?.data_finalizacao || alocRow?.horario_fim_real || metaAloc.tempoFinalizacaoEntregas || tsEvento("operation_finished"), null, "app_motorista");
+
+  const timeline = Array.from(timelineMap.values()).sort((a, b) => {
+    const da = parseInstanteOperacao(a.dataHora)?.getTime() || Number.MAX_SAFE_INTEGER;
+    const db = parseInstanteOperacao(b.dataHora)?.getTime() || Number.MAX_SAFE_INTEGER;
+    return da - db;
+  });
+
+  const midiasBrutas: Array<{ url: unknown; label: string }> = [
+    { url: appMeta.foto_chegada_url, label: "Chegada no Pátio" },
+    { url: appMeta.foto_coleta_url || appMeta.foto_carga_url, label: "Foto da Carga / Veículo Carregado" },
+    { url: appMeta.foto_km_inicial_url, label: "Foto do KM Inicial" },
+    { url: appMeta.foto_km_final_url, label: "Foto do KM Final" },
+    { url: checklistVeiculo.foto_url || checklistVeiculo.foto_veiculo_url, label: "Foto do Veículo (Checklist)" },
+  ];
+  for (const url of extrairUrlsFotos(appMeta.fotos_carga || appMeta.fotos_coleta || appMeta.fotos)) {
+    midiasBrutas.push({ url, label: "Foto da Carga / Veículo Carregado" });
+  }
+  for (const url of extrairUrlsFotos(alocRow?.fotos_entrega)) {
+    midiasBrutas.push({ url, label: "Foto da Entrega da Operação" });
+  }
+  const midiasExtras: RelatorioExecutivoMidia[] = [];
+  const chavesMidia = new Set<string>();
+  for (const m of midiasBrutas) {
+    const urlAssinada = await assinarUrl(m.url);
+    if (!urlAssinada) continue;
+    const chave = `${m.label}|${urlAssinada}`;
+    if (chavesMidia.has(chave)) continue;
+    chavesMidia.add(chave);
+    midiasExtras.push({ url: urlAssinada, label: m.label });
+  }
+
+  const alocacaoConsolidada: Record<string, unknown> = {
+    ...(alocRow || {}),
+    id: alocacaoId || relTxt(alocRow?.id),
+    metadata: { ...metaAloc, ...relObj(alocRow?.metadata) },
+    horarioInicio: relTxt(alocRow?.horario_inicio || metaAloc.horarioInicio) || undefined,
+    horarioFim: relTxt(alocRow?.horario_fim || metaAloc.horarioFim) || undefined,
+    osId: osId || undefined,
+    osNumero: relTxt(osRow?.numero || input.osNumero || metaAloc.numero_os) || undefined,
+  };
+
+  return {
+    alocacao: alocacaoConsolidada,
+    os: osRow,
+    tempos,
+    checklist,
+    comprovante,
+    pontosFallback: pontosPorParada,
+    ocorrencias,
+    timeline,
+    jornada,
+    midiasExtras,
+    eventos: eventosRaw,
+    codigoAlocacao,
+  };
 }

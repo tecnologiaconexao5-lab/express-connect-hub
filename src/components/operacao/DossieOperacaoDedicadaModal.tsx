@@ -39,10 +39,18 @@ import {
   type TemposOperacionaisReais,
 } from "@/services/escala/escalaTemposService";
 import {
-  buscarComprovanteOS,
   type ComprovanteOSResumo,
   type PontoComprovanteOS,
 } from "@/services/comprovantes/comprovantesService";
+import {
+  buscarRelatorioExecutivoOperacao,
+  formatarDataHoraOperacao,
+  formatarHoraOperacao,
+  minutosEntreOperacao,
+  type RelatorioExecutivoJornada,
+  type RelatorioExecutivoMidia,
+  type RelatorioExecutivoTimelineItem,
+} from "@/services/operacao/programacaoOperacionalService";
 
 /**
  * Relatório Executivo da Operação.
@@ -106,6 +114,10 @@ interface DossieDetalhe {
   comprovante: ComprovanteOSResumo | null;
   pontosFallback: PontoComprovanteOS[];
   ocorrencias: OcorrenciaRota[];
+  timeline: RelatorioExecutivoTimelineItem[];
+  jornada: RelatorioExecutivoJornada | null;
+  midiasExtras: RelatorioExecutivoMidia[];
+  codigoAlocacao: string | null;
 }
 
 interface Props {
@@ -147,20 +159,11 @@ function fmtBRL(v: number | null | undefined): string {
 }
 
 function fmtDataHora(v: string | null | undefined): string {
-  if (!v) return "—";
-  const d = new Date(v);
-  if (isNaN(d.getTime())) return String(v);
-  return d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  return formatarDataHoraOperacao(v);
 }
 
 function fmtHora(v: string | null | undefined): string {
-  if (!v) return "—";
-  // Aceita "HH:mm" ou ISO timestamp.
-  const m = String(v).match(/(\d{2}):(\d{2})/);
-  if (m) return `${m[1]}:${m[2]}`;
-  const d = new Date(v);
-  if (isNaN(d.getTime())) return String(v);
-  return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  return formatarHoraOperacao(v);
 }
 
 function minutosEntreHora(inicio: string | null | undefined, fim: string | null | undefined): number | null {
@@ -212,13 +215,18 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     if (!alocacao?.id) return;
     setCarregando(true);
     try {
-      const [alocRes, tempos] = await Promise.all([
-        supabase.from("alocacoes_escala").select("*").eq("id", alocacao.id).maybeSingle(),
-        buscarTemposReaisAlocacao(alocacao.id),
-      ]);
-      const alocRow: Record<string, any> = (alocRes.data as any) || {};
-      const meta: Record<string, any> = { ...(alocacao.metadata || {}), ...(alocRow.metadata || {}) };
-      const osId = String(alocacao.osId || alocRow.ordem_servico_id || "").trim();
+      const dados = await buscarRelatorioExecutivoOperacao({
+        alocacaoId: alocacao.id,
+        osId: alocacao.osId || null,
+        osNumero: alocacao.osNumero || alocacao.os || null,
+        codigoAlocacao: undefined,
+      });
+      const alocRow = (dados.alocacao || {}) as Record<string, any>;
+      const meta: Record<string, any> = {
+        ...(alocacao.metadata || {}),
+        ...((alocRow.metadata as Record<string, any> | undefined) || {}),
+      };
+      const osRes = dados.os;
 
       // Resolve o nome REAL do cliente via cliente_id (nunca "Cliente: —").
       let clienteNomeResolvido = String(alocacao.clienteNome || alocRow.cliente_nome || "").trim();
@@ -233,98 +241,19 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
         if (nomeCli) clienteNomeResolvido = String(nomeCli);
       }
 
-      const [osRes, respRes, paradasRes] = await Promise.all([
-        osId
-          ? supabase
-              .from("ordens_servico")
-              .select("id, numero, cliente, cliente_id, unidade, status, enderecos, veiculo_alocado, tipo_veiculo, placa_alocada, volumes, valor_cliente, custo_prestador, data, created_at")
-              .eq("id", osId)
-              .maybeSingle()
-          : Promise.resolve({ data: null }),
-        supabase
-          .from("alocacao_checklist_respostas")
-          .select("id, modelo_id, item_id, etapa, concluido, valor_resposta, foto_url, protocolo, respondido_por, respondido_em, created_at")
-          .eq("alocacao_id", alocacao.id)
-          .order("created_at", { ascending: true }),
-        supabase
-          .from("rota_paradas")
-          .select("id, sequencia, endereco, numero, bairro, cidade, uf, ocorrencia, status, nota_fiscal, destinatario, data_hora")
-          .eq("alocacao_id", alocacao.id)
-          .order("sequencia", { ascending: true }),
-      ]);
-
-      const respostas = (respRes.data || []) as any[];
-      const itemIds = [...new Set(respostas.map((r) => r.item_id).filter(Boolean))];
-      let itensMap = new Map<string, any>();
-      if (itemIds.length > 0) {
-        const { data: itens } = await supabase
-          .from("checklist_modelo_itens")
-          .select("id, etapa, titulo, rigor, exige_foto, ordem")
-          .in("id", itemIds);
-        itensMap = new Map((itens || []).map((it: any) => [it.id, it]));
-      }
-
-      const checklist: ChecklistRespostaView[] = respostas.map((r) => {
-        const item = itensMap.get(r.item_id) || {};
-        return {
-          id: r.id,
-          etapa: item.etapa || r.etapa || "execucao",
-          titulo: item.titulo || "Item de checklist",
-          rigor: item.rigor || "informativo",
-          concluido: !!r.concluido,
-          horario: r.respondido_em || r.created_at || null,
-          fotoUrl: r.foto_url || null,
-          valor: r.valor_resposta || null,
-        };
-      });
-
-      const comprovante = osId ? await buscarComprovanteOS(osId, alocacao.osNumero || alocacao.os) : null;
-
-      const ocorrencias: OcorrenciaRota[] = ((paradasRes.data || []) as any[])
-        .filter((p) => p.ocorrencia || /devolu|ocorr|falha|recus/i.test(String(p.status || "")))
-        .map((p) => ({
-          id: p.id,
-          descricao: p.ocorrencia || `Status da parada: ${p.status}`,
-          status: p.status || null,
-          protocolo: p.nota_fiscal || null,
-          dataHora: p.data_hora || null,
-        }));
-
-      // Fallback de pontos quando a OS não tem itinerário casável.
-      const pontosFallback: PontoComprovanteOS[] = ((paradasRes.data || []) as any[]).map((p, idx) => {
-        const endereco = [p.endereco, p.numero, p.bairro, p.cidade, p.uf].filter(Boolean).join(", ");
-        return {
-          sequencia: Number(p.sequencia) || idx + 1,
-          tipo: /colet|retir|origem/i.test(String(p.status || "")) ? "coleta" : "entrega",
-          rotulo: `Parada ${Number(p.sequencia) || idx + 1}`,
-          nomeLocal: p.destinatario || null,
-          logradouro: p.endereco || "",
-          numero: p.numero || "",
-          bairro: p.bairro || "",
-          cidade: p.cidade || "",
-          uf: p.uf || "",
-          cep: "",
-          enderecoCompleto: endereco || "Endereço não informado",
-          statusConcluido: /conclu|entreg|baixa/i.test(String(p.status || "")),
-          statusLabel: p.status || "Pendente",
-          recebedor: p.destinatario || null,
-          documentoRecebedor: null,
-          parentesco: null,
-          dataHora: p.data_hora || null,
-          observacao: p.ocorrencia || null,
-          evidencia: [],
-          podId: null,
-          tipoComprovante: null,
-          canhotoFrenteUrl: null,
-          canhotoVersoUrl: null,
-          canhotoFisicoDevolvido: false,
-          canhotoDevolvidoPor: null,
-          canhotoDevolvidoEm: null,
-        };
-      });
-
       const unidadeResolvida =
-        (osRes.data as any)?.unidade || meta?.unidade || meta?.unidade_carregamento || alocacao?.unidade || "—";
+        (osRes as any)?.unidade || meta?.unidade || meta?.unidade_carregamento || alocacao?.unidade || "—";
+
+      const checklist: ChecklistRespostaView[] = dados.checklist.map((item) => ({
+        id: item.id,
+        etapa: item.etapa,
+        titulo: item.titulo,
+        rigor: item.rigor,
+        concluido: item.concluido,
+        horario: item.horario,
+        fotoUrl: item.fotoUrl,
+        valor: item.valor,
+      }));
 
       setDetalhe({
         alocacao: {
@@ -334,12 +263,16 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
           unidade: unidadeResolvida,
           metadata: meta,
         },
-        os: (osRes.data as Record<string, any>) || null,
-        tempos,
+        os: (osRes as Record<string, any>) || null,
+        tempos: dados.tempos,
         checklist,
-        comprovante,
-        pontosFallback,
-        ocorrencias,
+        comprovante: dados.comprovante,
+        pontosFallback: dados.pontosFallback,
+        ocorrencias: dados.ocorrencias,
+        timeline: dados.timeline,
+        jornada: dados.jornada,
+        midiasExtras: dados.midiasExtras,
+        codigoAlocacao: dados.codigoAlocacao,
       });
     } catch (e) {
       console.error("[RelatorioExecutivo] Erro ao carregar relatório executivo:", e);
@@ -359,21 +292,37 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
   }, [open, alocacao?.id, carregar]);
 
   // Tempo real: qualquer atualização do App/TMS recarrega o relatório aberto.
+  // Consolida vínculos por alocacao_id/codigo_alocacao e os_id/numero_os.
   useEffect(() => {
     if (!open || !alocacao?.id) return;
     const alocacaoId = alocacao.id;
+    const osId = String(alocacao.osId || "").trim();
+    const codigoAlocacao = String((alocacao as any).codigo_alocacao || (alocacao as any).codigoAlocacao || "").trim();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const agendar = () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => void carregar(), 400);
     };
-    const channel = supabase
+    let channel = supabase
       .channel(`relatorio-executivo-operacao-${alocacaoId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala", filter: `id=eq.${alocacaoId}` }, agendar)
       .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
       .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
       .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `operation_id=eq.${alocacaoId}` }, agendar)
-      .subscribe();
+      .on("postgres_changes", { event: "*", schema: "public", table: "alocacao_checklist_respostas", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "eventos_oficiais", filter: `entity_id=eq.${alocacaoId}` }, agendar);
+    if (codigoAlocacao) {
+      channel = channel.on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala", filter: `codigo_alocacao=eq.${codigoAlocacao}` }, agendar);
+    }
+    if (osId) {
+      channel = channel
+        .on("postgres_changes", { event: "*", schema: "public", table: "ordens_servico", filter: `id=eq.${osId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `os_id=eq.${osId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `ordem_servico_id=eq.${osId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `os_id=eq.${osId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "eventos_oficiais", filter: `entity_id=eq.${osId}` }, agendar);
+    }
+    channel.subscribe();
     return () => {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
@@ -544,14 +493,18 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   const metricas = useMemo(() => {
     const meta = aloc?.metadata || {};
+    const jornada = detalhe?.jornada || null;
     const scheduled = montarScheduled(aloc);
-    const chegadaRealRaw = meta.tempoChegadaPatio || tempos?.chegadaOrigem || null;
+    const chegadaRealRaw =
+      jornada?.chegadaReal ||
+      meta.tempoChegadaPatio ||
+      tempos?.chegadaOrigem ||
+      null;
     const chegadaReal = chegadaRealRaw ? new Date(chegadaRealRaw) : null;
 
     let atrasoMin: number | null = null;
     if (scheduled && chegadaRealRaw) {
-      const chegadaMin = fmtHora(chegadaRealRaw);
-      const diff = minutosEntreHora(aloc?.horarioInicio, chegadaMin);
+      const diff = minutosEntreHora(aloc?.horarioInicio, fmtHora(chegadaRealRaw));
       if (diff !== null) atrasoMin = diff;
     } else if (scheduled && !chegadaRealRaw) {
       const diff = Math.floor((Date.now() - scheduled.getTime()) / 60000);
@@ -559,26 +512,42 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     }
 
     const aguardeMin =
+      minutosEntreOperacao(jornada?.chegadaReal, jornada?.inicioCarregamento) ??
       tempos?.tempoAguardandoMin ??
-      minutosEntreHora(meta.tempoChegadaPatio, meta.tempoInicioCarregamento);
+      minutosEntreOperacao(meta.tempoChegadaPatio, meta.tempoInicioCarregamento);
     const carregamentoMin =
+      minutosEntreOperacao(jornada?.inicioCarregamento, jornada?.fimCarregamento) ??
       tempos?.tempoCarregamentoMin ??
-      minutosEntreHora(meta.tempoInicioCarregamento, meta.tempoFimCarregamento);
-    const saidaRota = meta.tempoSaidaRua || tempos?.saidaRota || null;
+      minutosEntreOperacao(meta.tempoInicioCarregamento, meta.tempoFimCarregamento);
+    const saidaRota = jornada?.saidaRota || meta.tempoSaidaRua || tempos?.saidaRota || null;
     const encerramento =
-      meta.tempoFinalizacaoEntregas || tempos?.finalizacao || aloc?.data_finalizacao || null;
+      jornada?.encerramento ||
+      meta.tempoFinalizacaoEntregas ||
+      tempos?.finalizacao ||
+      aloc?.data_finalizacao ||
+      null;
 
-    const kmInicial = Number(meta.kmInicial ?? aloc?.kmInicial ?? 0) || 0;
-    const kmFinal = Number(meta.kmFinal ?? aloc?.kmFinal ?? 0) || 0;
-    const kmRodado = Number(aloc?.kmRodados ?? (kmFinal - kmInicial > 0 ? kmFinal - kmInicial : 0)) || 0;
+    const kmInicial =
+      jornada?.kmInicial ??
+      (meta.kmInicial !== undefined ? Number(meta.kmInicial) : null) ??
+      (aloc?.kmInicial !== undefined ? Number(aloc?.kmInicial) : null);
+    const kmFinal =
+      jornada?.kmFinal ??
+      (meta.kmFinal !== undefined ? Number(meta.kmFinal) : null) ??
+      (aloc?.kmFinal !== undefined ? Number(aloc?.kmFinal) : null);
+    const kmRodado =
+      jornada?.kmRodado ??
+      (aloc?.kmRodados !== undefined ? Number(aloc?.kmRodados) : null) ??
+      (kmFinal !== null && kmInicial !== null && kmFinal >= kmInicial ? kmFinal - kmInicial : null);
 
     const receita = Number(aloc?.receitaCliente ?? meta?.totals?.cliente?.total ?? 0) || 0;
     const repasse = Number(aloc?.repasse ?? meta?.totals?.prestador?.total ?? aloc?.totals?.total ?? 0) || 0;
     const margem = receita - repasse;
 
     return {
-      agendado: aloc?.horarioInicio || "—",
+      agendado: fmtHora(jornada?.agendado || aloc?.horarioInicio) || "—",
       chegadaReal: chegadaRealRaw ? fmtHora(chegadaRealRaw) : "—",
+      chegadaRealTimestamp: chegadaRealRaw,
       atrasoMin,
       aguardeMin,
       carregamentoMin,
@@ -591,7 +560,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       repasse,
       margem,
     };
-  }, [aloc, tempos]);
+  }, [aloc, tempos, detalhe?.jornada]);
 
   const pontos: PontoComprovanteOS[] = useMemo(() => {
     if (detalhe?.comprovante && detalhe.comprovante.pontos.length > 0) return detalhe.comprovante.pontos;
@@ -606,12 +575,9 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     for (const item of detalhe?.checklist || []) {
       push(item.fotoUrl, `Checklist — ${item.titulo}`);
     }
-    const meta = (aloc?.metadata || {}) as Record<string, any>;
-    const app = (meta.app_motorista || {}) as Record<string, any>;
-    const checklistVeic = meta.checklist_veiculo || meta.checklistVeiculo || {};
-    push(app.foto_chegada_url, "Chegada no Pátio");
-    push(app.foto_coleta_url || app.foto_carga_url, "Foto da Carga / Veículo Carregado");
-    push(checklistVeic.foto_url || checklistVeic.foto_veiculo_url, "Foto do Veículo (Checklist)");
+    for (const midia of detalhe?.midiasExtras || []) {
+      push(midia.url, midia.label);
+    }
     for (const p of pontos) {
       for (const ev of p.evidencia || []) push(ev.url, ev.label);
       push(p.canhotoFrenteUrl, "Canhoto / NF Assinada — Frente");
@@ -739,8 +705,17 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       linha(`Tempo de aguarde no pátio: ${metricas.aguardeMin === null ? "—" : formatarDuracaoMin(metricas.aguardeMin)}`);
       linha(`Tempo de carregamento: ${metricas.carregamentoMin === null ? "—" : formatarDuracaoMin(metricas.carregamentoMin)}`);
       linha(`Saída para rota: ${fmtHora(metricas.saidaRota)}   ·   Encerramento: ${fmtHora(metricas.encerramento)}`);
-      linha(`KM inicial: ${metricas.kmInicial || "—"}   ·   KM final: ${metricas.kmFinal || "—"}   ·   KM rodado: ${metricas.kmRodado || "—"}`);
+      linha(`KM inicial: ${metricas.kmInicial ?? "—"}   ·   KM final: ${metricas.kmFinal ?? "—"}   ·   KM rodado: ${metricas.kmRodado ?? "—"}`);
       linha(`Receita: ${fmtBRL(metricas.receita)}   ·   Repasse: ${fmtBRL(metricas.repasse)}   ·   Margem: ${fmtBRL(metricas.margem)}`);
+
+      tituloBloco("LINHA DO TEMPO CRONOLÓGICA (APP)");
+      if (!detalhe?.timeline || detalhe.timeline.length === 0) {
+        linha("Nenhuma etapa registrada pelo App para esta operação.");
+      } else {
+        for (const item of detalhe.timeline) {
+          linha(`${fmtHora(item.dataHora)} · ${item.titulo}${item.descricao ? ` — ${item.descricao}` : ""}`);
+        }
+      }
 
       tituloBloco("CHECKLISTS EXECUTADOS NA ROTINA");
       if (!detalhe?.checklist || detalhe.checklist.length === 0) {
@@ -863,12 +838,51 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                   <MetricCard icon={<Package className="w-3.5 h-3.5" />} label="Carregamento" value={metricas.carregamentoMin === null ? "—" : formatarDuracaoMin(metricas.carregamentoMin)} />
                   <MetricCard icon={<Truck className="w-3.5 h-3.5" />} label="Saída para rota" value={fmtHora(metricas.saidaRota)} />
                   <MetricCard icon={<CheckCircle2 className="w-3.5 h-3.5" />} label="Encerramento" value={fmtHora(metricas.encerramento)} />
-                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM inicial" value={metricas.kmInicial || "—"} />
-                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM final" value={metricas.kmFinal || "—"} />
-                  <MetricCard icon={<Gauge className="w-3.5 h-3.5" />} label="KM rodado" value={metricas.kmRodado || "—"} />
+                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM inicial" value={metricas.kmInicial ?? "—"} />
+                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM final" value={metricas.kmFinal ?? "—"} />
+                  <MetricCard icon={<Gauge className="w-3.5 h-3.5" />} label="KM rodado" value={metricas.kmRodado ?? "—"} />
                   <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Receita cliente" value={fmtBRL(metricas.receita)} tone="blue" />
                   <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Repasse prestador" value={fmtBRL(metricas.repasse)} tone="emerald" />
                   <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Margem" value={fmtBRL(metricas.margem)} tone={metricas.margem >= 0 ? "slate" : "rose"} />
+                </div>
+              </section>
+
+              {/* Linha do Tempo Cronológica em Tempo Real */}
+              <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/60 rounded-t-xl">
+                  <div className="flex items-center gap-2">
+                    <History className="w-4 h-4 text-primary" />
+                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Linha do Tempo Cronológica em Tempo Real</h3>
+                  </div>
+                  <span className="text-[10px] font-bold text-slate-500">{detalhe?.timeline.length || 0} etapa(s) do App</span>
+                </div>
+                <div className="p-3">
+                  {!detalhe?.timeline || detalhe.timeline.length === 0 ? (
+                    <p className="text-xs text-slate-500 font-medium py-3 text-center">Nenhuma etapa realizada pelo motorista no App foi registrada ainda.</p>
+                  ) : (
+                    <ol className="relative border-l-2 border-slate-200 ml-2 space-y-2.5">
+                      {detalhe.timeline.map((item) => (
+                        <li key={item.id} className="ml-4 relative">
+                          <span className="absolute -left-[21px] top-1.5 h-3 w-3 rounded-full border-2 border-white bg-primary shadow" />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-[#3B1E6D] px-1.5 py-0.5 font-mono text-[10px] font-black text-white">
+                              {fmtHora(item.dataHora)}
+                            </span>
+                            <span className="text-[12px] font-bold text-slate-800">{item.titulo}</span>
+                            {item.origem && (
+                              <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-slate-500">
+                                {item.origem}
+                              </span>
+                            )}
+                          </div>
+                          {item.descricao && (
+                            <p className="mt-0.5 text-[11px] text-slate-600">{item.descricao}</p>
+                          )}
+                          <p className="mt-0.5 text-[10px] text-slate-400">{fmtDataHora(item.dataHora)}</p>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
                 </div>
               </section>
 
@@ -910,9 +924,14 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                               <span className="text-[10px] text-slate-500">{fmtDataHora(item.horario)}</span>
                               {item.valor && <span className="text-[10px] text-slate-600 bg-slate-100 px-1.5 rounded">{item.valor}</span>}
                               {item.fotoUrl && (
-                                <a href={item.fotoUrl} target="_blank" rel="noopener noreferrer" className="shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setLightboxUrl(item.fotoUrl)}
+                                  className="shrink-0"
+                                  title="Ampliar foto do veículo/checklist"
+                                >
                                   <img src={item.fotoUrl} alt="Evidência" className="w-10 h-10 object-cover rounded border hover:opacity-80" loading="lazy" />
-                                </a>
+                                </button>
                               )}
                             </div>
                           </div>
@@ -1026,6 +1045,12 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                               <p className="text-[12px] font-semibold text-slate-800">{p.recebedor || "—"}</p>
                               {p.documentoRecebedor && <p className="text-[10px] text-slate-500">Doc: {p.documentoRecebedor}</p>}
                               {p.parentesco && <p className="text-[10px] text-slate-500">Vínculo: {p.parentesco}</p>}
+                              <p className="text-[10px] text-slate-500">
+                                GPS:{" "}
+                                {p.latitude != null && p.longitude != null
+                                  ? `${Number(p.latitude).toFixed(6)}, ${Number(p.longitude).toFixed(6)}`
+                                  : "—"}
+                              </p>
                             </div>
                             {p.observacao && (
                               <div className="rounded-md bg-amber-50 border border-amber-100 p-2">
@@ -1037,7 +1062,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
                           {temEvidencias && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-2">
-                              <FotoGrupo titulo="Foto da Mercadoria / Local da Entrega" icon={<Camera className="w-3 h-3" />} fotos={fotosMercadoria} onPreview={setLightboxUrl} />
+                              <FotoGrupo titulo="Foto da Entrega / Local (Mercadoria)" icon={<Camera className="w-3 h-3" />} fotos={fotosMercadoria} onPreview={setLightboxUrl} />
                               {frenteRender.length > 0 && (
                                 <FotoGrupo titulo="Canhoto / NF Assinada / Romaneio — Frente" icon={<FileText className="w-3 h-3" />} fotos={frenteRender} onPreview={setLightboxUrl} />
                               )}

@@ -163,6 +163,7 @@ export interface PrestadorRow {
   nome_completo?: string;
   nome_fantasia?: string;
   cpf_cnpj?: string;
+  rg?: string;
   rg_ie?: string;
   data_nascimento?: string;
   telefone?: string;
@@ -183,6 +184,7 @@ export interface PrestadorRow {
   origem_cadastro?: string;
   indicacao?: string;
   disponibilidade?: string;
+  disponibilidade_padrao?: string;
   turnos_preferenciais?: string;
   restricoes_operacionais?: string;
   aceita_refrigerada?: boolean;
@@ -238,7 +240,7 @@ export interface PrestadorRow {
 // Colunas reais da tabela prestadores no banco:
 const PRESTADOR_ALLOWLIST: string[] = [
   // Identificação
-  'id', 'nome_completo', 'cpf_cnpj', 'nome_fantasia', 'rg_ie', 'data_nascimento',
+  'id', 'nome_completo', 'cpf_cnpj', 'nome_fantasia', 'rg', 'rg_ie', 'data_nascimento',
   // Contato
   'telefone', 'whatsapp', 'email',
   // Dados operacionais
@@ -303,7 +305,7 @@ export const toPrestadorInsert = (form: Partial<PrestadorForm>): Record<string, 
   if (has(form.nomeCompleto)) raw.nome_completo = String(form.nomeCompleto);
   if (has(form.nomeFantasia)) raw.nome_fantasia = String(form.nomeFantasia);
   if (has(form.cpfCnpj)) raw.cpf_cnpj = String(form.cpfCnpj);
-  if (has(form.rgIe)) raw.rg_ie = String(form.rgIe);
+  if (has(form.rgIe)) { raw.rg_ie = String(form.rgIe); raw.rg = String(form.rgIe); }
   if (has(form.dataNascimento)) raw.data_nascimento = String(form.dataNascimento);
   if (has(form.telefone)) raw.telefone = String(form.telefone);
   if (has(form.whatsapp)) raw.whatsapp = String(form.whatsapp);
@@ -327,7 +329,7 @@ export const toPrestadorInsert = (form: Partial<PrestadorForm>): Record<string, 
   if (has(form.turnosPreferenciais)) raw.turnos_preferenciais = String(form.turnosPreferenciais);
   if (has(form.restricoesOperacionais)) raw.restricoes_operacionais = String(form.restricoesOperacionais);
   
-  if (has(form.endereco)) raw.endereco = JSON.stringify(form.endereco);
+  if (has(form.endereco)) raw.endereco = form.endereco;
   
   if (form.aceitaRefrigerada !== undefined) raw.aceita_refrigerada = form.aceitaRefrigerada;
   if (form.aceitaUrbana !== undefined) raw.aceita_urbana = form.aceitaUrbana;
@@ -393,7 +395,7 @@ export const toPrestadorUpdate = (form: Partial<PrestadorForm>): Record<string, 
   if (has(form.nomeCompleto)) raw.nome_completo = String(form.nomeCompleto);
   if (has(form.nomeFantasia)) raw.nome_fantasia = String(form.nomeFantasia);
   if (has(form.cpfCnpj)) raw.cpf_cnpj = String(form.cpfCnpj);
-  if (has(form.rgIe)) raw.rg_ie = String(form.rgIe);
+  if (has(form.rgIe)) { raw.rg_ie = String(form.rgIe); raw.rg = String(form.rgIe); }
   if (has(form.dataNascimento)) raw.data_nascimento = String(form.dataNascimento);
   if (has(form.telefone)) raw.telefone = String(form.telefone);
   if (has(form.whatsapp)) raw.whatsapp = String(form.whatsapp);
@@ -417,7 +419,7 @@ export const toPrestadorUpdate = (form: Partial<PrestadorForm>): Record<string, 
   if (has(form.turnosPreferenciais)) raw.turnos_preferenciais = String(form.turnosPreferenciais);
   if (has(form.restricoesOperacionais)) raw.restricoes_operacionais = String(form.restricoesOperacionais);
   
-  if (has(form.endereco)) raw.endereco = JSON.stringify(form.endereco);
+  if (has(form.endereco)) raw.endereco = form.endereco;
   
   if (form.aceitaRefrigerada !== undefined) raw.aceita_refrigerada = form.aceitaRefrigerada;
   if (form.aceitaUrbana !== undefined) raw.aceita_urbana = form.aceitaUrbana;
@@ -488,8 +490,37 @@ export const fromPrestadorRow = (item: PrestadorRow): PrestadorForm => {
     }
   }
 
-  const metadata = item.metadata && typeof item.metadata === "object" ? item.metadata : {};
+  let metadata: Record<string, unknown> = {};
+  if (item.metadata && typeof item.metadata === "object") metadata = item.metadata as Record<string, unknown>;
+  else if (typeof item.metadata === "string") {
+    try {
+      const parsed = JSON.parse(item.metadata);
+      if (parsed && typeof parsed === "object") metadata = parsed as Record<string, unknown>;
+    } catch {
+      metadata = {};
+    }
+  }
   const permissoesApp = metadata.permissoes_app;
+  const identificacao =
+    metadata.identificacao && typeof metadata.identificacao === "object"
+      ? (metadata.identificacao as Record<string, unknown>)
+      : {};
+  const veiculoMeta =
+    metadata.veiculo && typeof metadata.veiculo === "object"
+      ? (metadata.veiculo as Record<string, unknown>)
+      : {};
+  const financeiroMeta =
+    metadata.financeiro && typeof metadata.financeiro === "object"
+      ? (metadata.financeiro as Record<string, unknown>)
+      : {};
+  const primeiroTexto = (...valores: unknown[]): string | undefined => {
+    for (const valor of valores) {
+      if (valor === undefined || valor === null) continue;
+      const texto = String(valor).trim();
+      if (texto) return texto;
+    }
+    return undefined;
+  };
 
   return {
     id: item.id,
@@ -497,45 +528,56 @@ export const fromPrestadorRow = (item: PrestadorRow): PrestadorForm => {
     nomeCompleto: item.nome_completo || "",
     nomeFantasia: item.nome_fantasia,
     cpfCnpj: item.cpf_cnpj || "",
-    rgIe: item.rg_ie,
-    dataNascimento: item.data_nascimento,
+    rgIe: primeiroTexto(item.rg_ie, item.rg, identificacao.rg, metadata.rg),
+    dataNascimento: primeiroTexto(item.data_nascimento, identificacao.data_nascimento, metadata.data_nascimento),
     telefone: item.telefone || "",
-    whatsapp: item.whatsapp,
+    whatsapp: primeiroTexto(item.whatsapp, identificacao.whatsapp, metadata.whatsapp),
     email: item.email || "",
-    tipoParceiro: item.tipo_parceiro || "autonomo",
+    tipoParceiro: item.tipo_parceiro || primeiroTexto(metadata.tipo_parceiro, identificacao.tipo_parceiro) || "autonomo",
     status: item.status || "analise",
     liberadoApp: item.liberado_app ?? false,
     authUserId: item.auth_user_id || undefined,
     osAvulsa: item.os_avulsa ?? false,
     programacaoDedicada: item.programacao_dedicada ?? false,
     roteiroEcommerce: item.roteiro_ecommerce ?? false,
-    categoriaVeiculo: item.categoria_veiculo || undefined,
-    placa: item.placa || undefined,
+    categoriaVeiculo: primeiroTexto(
+      item.categoria_veiculo,
+      veiculoMeta.tipo_veiculo,
+      veiculoMeta.tipo,
+      metadata.tipo_veiculo,
+      metadata.categoria_veiculo,
+    ),
+    placa: primeiroTexto(item.placa, veiculoMeta.placa, metadata.placa),
     metadata,
     permissoes:
       permissoesApp && typeof permissoesApp === "object"
         ? (permissoesApp as PrestadorForm["permissoes"])
         : {},
     endereco: enderecoParsed,
-    regiaoPrincipal: item.regiao_principal || "",
+    regiaoPrincipal: item.regiao_principal || primeiroTexto(metadata.regiao_principal) || "",
     regioesSecundarias: item.regioes_secundarias || [],
-    origemCadastro: item.origem_cadastro || "",
-    disponibilidade: item.disponibilidade,
+    origemCadastro: item.origem_cadastro || primeiroTexto(identificacao.origem_cadastro) || "",
+    disponibilidade: primeiroTexto(item.disponibilidade, item.disponibilidade_padrao, metadata.disponibilidade),
     turnosPreferenciais: item.turnos_preferenciais,
     restricoesOperacionais: item.restricoes_operacionais,
     aceitaRefrigerada: item.aceita_refrigerada ?? false,
     aceitaUrbana: item.aceita_urbana ?? false,
     aceitaDedicada: item.aceita_dedicada ?? false,
     aceitaEsporadica: item.aceita_esporadica ?? false,
-    banco: item.banco,
-    agencia: item.agencia,
-    conta: item.conta,
-    digito: item.digito,
-    tipoConta: item.tipo_conta,
-    favorecido: item.favorecido,
-    cpfCnpjFavorecido: item.cpf_cnpj_favorecido,
-    chavePix: item.chave_pix,
-    tipoChavePix: item.tipo_chave_pix,
+    banco: primeiroTexto(item.banco, financeiroMeta.banco),
+    agencia: primeiroTexto(item.agencia, financeiroMeta.agencia),
+    conta: primeiroTexto(item.conta, financeiroMeta.conta),
+    digito: primeiroTexto(item.digito, financeiroMeta.digito_conta),
+    tipoConta: primeiroTexto(item.tipo_conta, financeiroMeta.tipo_conta, financeiroMeta.tipo),
+    favorecido: primeiroTexto(item.favorecido, financeiroMeta.favorecido, financeiroMeta.titular),
+    cpfCnpjFavorecido: primeiroTexto(
+      item.cpf_cnpj_favorecido,
+      financeiroMeta.documento_favorecido,
+      financeiroMeta.cpf_cnpj_favorecido,
+      financeiroMeta.cpf_cnpj_titular,
+    ),
+    chavePix: primeiroTexto(item.chave_pix, financeiroMeta.chave_pix),
+    tipoChavePix: primeiroTexto(item.tipo_chave_pix, financeiroMeta.tipo_chave_pix),
     valorDiaria: item.valor_diaria,
     valorKm: item.valor_km,
     valorSaida: item.valor_saida,
@@ -553,8 +595,8 @@ export const fromPrestadorRow = (item: PrestadorRow): PrestadorForm => {
     conferenciManual: item.conferencia_manual ?? false,
     franquiaKm: item.franquia_km,
     observacoesFinanceiras: item.observacoes_financeiras,
-    rntrc: item.rntrc,
-    antt: item.antt,
+    rntrc: primeiroTexto(item.rntrc, item.antt, identificacao.rntrc, veiculoMeta.antt, metadata.rntrc),
+    antt: primeiroTexto(item.antt, item.rntrc, identificacao.antt, veiculoMeta.antt, metadata.antt),
     scoreInterno: item.score_interno ?? 0,
     avaliacaoOperacional: item.avaliacao_operacional,
     qtdOperacoes: item.qtd_operacoes ?? 0,
