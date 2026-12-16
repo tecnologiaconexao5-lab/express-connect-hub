@@ -29,6 +29,13 @@ import {
   UserRound,
   Star,
   History,
+  Timer,
+  ListChecks,
+  Image as ImageIcon,
+  Flag,
+  CircleDot,
+  ShieldAlert,
+  Maximize2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
@@ -117,6 +124,7 @@ interface DossieDetalhe {
   timeline: RelatorioExecutivoTimelineItem[];
   jornada: RelatorioExecutivoJornada | null;
   midiasExtras: RelatorioExecutivoMidia[];
+  fotosCarga: RelatorioExecutivoMidia[];
   codigoAlocacao: string | null;
 }
 
@@ -166,6 +174,15 @@ function fmtHora(v: string | null | undefined): string {
   return formatarHoraOperacao(v);
 }
 
+function formatarCronometro(segundos: number): string {
+  const total = Math.max(0, Math.floor(segundos));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(h)}:${pad(m)}:${pad(s)}`;
+}
+
 function minutosEntreHora(inicio: string | null | undefined, fim: string | null | undefined): number | null {
   const parse = (v?: string | null): number | null => {
     if (!v) return null;
@@ -210,6 +227,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
   const [salvandoAvaliacao, setSalvandoAvaliacao] = useState(false);
   const [confirmandoCanhoto, setConfirmandoCanhoto] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [agoraMs, setAgoraMs] = useState(() => Date.now());
 
   const carregar = useCallback(async () => {
     if (!alocacao?.id) return;
@@ -272,6 +290,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
         timeline: dados.timeline,
         jornada: dados.jornada,
         midiasExtras: dados.midiasExtras,
+        fotosCarga: dados.fotosCarga || [],
         codigoAlocacao: dados.codigoAlocacao,
       });
     } catch (e) {
@@ -290,6 +309,14 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       setDetalhe(null);
     }
   }, [open, alocacao?.id, carregar]);
+
+  // Cronômetro ao vivo (1s) — espera no CD / linha do tempo.
+  useEffect(() => {
+    if (!open) return;
+    setAgoraMs(Date.now());
+    const timer = setInterval(() => setAgoraMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [open]);
 
   // Tempo real: qualquer atualização do App/TMS recarrega o relatório aberto.
   // Consolida vínculos por alocacao_id/codigo_alocacao e os_id/numero_os.
@@ -310,7 +337,8 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
       .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `operation_id=eq.${alocacaoId}` }, agendar)
       .on("postgres_changes", { event: "*", schema: "public", table: "alocacao_checklist_respostas", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
-      .on("postgres_changes", { event: "*", schema: "public", table: "eventos_oficiais", filter: `entity_id=eq.${alocacaoId}` }, agendar);
+      .on("postgres_changes", { event: "*", schema: "public", table: "eventos_oficiais", filter: `entity_id=eq.${alocacaoId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "ocorrencias", filter: `alocacao_id=eq.${alocacaoId}` }, agendar);
     if (codigoAlocacao) {
       channel = channel.on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala", filter: `codigo_alocacao=eq.${codigoAlocacao}` }, agendar);
     }
@@ -320,7 +348,9 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
         .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `os_id=eq.${osId}` }, agendar)
         .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `ordem_servico_id=eq.${osId}` }, agendar)
         .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `os_id=eq.${osId}` }, agendar)
-        .on("postgres_changes", { event: "*", schema: "public", table: "eventos_oficiais", filter: `entity_id=eq.${osId}` }, agendar);
+        .on("postgres_changes", { event: "*", schema: "public", table: "eventos_oficiais", filter: `entity_id=eq.${osId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "ocorrencias", filter: `os_id=eq.${osId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "portal_ocorrencias", filter: `os_id=eq.${osId}` }, agendar);
     }
     channel.subscribe();
     return () => {
@@ -493,10 +523,14 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   const metricas = useMemo(() => {
     const meta = aloc?.metadata || {};
+    const appMeta = ((meta.app_motorista as Record<string, any> | undefined) || {}) as Record<string, any>;
     const jornada = detalhe?.jornada || null;
     const scheduled = montarScheduled(aloc);
     const chegadaRealRaw =
       jornada?.chegadaReal ||
+      appMeta.chegada_origem_em ||
+      meta.chegada_origem_em ||
+      appMeta.cheguei_coleta_em ||
       meta.tempoChegadaPatio ||
       tempos?.chegadaOrigem ||
       null;
@@ -511,15 +545,36 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       atrasoMin = diff > 0 ? diff : 0;
     }
 
+    const inicioCarregamento =
+      jornada?.inicioCarregamento ||
+      appMeta.carregamento_iniciado_em ||
+      appMeta.inicio_carregamento_em ||
+      meta.tempoInicioCarregamento ||
+      tempos?.inicioCarregamento ||
+      null;
+    const fimCarregamento =
+      jornada?.fimCarregamento ||
+      appMeta.carregamento_finalizado_em ||
+      appMeta.fim_carregamento_em ||
+      meta.tempoFimCarregamento ||
+      tempos?.fimCarregamento ||
+      null;
     const aguardeMin =
-      minutosEntreOperacao(jornada?.chegadaReal, jornada?.inicioCarregamento) ??
+      minutosEntreOperacao(chegadaRealRaw, inicioCarregamento) ??
       tempos?.tempoAguardandoMin ??
       minutosEntreOperacao(meta.tempoChegadaPatio, meta.tempoInicioCarregamento);
     const carregamentoMin =
-      minutosEntreOperacao(jornada?.inicioCarregamento, jornada?.fimCarregamento) ??
+      minutosEntreOperacao(inicioCarregamento, fimCarregamento) ??
       tempos?.tempoCarregamentoMin ??
       minutosEntreOperacao(meta.tempoInicioCarregamento, meta.tempoFimCarregamento);
-    const saidaRota = jornada?.saidaRota || meta.tempoSaidaRua || tempos?.saidaRota || null;
+    const saidaRota =
+      jornada?.saidaRota ||
+      appMeta.saida_origem_em ||
+      meta.saida_origem_em ||
+      appMeta.saiu_rota_em ||
+      meta.tempoSaidaRua ||
+      tempos?.saidaRota ||
+      null;
     const encerramento =
       jornada?.encerramento ||
       meta.tempoFinalizacaoEntregas ||
@@ -544,6 +599,18 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     const repasse = Number(aloc?.repasse ?? meta?.totals?.prestador?.total ?? aloc?.totals?.total ?? 0) || 0;
     const margem = receita - repasse;
 
+    // Cronômetro ao vivo: chegou no CD e ainda não iniciou a rota.
+    const chegadaTs = chegadaRealRaw ? new Date(chegadaRealRaw).getTime() : NaN;
+    const aguardandoAtivo =
+      Boolean(chegadaRealRaw) &&
+      !saidaRota &&
+      Number.isFinite(chegadaTs);
+    const segundosAguardando = aguardandoAtivo
+      ? Math.max(0, Math.floor((agoraMs - chegadaTs) / 1000))
+      : null;
+    const cronometroAguardando =
+      segundosAguardando !== null ? formatarCronometro(segundosAguardando) : null;
+
     return {
       agendado: fmtHora(jornada?.agendado || aloc?.horarioInicio) || "—",
       chegadaReal: chegadaRealRaw ? fmtHora(chegadaRealRaw) : "—",
@@ -551,6 +618,8 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       atrasoMin,
       aguardeMin,
       carregamentoMin,
+      inicioCarregamento,
+      fimCarregamento,
       saidaRota,
       encerramento,
       kmInicial,
@@ -559,8 +628,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       receita,
       repasse,
       margem,
+      aguardandoAtivo,
+      segundosAguardando,
+      cronometroAguardando,
     };
-  }, [aloc, tempos, detalhe?.jornada]);
+  }, [aloc, tempos, detalhe?.jornada, agoraMs]);
 
   const pontos: PontoComprovanteOS[] = useMemo(() => {
     if (detalhe?.comprovante && detalhe.comprovante.pontos.length > 0) return detalhe.comprovante.pontos;
@@ -574,6 +646,9 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     };
     for (const item of detalhe?.checklist || []) {
       push(item.fotoUrl, `Checklist — ${item.titulo}`);
+    }
+    for (const midia of detalhe?.fotosCarga || []) {
+      push(midia.url, midia.label || "Foto do Veículo Carregado / Carga");
     }
     for (const midia of detalhe?.midiasExtras || []) {
       push(midia.url, midia.label);
@@ -590,6 +665,155 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       return true;
     });
   }, [detalhe, pontos, aloc]);
+
+  const fotosCarga = detalhe?.fotosCarga || [];
+
+  const alertasOperacionais = useMemo(() => detalhe?.ocorrencias || [], [detalhe]);
+
+  const etapasTimeline = useMemo(() => {
+    const totalParadas = pontos.length;
+    const concluidas = pontos.filter((p) => p.statusConcluido).length;
+    const devolucoes = pontos.filter((p) =>
+      /devolu|nao_entregue|não_entregue|insucesso/i.test(`${p.statusLabel} ${p.observacao || ""}`),
+    ).length;
+    const entregues = Math.max(0, concluidas - devolucoes);
+    const checklistTotal = detalhe?.checklist.length || 0;
+    const checklistOk = detalhe?.checklist.filter((c) => c.concluido).length || 0;
+    const checklistHorario =
+      detalhe?.checklist.find((c) => c.concluido && c.horario)?.horario ||
+      detalhe?.checklist.find((c) => c.horario)?.horario ||
+      null;
+    const checklistTitulos = (detalhe?.checklist || [])
+      .filter((c) => c.concluido)
+      .slice(0, 4)
+      .map((c) => c.titulo)
+      .join(" · ");
+    const horarioFotoCarga = fotosCarga.find((f) => f.dataHora)?.dataHora || null;
+    const protocoloDevolucao =
+      detalhe?.ocorrencias.find((o) => o.protocolo)?.protocolo ||
+      (devolucoes > 0 ? "—" : null);
+    const ultimaBaixaParada =
+      pontos
+        .map((p) => p.dataHora)
+        .filter(Boolean)
+        .sort((a, b) => (new Date(String(b)).getTime() || 0) - (new Date(String(a)).getTime() || 0))[0] || null;
+
+    const statusChegada = metricas.chegadaRealTimestamp ? "concluido" : "pendente";
+    const pontualidade =
+      metricas.atrasoMin === null
+        ? null
+        : metricas.atrasoMin > 0
+          ? `Atraso de ${metricas.atrasoMin} min`
+          : "No Prazo";
+
+    return [
+      {
+        id: "chegada",
+        titulo: "Chegada no CD / Origem",
+        icone: <MapPin className="w-4 h-4" />,
+        dataHora: metricas.chegadaRealTimestamp,
+        status: statusChegada as "concluido" | "ativo" | "pendente",
+        descricao: metricas.chegadaRealTimestamp
+          ? `Chegada registrada às ${fmtHora(metricas.chegadaRealTimestamp)}${pontualidade ? ` · Pontualidade: ${pontualidade}` : ""}`
+          : "Aguardando registro de chegada pelo App do motorista.",
+        didatica: "Primeira etapa executada pelo App ao chegar no CD/origem.",
+      },
+      {
+        id: "aguardando-carregamento",
+        titulo: "Tempo Aguardando Carregamento",
+        icone: <Timer className="w-4 h-4" />,
+        dataHora: metricas.inicioCarregamento || metricas.saidaRota || metricas.chegadaRealTimestamp,
+        status: metricas.aguardandoAtivo
+          ? ("ativo" as const)
+          : metricas.aguardeMin !== null
+            ? ("concluido" as const)
+            : ("pendente" as const),
+        descricao: metricas.aguardandoAtivo
+          ? `Aguardando carregamento há ${metricas.cronometroAguardando}`
+          : metricas.aguardeMin !== null
+            ? `Tempo aguardando concluído: ${formatarDuracaoMin(metricas.aguardeMin)}`
+            : "Sem registro de início de carregamento/saída para rota.",
+        didatica: "Tempo entre a chegada no CD e o início do carregamento/saída para a rota.",
+      },
+      {
+        id: "checklist",
+        titulo: "Checklist Diário Pré-Rota",
+        icone: <ListChecks className="w-4 h-4" />,
+        dataHora: checklistHorario,
+        status:
+          checklistTotal > 0 && checklistOk > 0
+            ? ("concluido" as const)
+            : checklistTotal > 0
+              ? ("ativo" as const)
+              : ("pendente" as const),
+        descricao:
+          checklistTotal > 0
+            ? `${checklistOk}/${checklistTotal} itens verificados${checklistTitulos ? ` · ${checklistTitulos}` : ""}`
+            : "Nenhum checklist diário registrado ainda.",
+        didatica: "Verificações obrigatórias do veículo e da carga antes de sair do CD.",
+      },
+      {
+        id: "veiculo-carregado",
+        titulo: "Veículo Carregado",
+        icone: <ImageIcon className="w-4 h-4" />,
+        dataHora: horarioFotoCarga || metricas.fimCarregamento || metricas.inicioCarregamento,
+        status:
+          fotosCarga.length > 0
+            ? ("concluido" as const)
+            : metricas.fimCarregamento || metricas.inicioCarregamento
+              ? ("ativo" as const)
+              : ("pendente" as const),
+        descricao:
+          fotosCarga.length > 0
+            ? `${fotosCarga.length} foto(s) da carga registrada(s)${horarioFotoCarga ? ` às ${fmtHora(horarioFotoCarga)}` : ""}`
+            : "Aguardando envio do motorista (foto do veículo carregado).",
+        didatica: "Registro fotográfico da carga/veículo carregado antes da saída.",
+      },
+      {
+        id: "km-inicial-saida",
+        titulo: "KM Inicial & Início da Rota",
+        icone: <Flag className="w-4 h-4" />,
+        dataHora: metricas.saidaRota,
+        status: metricas.saidaRota ? ("concluido" as const) : ("pendente" as const),
+        descricao: metricas.saidaRota
+          ? `KM inicial: ${metricas.kmInicial !== null ? `${metricas.kmInicial} km` : "0 km (roteiro calculado pelo sistema)"} · Saída às ${fmtHora(metricas.saidaRota)}`
+          : "Aguardando registro de KM inicial e início da rota.",
+        didatica: "Odômetro inicial e horário em que o motorista saiu para a rua.",
+      },
+      {
+        id: "execucao-paradas",
+        titulo: "Execução das Paradas",
+        icone: <CircleDot className="w-4 h-4" />,
+        dataHora: ultimaBaixaParada,
+        status:
+          totalParadas > 0 && concluidas >= totalParadas
+            ? ("concluido" as const)
+            : totalParadas > 0
+              ? ("ativo" as const)
+              : ("pendente" as const),
+        descricao:
+          totalParadas > 0
+            ? `${concluidas} de ${totalParadas} parada(s) concluída(s) · ${entregues} entregue(s) · ${devolucoes} devolução(ões)/insucesso(s)`
+            : "Nenhuma parada registrada para esta operação.",
+        didatica: "Progresso em tempo real das entregas/coletas com recebedor e horário.",
+      },
+      {
+        id: "encerramento",
+        titulo: "Encerramento & Eventuais Devoluções",
+        icone: <CheckCircle2 className="w-4 h-4" />,
+        dataHora: metricas.encerramento,
+        status: metricas.encerramento
+          ? ("concluido" as const)
+          : devolucoes > 0
+            ? ("ativo" as const)
+            : ("pendente" as const),
+        descricao: `KM final: ${metricas.kmFinal ?? "—"} · KM rodado: ${metricas.kmRodado ?? "—"}${
+          devolucoes > 0 ? ` · ${devolucoes} devolução(ões) · Protocolo: ${protocoloDevolucao || "—"}` : ""
+        }`,
+        didatica: "Fechamento da operação: odômetro final, quilometragem rodada e devoluções.",
+      },
+    ];
+  }, [metricas, pontos, detalhe, fotosCarga]);
 
   const copiarLinkCliente = useCallback(async () => {
     if (!aloc?.id) return;
@@ -702,19 +926,31 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
             ? `Pontualidade: ATRASO DE ${metricas.atrasoMin} min`
             : "Pontualidade: NO PRAZO",
       );
-      linha(`Tempo de aguarde no pátio: ${metricas.aguardeMin === null ? "—" : formatarDuracaoMin(metricas.aguardeMin)}`);
+      linha(
+        `Tempo de aguarde no pátio: ${
+          metricas.aguardandoAtivo
+            ? `Aguardando carregamento há ${metricas.cronometroAguardando}`
+            : metricas.aguardeMin === null
+              ? "—"
+              : formatarDuracaoMin(metricas.aguardeMin)
+        }`,
+      );
       linha(`Tempo de carregamento: ${metricas.carregamentoMin === null ? "—" : formatarDuracaoMin(metricas.carregamentoMin)}`);
       linha(`Saída para rota: ${fmtHora(metricas.saidaRota)}   ·   Encerramento: ${fmtHora(metricas.encerramento)}`);
       linha(`KM inicial: ${metricas.kmInicial ?? "—"}   ·   KM final: ${metricas.kmFinal ?? "—"}   ·   KM rodado: ${metricas.kmRodado ?? "—"}`);
       linha(`Receita: ${fmtBRL(metricas.receita)}   ·   Repasse: ${fmtBRL(metricas.repasse)}   ·   Margem: ${fmtBRL(metricas.margem)}`);
 
-      tituloBloco("LINHA DO TEMPO CRONOLÓGICA (APP)");
-      if (!detalhe?.timeline || detalhe.timeline.length === 0) {
-        linha("Nenhuma etapa registrada pelo App para esta operação.");
-      } else {
-        for (const item of detalhe.timeline) {
-          linha(`${fmtHora(item.dataHora)} · ${item.titulo}${item.descricao ? ` — ${item.descricao}` : ""}`);
-        }
+      tituloBloco("FOTO DO VEÍCULO CARREGADO / CARGA");
+      linha(
+        fotosCarga.length > 0
+          ? `Registrada às ${fmtHora(fotosCarga.find((f) => f.dataHora)?.dataHora)} · ${fotosCarga.length} foto(s)`
+          : "Aguardando envio do motorista",
+      );
+
+      tituloBloco("LINHA DO TEMPO DA OPERAÇÃO");
+      for (const etapa of etapasTimeline) {
+        const statusTxt = etapa.status === "concluido" ? "[OK]" : etapa.status === "ativo" ? "[AO VIVO]" : "[--]";
+        linha(`${statusTxt} ${etapa.titulo} · ${etapa.dataHora ? fmtHora(etapa.dataHora) : "--:--"} — ${etapa.descricao}`);
       }
 
       tituloBloco("CHECKLISTS EXECUTADOS NA ROTINA");
@@ -762,7 +998,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       console.error("[RelatorioExecutivo] Erro ao gerar PDF:", e);
       toast.error("Não foi possível gerar o PDF do relatório.");
     }
-  }, [header, metricas, detalhe, pontos]);
+  }, [header, metricas, detalhe, pontos, etapasTimeline, fotosCarga]);
 
   if (!alocacao) return null;
 
@@ -814,6 +1050,62 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
             </div>
           ) : (
             <div className="p-4 space-y-4">
+              {/* Alerta Operacional — ocorrências/problemas reportados pelo motorista no App */}
+              {alertasOperacionais.length > 0 && (
+                <section className="rounded-xl border-2 border-rose-300 bg-rose-50 shadow-sm">
+                  <div className="px-4 py-2.5 border-b border-rose-200 flex items-center justify-between gap-2 bg-rose-100/70 rounded-t-xl">
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-rose-700" />
+                      <h3 className="text-[12px] font-black uppercase text-rose-800 tracking-wide">
+                        Alerta Operacional — Ocorrência reportada pelo motorista
+                      </h3>
+                    </div>
+                    <span className="text-[10px] font-black text-rose-700 bg-white/70 rounded-full px-2 py-0.5">
+                      {alertasOperacionais.length} alerta(s)
+                    </span>
+                  </div>
+                  <div className="p-3 space-y-2">
+                    {alertasOperacionais.slice(0, 6).map((o) => (
+                      <div key={o.id} className="rounded-lg border border-rose-200 bg-white p-2.5 shadow-sm">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-black uppercase text-white">
+                            <AlertTriangle className="w-3 h-3" />
+                            {/parcial/i.test(`${o.tipo || ""} ${o.descricao}`)
+                              ? "Entrega parcial / insucesso"
+                              : /problema/i.test(`${o.tipo || ""} ${o.descricao}`)
+                                ? "Problema na parada"
+                                : /devolu/i.test(`${o.tipo || ""} ${o.descricao}`)
+                                  ? "Devolução / insucesso"
+                                  : "Ocorrência reportada"}
+                          </span>
+                          {o.parada && (
+                            <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-700">
+                              {o.parada}
+                            </span>
+                          )}
+                          {o.severidade && (
+                            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-700">
+                              {o.severidade}
+                            </span>
+                          )}
+                          {o.origem && (
+                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-slate-500">
+                              {o.origem}
+                            </span>
+                          )}
+                          <span className="ml-auto text-[10px] font-bold text-slate-500">{fmtDataHora(o.dataHora)}</span>
+                        </div>
+                        <p className="mt-1.5 text-[12px] font-semibold text-rose-900">{o.descricao}</p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          {o.status ? `Status: ${o.status}` : ""}
+                          {o.protocolo ? ` · Protocolo: ${o.protocolo}` : ""}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {/* Bloco 1 — Métricas */}
               <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
                 <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-slate-50/60 rounded-t-xl">
@@ -834,7 +1126,18 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                           : { label: "No Prazo", tone: "emerald" }
                     }
                   />
-                  <MetricCard icon={<Clock className="w-3.5 h-3.5" />} label="Aguarde no pátio" value={metricas.aguardeMin === null ? "—" : formatarDuracaoMin(metricas.aguardeMin)} />
+                  <MetricCard
+                    icon={<Timer className="w-3.5 h-3.5" />}
+                    label={metricas.aguardandoAtivo ? "Aguardando carregamento" : "Aguarde no pátio"}
+                    value={
+                      metricas.aguardandoAtivo
+                        ? `Aguardando carregamento há ${metricas.cronometroAguardando}`
+                        : metricas.aguardeMin === null
+                          ? "—"
+                          : formatarDuracaoMin(metricas.aguardeMin)
+                    }
+                    badge={metricas.aguardandoAtivo ? { label: "Ao vivo", tone: "emerald" } : null}
+                  />
                   <MetricCard icon={<Package className="w-3.5 h-3.5" />} label="Carregamento" value={metricas.carregamentoMin === null ? "—" : formatarDuracaoMin(metricas.carregamentoMin)} />
                   <MetricCard icon={<Truck className="w-3.5 h-3.5" />} label="Saída para rota" value={fmtHora(metricas.saidaRota)} />
                   <MetricCard icon={<CheckCircle2 className="w-3.5 h-3.5" />} label="Encerramento" value={fmtHora(metricas.encerramento)} />
@@ -847,42 +1150,73 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                 </div>
               </section>
 
-              {/* Linha do Tempo Cronológica em Tempo Real */}
+              {/* Linha do Tempo da Operação — didática, em tempo real */}
               <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
                 <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/60 rounded-t-xl">
                   <div className="flex items-center gap-2">
                     <History className="w-4 h-4 text-primary" />
-                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Linha do Tempo Cronológica em Tempo Real</h3>
+                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Linha do Tempo da Operação</h3>
                   </div>
-                  <span className="text-[10px] font-bold text-slate-500">{detalhe?.timeline.length || 0} etapa(s) do App</span>
+                  <span className="text-[10px] font-bold text-slate-500">
+                    {etapasTimeline.filter((e) => e.status === "concluido").length}/{etapasTimeline.length} etapas concluídas
+                  </span>
                 </div>
                 <div className="p-3">
-                  {!detalhe?.timeline || detalhe.timeline.length === 0 ? (
-                    <p className="text-xs text-slate-500 font-medium py-3 text-center">Nenhuma etapa realizada pelo motorista no App foi registrada ainda.</p>
-                  ) : (
-                    <ol className="relative border-l-2 border-slate-200 ml-2 space-y-2.5">
-                      {detalhe.timeline.map((item) => (
-                        <li key={item.id} className="ml-4 relative">
-                          <span className="absolute -left-[21px] top-1.5 h-3 w-3 rounded-full border-2 border-white bg-primary shadow" />
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded bg-[#3B1E6D] px-1.5 py-0.5 font-mono text-[10px] font-black text-white">
-                              {fmtHora(item.dataHora)}
-                            </span>
-                            <span className="text-[12px] font-bold text-slate-800">{item.titulo}</span>
-                            {item.origem && (
-                              <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-slate-500">
-                                {item.origem}
+                  <ol className="relative border-l-2 border-slate-200 ml-2 space-y-2.5">
+                    {etapasTimeline.map((step) => {
+                      const tone =
+                        step.status === "concluido"
+                          ? "border-emerald-200 bg-emerald-50/60"
+                          : step.status === "ativo"
+                            ? "border-amber-300 bg-amber-50/70"
+                            : "border-slate-200 bg-slate-50/50";
+                      const iconTone =
+                        step.status === "concluido"
+                          ? "bg-emerald-600 text-white"
+                          : step.status === "ativo"
+                            ? "bg-amber-500 text-white animate-pulse"
+                            : "bg-slate-300 text-slate-600";
+                      return (
+                        <li key={step.id} className="ml-5 relative">
+                          <span className={`absolute -left-[30px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white shadow ${iconTone}`}>
+                            {step.icone}
+                          </span>
+                          <div className={`rounded-lg border p-2.5 ${tone}`}>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-[#3B1E6D] px-1.5 py-0.5 font-mono text-[10px] font-black text-white">
+                                {step.dataHora ? fmtHora(step.dataHora) : "--:--"}
                               </span>
+                              <span className="text-[12px] font-black text-slate-800">{step.titulo}</span>
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 text-[9px] font-black uppercase ${
+                                  step.status === "concluido"
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : step.status === "ativo"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-slate-200 text-slate-600"
+                                }`}
+                              >
+                                {step.status === "concluido" ? "Concluído" : step.status === "ativo" ? "Ao vivo" : "Aguardando"}
+                              </span>
+                            </div>
+                            <p
+                              className={`mt-1 text-[11px] font-semibold ${
+                                step.id === "aguardando-carregamento" && metricas.aguardandoAtivo
+                                  ? "text-amber-800"
+                                  : "text-slate-700"
+                              }`}
+                            >
+                              {step.descricao}
+                            </p>
+                            <p className="mt-0.5 text-[10px] text-slate-500">{step.didatica}</p>
+                            {step.dataHora && (
+                              <p className="mt-0.5 text-[9px] text-slate-400">{fmtDataHora(step.dataHora)}</p>
                             )}
                           </div>
-                          {item.descricao && (
-                            <p className="mt-0.5 text-[11px] text-slate-600">{item.descricao}</p>
-                          )}
-                          <p className="mt-0.5 text-[10px] text-slate-400">{fmtDataHora(item.dataHora)}</p>
                         </li>
-                      ))}
-                    </ol>
-                  )}
+                      );
+                    })}
+                  </ol>
                 </div>
               </section>
 
@@ -942,33 +1276,73 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                 </div>
               </section>
 
-              {/* Fotos da Carga / Veículo Carregado */}
-              {(midiasRelatorio.some((m) => /carga|carregado|veículo|veiculo|chegada|checklist/i.test(m.label || ""))) && (
-                <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
-                  <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-slate-50/60 rounded-t-xl">
-                    <Camera className="w-4 h-4 text-primary" />
-                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Fotos da Carga / Veículo Carregado</h3>
+              {/* Painel dedicado — Foto do Veículo Carregado / Carga */}
+              <section className="rounded-xl border-2 border-sky-200 bg-white shadow-sm">
+                <div className="px-4 py-2.5 border-b border-sky-100 flex items-center justify-between gap-2 bg-sky-50/70 rounded-t-xl">
+                  <div className="flex items-center gap-2">
+                    <Camera className="w-4 h-4 text-sky-700" />
+                    <h3 className="text-[12px] font-black uppercase text-slate-800 tracking-wide">
+                      Foto do Veículo Carregado / Carga
+                    </h3>
                   </div>
-                  <div className="p-3 flex flex-wrap gap-2">
-                    {midiasRelatorio
-                      .filter((m) => /carga|carregado|veículo|veiculo|chegada|checklist/i.test(m.label || ""))
-                      .map((m) => (
-                        <button
-                          key={m.url}
-                          type="button"
-                          onClick={() => setLightboxUrl(m.url)}
-                          className="group relative overflow-hidden rounded-lg border border-slate-200"
-                          title={m.label}
-                        >
-                          <img src={m.url} alt={m.label || "Foto da carga"} className="h-20 w-28 object-cover transition group-hover:opacity-80" loading="lazy" />
-                          <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">
-                            {m.label}
-                          </span>
-                        </button>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                      fotosCarga.length > 0
+                        ? "bg-emerald-100 text-emerald-700"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {fotosCarga.length > 0
+                      ? `Registrada às ${fmtHora(fotosCarga.find((f) => f.dataHora)?.dataHora)}`
+                      : "Aguardando envio do motorista"}
+                  </span>
+                </div>
+                <div className="p-3">
+                  {fotosCarga.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-sky-200 bg-sky-50/40 py-8 text-center">
+                      <Camera className="h-7 w-7 text-sky-300" />
+                      <p className="text-[11px] font-black uppercase text-sky-700">Aguardando envio do motorista</p>
+                      <p className="text-[10px] text-slate-500">
+                        A foto do veículo carregado/carga enviada pelo App na origem aparecerá aqui.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      {fotosCarga.map((foto) => (
+                        <div key={foto.url} className="group overflow-hidden rounded-xl border border-sky-200 bg-sky-50/30 shadow-sm">
+                          <button
+                            type="button"
+                            onClick={() => setLightboxUrl(foto.url)}
+                            className="relative block w-full"
+                            title="Ampliar foto do veículo carregado / carga"
+                          >
+                            <img
+                              src={foto.url}
+                              alt={foto.label || "Foto do Veículo Carregado / Carga"}
+                              className="h-40 w-full object-cover transition group-hover:opacity-85"
+                              loading="lazy"
+                            />
+                            <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-black/60 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                              <Maximize2 className="w-3 h-3" /> Ampliar
+                            </span>
+                            <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-2 py-1 text-[9px] font-semibold text-white">
+                              {foto.label || "Foto do Veículo Carregado / Carga"}
+                            </span>
+                          </button>
+                          <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                            <span className="text-[10px] font-bold text-slate-600">
+                              {foto.dataHora ? `Capturada às ${fmtHora(foto.dataHora)}` : "Horário não informado"}
+                            </span>
+                            {foto.dataHora && (
+                              <span className="text-[9px] text-slate-400">{fmtDataHora(foto.dataHora)}</span>
+                            )}
+                          </div>
+                        </div>
                       ))}
-                  </div>
-                </section>
-              )}
+                    </div>
+                  )}
+                </div>
+              </section>
 
               {/* Bloco 3 — Entregas, material, canhotos e devoluções */}
               <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -1009,11 +1383,22 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                                 ? "Assinatura Digital"
                                 : null;
 
+                      const ehDevolucao = /devolu|insucesso|nao_entregue|não_entregue|not_delivered/i.test(
+                        `${p.tipo} ${p.statusLabel} ${p.observacao || ""}`,
+                      );
+                      const fotosDevolucao = ehDevolucao
+                        ? p.evidencia.filter((e) => !/assinatura/i.test(e.label))
+                        : [];
+                      const assinaturasDevolucao = ehDevolucao
+                        ? p.evidencia.filter((e) => /assinatura/i.test(e.label))
+                        : [];
+
                       const temEvidencias =
                         fotosMercadoria.length > 0 ||
                         frenteRender.length > 0 ||
                         fotosVerso.length > 0 ||
-                        assinaturas.length > 0;
+                        assinaturas.length > 0 ||
+                        fotosDevolucao.length > 0;
 
                       return (
                         <div key={`${p.sequencia}-${p.rotulo}`} className="rounded-lg border border-slate-200 p-3">
@@ -1062,26 +1447,46 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
                           {temEvidencias && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-2">
-                              <FotoGrupo titulo="Foto da Entrega / Local (Mercadoria)" icon={<Camera className="w-3 h-3" />} fotos={fotosMercadoria} onPreview={setLightboxUrl} />
+                              <FotoGrupo
+                                titulo="Foto da Entrega"
+                                icon={<Camera className="w-3 h-3" />}
+                                fotos={fotosMercadoria}
+                                onPreview={setLightboxUrl}
+                                badgeClass="bg-emerald-100 text-emerald-800 border-emerald-200"
+                              />
                               {frenteRender.length > 0 && (
-                                <FotoGrupo titulo="Canhoto / NF Assinada / Romaneio — Frente" icon={<FileText className="w-3 h-3" />} fotos={frenteRender} onPreview={setLightboxUrl} />
+                                <FotoGrupo
+                                  titulo="Foto do Canhoto / NF Assinada — Frente"
+                                  icon={<FileText className="w-3 h-3" />}
+                                  fotos={frenteRender}
+                                  onPreview={setLightboxUrl}
+                                  badgeClass="bg-indigo-100 text-indigo-800 border-indigo-200"
+                                />
                               )}
                               {fotosVerso.length > 0 && (
-                                <FotoGrupo titulo="Canhoto / NF Assinada / Romaneio — Verso" icon={<FileText className="w-3 h-3" />} fotos={fotosVerso} onPreview={setLightboxUrl} />
+                                <FotoGrupo
+                                  titulo="Foto do Canhoto / NF Assinada — Verso"
+                                  icon={<FileText className="w-3 h-3" />}
+                                  fotos={fotosVerso}
+                                  onPreview={setLightboxUrl}
+                                  badgeClass="bg-indigo-100 text-indigo-800 border-indigo-200"
+                                />
                               )}
                               {assinaturas.length > 0 && (
-                                <div className="rounded-md bg-white border border-slate-200 p-2">
-                                  <p className="text-[9px] font-black uppercase text-slate-400 flex items-center gap-1"><CheckCircle2 className="w-3 h-3" /> Assinatura Digital do Recebedor</p>
-                                  <div className="flex flex-wrap gap-1.5 mt-1">
+                                <div className="rounded-md bg-white border border-sky-200 p-2">
+                                  <p className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-sky-800">
+                                    <CheckCircle2 className="w-3 h-3" /> Assinatura Digital
+                                  </p>
+                                  <div className="flex flex-wrap gap-1.5 mt-1.5">
                                     {assinaturas.map((f) => (
                                       <button
                                         key={f.url}
                                         type="button"
                                         onClick={() => setLightboxUrl(f.url)}
-                                        className="rounded border border-slate-200 bg-white p-1 text-left hover:opacity-80 transition"
+                                        className="rounded-lg border border-slate-200 bg-white p-1.5 text-left shadow-sm hover:opacity-85 transition"
                                         title={f.label}
                                       >
-                                        <img src={f.url} alt={f.label} className="w-36 h-20 object-contain bg-white rounded" loading="lazy" />
+                                        <img src={f.url} alt={f.label} className="w-40 h-24 object-contain bg-white rounded" loading="lazy" />
                                         <div className="mt-1 flex items-center justify-between gap-1 text-[8px] font-semibold text-slate-500">
                                           <span>{p.dataHora ? fmtDataHora(p.dataHora) : "—"}</span>
                                           <span className="font-mono">
@@ -1093,24 +1498,68 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                                       </button>
                                     ))}
                                   </div>
+                                  {p.recebedor && (
+                                    <p className="mt-1 text-[9px] font-semibold text-slate-500">
+                                      Assinado por: {p.recebedor}
+                                      {p.documentoRecebedor ? ` (${p.documentoRecebedor})` : ""}
+                                    </p>
+                                  )}
                                 </div>
                               )}
                             </div>
                           )}
-                          {/devolu/i.test(`${p.tipo} ${p.statusLabel} ${p.observacao || ""}`) && (
-                            <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2">
-                              <p className="text-[9px] font-black uppercase text-amber-700">Comprovante de Devolução</p>
-                              <p className="text-[11px] text-amber-800 mt-0.5">Motivo: {p.observacao || p.statusLabel || "Devolução registrada"}</p>
-                              <div className="flex flex-wrap gap-1.5 mt-1">
-                                {p.evidencia.map((f) => (
-                                  <button key={f.url} type="button" onClick={() => setLightboxUrl(f.url)} title={f.label}>
-                                    <img src={f.url} alt={f.label} className="w-14 h-14 object-cover rounded border border-amber-200 bg-white" loading="lazy" />
-                                  </button>
-                                ))}
+                          {ehDevolucao && (
+                            <div className="mt-2 rounded-lg border-2 border-amber-300 bg-amber-50 p-2.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-200 px-1.5 py-0.5 text-[9px] font-black uppercase text-amber-900">
+                                  <AlertTriangle className="w-3 h-3" /> Comprovante de Devolução
+                                </span>
+                                <span className="text-[10px] font-bold text-amber-800">
+                                  Motivo: {p.observacao || p.statusLabel || "Devolução registrada"}
+                                </span>
                               </div>
+                              <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div className="rounded-md border border-amber-200 bg-white/70 p-2">
+                                  <p className="text-[9px] font-black uppercase text-amber-700">Quem recebeu / assinou</p>
+                                  <p className="text-[11px] font-semibold text-slate-800">
+                                    {p.recebedor || "—"}
+                                    {p.documentoRecebedor ? ` · ${p.documentoRecebedor}` : ""}
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] text-slate-500">
+                                    Horário: {fmtDataHora(p.dataHora)}
+                                  </p>
+                                </div>
+                                <div className="rounded-md border border-amber-200 bg-white/70 p-2">
+                                  <p className="text-[9px] font-black uppercase text-amber-700">Mercadoria devolvida</p>
+                                  {fotosDevolucao.length === 0 ? (
+                                    <p className="text-[10px] font-semibold text-rose-600">Foto da mercadoria devolvida não enviada.</p>
+                                  ) : (
+                                    <div className="flex flex-wrap gap-1.5 mt-1">
+                                      {fotosDevolucao.map((f) => (
+                                        <button key={f.url} type="button" onClick={() => setLightboxUrl(f.url)} title={`${f.label} — ampliar`} className="group relative">
+                                          <img src={f.url} alt={f.label} className="w-16 h-16 object-cover rounded border border-amber-200 bg-white hover:opacity-85" loading="lazy" />
+                                          <Maximize2 className="absolute right-0.5 top-0.5 h-3 w-3 text-white drop-shadow" />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              {assinaturasDevolucao.length > 0 && (
+                                <div className="mt-2 rounded-md border border-amber-200 bg-white p-2">
+                                  <p className="text-[9px] font-black uppercase text-amber-700">Assinatura de quem recebeu</p>
+                                  <div className="flex flex-wrap gap-1.5 mt-1">
+                                    {assinaturasDevolucao.map((f) => (
+                                      <button key={f.url} type="button" onClick={() => setLightboxUrl(f.url)} title={f.label} className="rounded border border-amber-200 bg-white p-1">
+                                        <img src={f.url} alt={f.label} className="w-32 h-16 object-contain bg-white rounded" loading="lazy" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
-                          {!temEvidencias && (
+                          {!temEvidencias && !ehDevolucao && (
                             <p className="text-[10px] font-semibold text-rose-600 mt-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Sem evidências (foto/canhoto/assinatura) para esta parada.</p>
                           )}
                           {tipoNorm === "canhoto_fisico_foto" && (
@@ -1318,27 +1767,37 @@ function FotoGrupo({
   icon,
   fotos,
   onPreview,
+  badgeClass,
 }: {
   titulo: string;
   icon: React.ReactNode;
   fotos: { url: string; label: string }[];
   onPreview?: (url: string) => void;
+  badgeClass?: string;
 }) {
   return (
     <div className="rounded-md bg-slate-50 border border-slate-100 p-2">
-      <p className="text-[9px] font-black uppercase text-slate-400 flex items-center gap-1">{icon} {titulo}</p>
+      <p
+        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-black uppercase ${
+          badgeClass || "border-slate-200 bg-slate-100 text-slate-600"
+        }`}
+      >
+        {icon} {titulo}
+      </p>
       {fotos.length === 0 ? (
-        <p className="text-[10px] text-slate-400 font-semibold mt-1">NÃO ENVIADA</p>
+        <p className="text-[10px] text-slate-400 font-semibold mt-1.5">NÃO ENVIADA</p>
       ) : (
-        <div className="flex flex-wrap gap-1.5 mt-1">
+        <div className="flex flex-wrap gap-1.5 mt-1.5">
           {fotos.map((f) => (
             <button
               key={f.url}
               type="button"
-              title={f.label}
+              title={`${f.label} — ampliar`}
               onClick={() => (onPreview ? onPreview(f.url) : window.open(f.url, "_blank"))}
+              className="group relative"
             >
-              <img src={f.url} alt={f.label} className="w-14 h-14 object-cover rounded border border-slate-200 hover:opacity-80 transition" loading="lazy" />
+              <img src={f.url} alt={f.label} className="w-16 h-16 object-cover rounded border border-slate-200 hover:opacity-80 transition" loading="lazy" />
+              <Maximize2 className="absolute right-0.5 top-0.5 h-3 w-3 text-white drop-shadow" />
             </button>
           ))}
         </div>

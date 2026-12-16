@@ -490,6 +490,12 @@ export interface RelatorioExecutivoOcorrencia {
   status: string | null;
   protocolo: string | null;
   dataHora: string | null;
+  tipo?: string | null;
+  severidade?: string | null;
+  prioridade?: string | null;
+  origem?: string | null;
+  parada?: string | null;
+  evidenciaUrls?: string[];
 }
 
 export interface RelatorioExecutivoJornada {
@@ -507,6 +513,8 @@ export interface RelatorioExecutivoJornada {
 export interface RelatorioExecutivoMidia {
   url: string;
   label: string;
+  dataHora?: string | null;
+  categoria?: string | null;
 }
 
 export interface RelatorioExecutivoDados {
@@ -520,6 +528,7 @@ export interface RelatorioExecutivoDados {
   timeline: RelatorioExecutivoTimelineItem[];
   jornada: RelatorioExecutivoJornada;
   midiasExtras: RelatorioExecutivoMidia[];
+  fotosCarga: RelatorioExecutivoMidia[];
   eventos: Array<Record<string, unknown>>;
   codigoAlocacao: string | null;
 }
@@ -874,14 +883,57 @@ export async function buscarRelatorioExecutivoOperacao(
     });
   };
 
+  const buscarOcorrenciasTabela = async (): Promise<LinhaRel[]> => {
+    const mapa = new Map<string, LinhaRel>();
+    const consultas: Array<Promise<{ data: unknown }>> = [];
+    if (alocacaoId && REL_UUID_RE.test(alocacaoId)) {
+      consultas.push(
+        Promise.resolve(
+          supabase
+            .from("ocorrencias")
+            .select("*")
+            .eq("alocacao_id", alocacaoId)
+            .order("created_at", { ascending: false })
+            .limit(200),
+        ),
+      );
+    }
+    if (osId && REL_UUID_RE.test(osId)) {
+      consultas.push(
+        Promise.resolve(
+          supabase
+            .from("ocorrencias")
+            .select("*")
+            .eq("os_id", osId)
+            .order("created_at", { ascending: false })
+            .limit(200),
+        ),
+      );
+    }
+    if (consultas.length === 0) return [];
+    try {
+      const respostas = await Promise.all(consultas.map(async (p) => (await p)?.data));
+      for (const lista of respostas) {
+        for (const item of (Array.isArray(lista) ? lista : []) as LinhaRel[]) {
+          const id = relTxt(item.id);
+          if (id && !mapa.has(id)) mapa.set(id, item);
+        }
+      }
+    } catch {
+      return [];
+    }
+    return Array.from(mapa.values());
+  };
+
   const paradas = await buscarParadas();
   const paradaIds = paradas.map((p) => relTxt(p.id)).filter((id) => id && REL_UUID_RE.test(id));
-  const [respostas, entregasRaw, proofsRaw, eventosRaw, tempos] = await Promise.all([
+  const [respostas, entregasRaw, proofsRaw, eventosRaw, tempos, ocorrenciasTabela] = await Promise.all([
     buscarChecklistRespostas(),
     buscarEntregasProtocolo(paradaIds),
     buscarDeliveryProofs(paradaIds),
     buscarEventos(),
     buscarTemposReaisAlocacao(alocacaoId).catch(() => null),
+    buscarOcorrenciasTabela(),
   ]);
   let comprovante: ComprovanteOSResumo | null = null;
   if (osId && REL_UUID_RE.test(osId)) {
@@ -1161,15 +1213,111 @@ export async function buscarRelatorioExecutivoOperacao(
     if (!p.sequencia) p.sequencia = i + 1;
   });
 
-  const ocorrencias: RelatorioExecutivoOcorrencia[] = paradas
-    .filter((p) => relTxt(p.ocorrencia) || /devolu|ocorr|falha|recus/i.test(relTxt(p.status)))
-    .map((p) => ({
+  const ocorrenciasMap = new Map<string, RelatorioExecutivoOcorrencia>();
+  const pushOcorrencia = (item: RelatorioExecutivoOcorrencia) => {
+    const chave = item.id || `${item.descricao}:${item.dataHora || ""}`;
+    if (!ocorrenciasMap.has(chave)) ocorrenciasMap.set(chave, item);
+  };
+
+  for (const p of paradas) {
+    if (!relTxt(p.ocorrencia) && !/devolu|ocorr|falha|recus|nao_entregue|não_entregue/i.test(relTxt(p.status))) continue;
+    const metaParada = relObj(p.metadata);
+    pushOcorrencia({
       id: relTxt(p.id) || `oc-${relTxt(p.sequencia)}`,
       descricao: relTxt(p.ocorrencia) || `Status da parada: ${relTxt(p.status)}`,
       status: relTxt(p.status) || null,
-      protocolo: relTxt(p.nota_fiscal) || null,
+      protocolo: relTxt(p.nota_fiscal) || relTxt(metaParada.protocolo) || null,
       dataHora: relTxt(p.data_hora || p.data_entrega) || null,
-    }));
+      tipo: /devolu|nao_entregue|não_entregue/i.test(relTxt(p.status)) ? "devolucao" : "parada",
+      severidade: /devolu|nao_entregue|não_entregue|recus/i.test(relTxt(p.status)) ? "alta" : "media",
+      origem: "motorista_app",
+      parada: relTxt(p.sequencia) ? `Parada ${relTxt(p.sequencia)}` : relTxt(p.destinatario || p.cliente_nome) || null,
+    });
+  }
+
+  for (const o of ocorrenciasTabela) {
+    const id = relTxt(o.id) || `ocorrencia-${relTxt(o.created_at)}`;
+    const metadata = relObj(o.metadata);
+    const evidencias = Array.isArray(o.evidencias) ? (o.evidencias as unknown[]) : [];
+    const evidenciaUrls = evidencias
+      .map((ev) => {
+        if (typeof ev === "string") return ev;
+        const obj = relObj(ev);
+        return relTxt(obj.url || obj.foto_url || obj.path);
+      })
+      .filter(Boolean);
+    pushOcorrencia({
+      id,
+      descricao: relTxt(o.descricao) || relTxt(o.tipo) || "Ocorrência reportada pelo motorista",
+      status: relTxt(o.status) || null,
+      protocolo: relTxt(metadata.protocolo || metadata.protocolo_id) || null,
+      dataHora: relTxt(o.created_at) || null,
+      tipo: relTxt(o.tipo) || null,
+      severidade: relTxt(o.severidade) || null,
+      prioridade: relTxt(o.prioridade) || null,
+      origem: relTxt(metadata.origem || metadata.source) || "app_motorista",
+      parada: relTxt(metadata.parada || metadata.sequencia)
+        ? `Parada ${relTxt(metadata.sequencia || metadata.parada)}`
+        : relTxt(metadata.destinatario) || null,
+      evidenciaUrls,
+    });
+  }
+
+  const eventosProblema = eventosRaw.filter((ev) => {
+    const tipo = relTxt(ev.event_type || (ev as LinhaRel).tipo).toLowerCase();
+    const payload = relObj(ev.payload);
+    const interno = relObj(payload.payload);
+    const textoEvento = [
+      tipo,
+      relTxt(ev.descricao),
+      relTxt(payload.tipo),
+      relTxt(interno.tipo),
+      relTxt(payload.categoria),
+      relTxt(interno.categoria),
+      relTxt(payload.descricao),
+      relTxt(interno.descricao),
+      relTxt(payload.motivo),
+      relTxt(interno.motivo),
+      relTxt(payload.observacao),
+      relTxt(interno.observacao),
+    ].join(" ");
+    return /ocorrencia_reportada|problema|insucesso|entrega[_ ]?parcial|parcial|not_delivered|nao_entregue|não_entregue|recus|avaria|falta[_ ]?volume|devolu/i.test(
+      textoEvento,
+    );
+  });
+  for (const ev of eventosProblema) {
+    const payload = relObj(ev.payload);
+    const interno = relObj(payload.payload);
+    const idEvento = relTxt(ev.id) || `${relTxt(ev.event_type)}:${relTxt(ev.created_at)}`;
+    if (ocorrenciasMap.has(idEvento)) continue;
+    const tipoBruto = relTxt(interno.tipo || payload.tipo || ev.event_type);
+    const descricao =
+      relTxt(interno.descricao || interno.motivo || interno.observacao) ||
+      relTxt(payload.descricao || payload.motivo || payload.observacao || payload.titulo) ||
+      relTxt(ev.descricao) ||
+      (tipoBruto ? `Ocorrência reportada: ${tipoBruto}` : "Ocorrência reportada pelo motorista");
+    pushOcorrencia({
+      id: `evento:${idEvento}`,
+      descricao,
+      status: relTxt(ev.status || payload.status || interno.status) || "aberta",
+      protocolo: relTxt(payload.protocolo || interno.protocolo || payload.protocolo_id) || null,
+      dataHora: relTxt(ev.created_at || payload.data_hora) || null,
+      tipo: tipoBruto || "ocorrencia",
+      severidade: relTxt(payload.severidade || interno.severidade) || "alta",
+      prioridade: relTxt(payload.prioridade || interno.prioridade) || "alta",
+      origem: relTxt(ev.source) || "app_motorista",
+      parada: relTxt(payload.sequencia || interno.sequencia)
+        ? `Parada ${relTxt(payload.sequencia || interno.sequencia)}`
+        : relTxt(payload.destinatario || interno.destinatario) || null,
+      evidenciaUrls: extrairUrlsFotos(payload.evidencias || payload.fotos || interno.fotos),
+    });
+  }
+
+  const ocorrencias = Array.from(ocorrenciasMap.values()).sort((a, b) => {
+    const da = parseInstanteOperacao(a.dataHora)?.getTime() || 0;
+    const db = parseInstanteOperacao(b.dataHora)?.getTime() || 0;
+    return db - da;
+  });
 
   // Separa eventos de aplicativo dos eventos internos do TMS.
   const eventosApp = eventosRaw.filter((ev) => {
@@ -1194,16 +1342,43 @@ export async function buscarRelatorioExecutivoOperacao(
     relNum(alocRow?.km_realizados) ??
     (kmFinal !== null && kmInicial !== null && kmFinal >= kmInicial ? kmFinal - kmInicial : null);
 
+  const chegadaRealRaw =
+    appMeta.chegada_origem_em ||
+    metaAloc.chegada_origem_em ||
+    appMeta.cheguei_coleta_em ||
+    alocRow?.horario_chegada_real ||
+    metaAloc.tempoChegadaPatio ||
+    tempos?.chegadaOrigem ||
+    tsEvento("arrived_pickup");
+  const inicioCarregamentoRaw =
+    appMeta.carregamento_iniciado_em ||
+    appMeta.inicio_carregamento_em ||
+    alocRow?.horario_inicio_carregamento ||
+    metaAloc.tempoInicioCarregamento ||
+    tempos?.inicioCarregamento ||
+    tsEvento("loading_started");
+  const fimCarregamentoRaw =
+    appMeta.carregamento_finalizado_em ||
+    appMeta.fim_carregamento_em ||
+    alocRow?.horario_fim_carregamento ||
+    metaAloc.tempoFimCarregamento ||
+    tempos?.fimCarregamento ||
+    tsEvento("loading_finished");
+  const saidaRotaRaw =
+    appMeta.saida_origem_em ||
+    metaAloc.saida_origem_em ||
+    appMeta.saiu_rota_em ||
+    alocRow?.horario_saida_real ||
+    metaAloc.tempoSaidaRua ||
+    tempos?.saidaRota ||
+    tsEvento("route_started");
+
   const jornada: RelatorioExecutivoJornada = {
     agendado: relTxt(alocRow?.horario_inicio || metaAloc.horarioInicio || alocRow?.horario_saida) || null,
-    chegadaReal:
-      relTxt(appMeta.cheguei_coleta_em || alocRow?.horario_chegada_real || metaAloc.tempoChegadaPatio || tempos?.chegadaOrigem || tsEvento("arrived_pickup")) || null,
-    inicioCarregamento:
-      relTxt(appMeta.carregamento_iniciado_em || alocRow?.horario_inicio_carregamento || metaAloc.tempoInicioCarregamento || tempos?.inicioCarregamento || tsEvento("loading_started")) || null,
-    fimCarregamento:
-      relTxt(appMeta.carregamento_finalizado_em || alocRow?.horario_fim_carregamento || metaAloc.tempoFimCarregamento || tempos?.fimCarregamento || tsEvento("loading_finished")) || null,
-    saidaRota:
-      relTxt(appMeta.saiu_rota_em || alocRow?.horario_saida_real || metaAloc.tempoSaidaRua || tempos?.saidaRota || tsEvento("route_started")) || null,
+    chegadaReal: relTxt(chegadaRealRaw) || null,
+    inicioCarregamento: relTxt(inicioCarregamentoRaw) || null,
+    fimCarregamento: relTxt(fimCarregamentoRaw) || null,
+    saidaRota: relTxt(saidaRotaRaw) || null,
     encerramento:
       relTxt(alocRow?.data_finalizacao || alocRow?.horario_fim_real || metaAloc.tempoFinalizacaoEntregas || tempos?.finalizacao || tsEvento("operation_finished")) || null,
     kmInicial,
@@ -1278,20 +1453,43 @@ export async function buscarRelatorioExecutivoOperacao(
     return da - db;
   });
 
-  const midiasBrutas: Array<{ url: unknown; label: string }> = [
-    { url: appMeta.foto_chegada_url, label: "Chegada no Pátio" },
-    { url: appMeta.foto_coleta_url || appMeta.foto_carga_url, label: "Foto da Carga / Veículo Carregado" },
-    { url: appMeta.foto_km_inicial_url, label: "Foto do KM Inicial" },
-    { url: appMeta.foto_km_final_url, label: "Foto do KM Final" },
-    { url: checklistVeiculo.foto_url || checklistVeiculo.foto_veiculo_url, label: "Foto do Veículo (Checklist)" },
+  const horarioFotoChegada =
+    relTxt(appMeta.foto_chegada_em || appMeta.foto_chegada_capturada_em || appMeta.chegada_origem_em || appMeta.cheguei_coleta_em) || null;
+  const horarioFotoCarga =
+    relTxt(
+      appMeta.foto_coleta_capturada_em ||
+        appMeta.foto_coleta_em ||
+        appMeta.foto_carga_em ||
+        appMeta.carregamento_finalizado_em ||
+        appMeta.carregamento_iniciado_em ||
+        alocRow?.horario_fim_carregamento ||
+        metaAloc.tempoFimCarregamento ||
+        metaAloc.tempoInicioCarregamento ||
+        inicioCarregamentoRaw,
+    ) || null;
+  const horarioFotoKmInicial = relTxt(appMeta.foto_km_inicial_em || appMeta.km_inicial_registrado_em) || null;
+  const horarioFotoKmFinal = relTxt(appMeta.foto_km_final_em || appMeta.km_final_informado_em) || null;
+
+  const midiasBrutas: Array<{ url: unknown; label: string; dataHora?: string | null; categoria?: string }> = [
+    { url: appMeta.foto_chegada_url, label: "Chegada no Pátio", dataHora: horarioFotoChegada, categoria: "chegada" },
+    { url: appMeta.foto_coleta_url || appMeta.foto_carga_url, label: "Foto do Veículo Carregado / Carga", dataHora: horarioFotoCarga, categoria: "carga" },
+    { url: appMeta.foto_km_inicial_url, label: "Foto do KM Inicial", dataHora: horarioFotoKmInicial, categoria: "km" },
+    { url: appMeta.foto_km_final_url, label: "Foto do KM Final", dataHora: horarioFotoKmFinal, categoria: "km" },
+    {
+      url: checklistVeiculo.foto_url || checklistVeiculo.foto_veiculo_url,
+      label: "Foto do Veículo (Checklist)",
+      dataHora: horarioChecklist,
+      categoria: "checklist",
+    },
   ];
   for (const url of extrairUrlsFotos(appMeta.fotos_carga || appMeta.fotos_coleta || appMeta.fotos)) {
-    midiasBrutas.push({ url, label: "Foto da Carga / Veículo Carregado" });
+    midiasBrutas.push({ url, label: "Foto do Veículo Carregado / Carga", dataHora: horarioFotoCarga, categoria: "carga" });
   }
   for (const url of extrairUrlsFotos(alocRow?.fotos_entrega)) {
-    midiasBrutas.push({ url, label: "Foto da Entrega da Operação" });
+    midiasBrutas.push({ url, label: "Foto da Entrega da Operação", categoria: "entrega" });
   }
   const midiasExtras: RelatorioExecutivoMidia[] = [];
+  const fotosCarga: RelatorioExecutivoMidia[] = [];
   const chavesMidia = new Set<string>();
   for (const m of midiasBrutas) {
     const urlAssinada = await assinarUrl(m.url);
@@ -1299,7 +1497,14 @@ export async function buscarRelatorioExecutivoOperacao(
     const chave = `${m.label}|${urlAssinada}`;
     if (chavesMidia.has(chave)) continue;
     chavesMidia.add(chave);
-    midiasExtras.push({ url: urlAssinada, label: m.label });
+    const midia: RelatorioExecutivoMidia = {
+      url: urlAssinada,
+      label: m.label,
+      dataHora: m.dataHora || null,
+      categoria: m.categoria || null,
+    };
+    midiasExtras.push(midia);
+    if (m.categoria === "carga") fotosCarga.push(midia);
   }
 
   const alocacaoConsolidada: Record<string, unknown> = {
@@ -1323,6 +1528,7 @@ export async function buscarRelatorioExecutivoOperacao(
     timeline,
     jornada,
     midiasExtras,
+    fotosCarga,
     eventos: eventosRaw,
     codigoAlocacao,
   };

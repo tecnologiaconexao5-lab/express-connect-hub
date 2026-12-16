@@ -29,6 +29,7 @@ import OrdemServicoPreview from "./OrdemServicoPreview";
 import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes";
 import RastreamentoOSDialog from "@/components/operacao/RastreamentoOSDialog";
 import RadarRedeDialog from "@/components/operacao/RadarRedeDialog";
+import FinalizarOSDialog from "@/components/operacao/FinalizarOSDialog";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
 import { criarOrdemServico } from "@/services/ordemServicoService";
 import { HistoricoOS } from "./HistoricoOS";
@@ -176,6 +177,8 @@ const OrdensServicoLista = () => {
   const [osParaExcluir, setOsParaExcluir] = useState<OrdemServico | null>(null);
   const [vinculosCount, setVinculosCount] = useState({ escalas: 0, financeiro: 0, pagamentos: 0 });
   const [excluindo, setExcluindo] = useState(false);
+  // Finalização da OS (modo rápido / detalhado por endereço)
+  const [osFinalizando, setOsFinalizando] = useState<OrdemServico | null>(null);
   // Cancelamento (UPDATE para cancelada — sem deletar; libera o prestador)
   const [osParaCancelar, setOsParaCancelar] = useState<OrdemServico | null>(null);
   const [cancelando, setCancelando] = useState(false);
@@ -1748,6 +1751,17 @@ const OrdensServicoLista = () => {
                               <div className="mx-1 h-6 w-px bg-border" />
                             </>
                           )}
+                          {!STATUS_ENCERRADOS.includes(String(os.status)) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 gap-1 border-emerald-200 bg-emerald-50 px-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
+                              title="Finalizar OS"
+                              onClick={(e) => { e.stopPropagation(); setOsFinalizando(os); }}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Finalizar OS
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             className="h-8 gap-1.5 bg-[#3B1E6D] px-2.5 text-[11px] font-bold text-white hover:bg-[#2E1065]"
@@ -1788,6 +1802,14 @@ const OrdensServicoLista = () => {
                                 <Copy className="mr-2 h-3.5 w-3.5" /> Duplicar OS
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
+                              {!STATUS_ENCERRADOS.includes(String(os.status)) && (
+                                <DropdownMenuItem
+                                  onClick={() => setOsFinalizando(os)}
+                                  className="text-emerald-700 focus:text-emerald-800"
+                                >
+                                  <CheckCircle2 className="mr-2 h-3.5 w-3.5" /> Finalizar OS
+                                </DropdownMenuItem>
+                              )}
                               {!STATUS_ENCERRADOS.includes(String(os.status)) && (
                                 <DropdownMenuItem onClick={() => setOsParaCancelar(os)} className="text-amber-700 focus:text-amber-800">
                                   <XCircle className="mr-2 h-3.5 w-3.5" /> Cancelar OS
@@ -2051,6 +2073,14 @@ const OrdensServicoLista = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Finalizar OS — Modo Rápido (Baixa Direta) ou Detalhado por Endereço */}
+      <FinalizarOSDialog
+        open={!!osFinalizando}
+        os={osFinalizando}
+        onOpenChange={(open) => { if (!open) setOsFinalizando(null); }}
+        onFinalizado={() => { void fetchOrdens(); }}
+      />
 
       {/* Modal Rastreamento — telemetria real do App (portal_tracking_realtime) */}
       <RastreamentoOSDialog

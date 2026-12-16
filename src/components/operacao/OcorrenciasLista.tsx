@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { AlertTriangle, Plus, Search, Eye, Clock, RotateCcw, ArrowRightLeft, Upload, X } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
 import { listarOcorrencias, criarOcorrencia, atualizarStatusOcorrencia, type OcorrenciaTMS } from "@/services/ocorrenciaService";
 
 const tiposOcorrencia = [
@@ -22,6 +23,11 @@ const tiposOcorrencia = [
   { value: "atraso", label: "Atraso na entrega" },
   { value: "mecanico", label: "Problema mecânico" },
   { value: "documental", label: "Problema documental" },
+  { value: "problema_parada", label: "Problema na parada" },
+  { value: "entrega_parcial", label: "Entrega parcial / insucesso" },
+  { value: "insucesso", label: "Insucesso na entrega" },
+  { value: "devolucao", label: "Devolução" },
+  { value: "ocorrencia", label: "Ocorrência reportada" },
   { value: "outro", label: "Outro" },
 ];
 
@@ -65,6 +71,28 @@ const OcorrenciasLista = () => {
     carregar();
   }, [carregar]);
 
+  // Tempo real — problemas reportados pelo motorista no App alimentam a aba.
+  const carregarRef = useRef(carregar);
+  useEffect(() => {
+    carregarRef.current = carregar;
+  }, [carregar]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const agendar = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void carregarRef.current(), 350);
+    };
+    const channel = supabase
+      .channel("ocorrencias-rastreio-realtime")
+      .on("postgres_changes", { event: "*", schema: "public", table: "ocorrencias" }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "portal_ocorrencias" }, agendar)
+      .subscribe();
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
   const getStatusBadge = (s: string) => {
     switch (s) {
       case "aberta": case "pendente": return <Badge className="bg-red-100 text-red-800 border border-red-200">Aberta</Badge>;
@@ -77,7 +105,14 @@ const OcorrenciasLista = () => {
 
   const getTipoLabel = (tipo: string) => {
     const t = tiposOcorrencia.find(tp => tp.value === tipo);
-    return t?.label || tipo;
+    if (t) return t.label;
+    const norm = String(tipo || "").toLowerCase();
+    if (/parcial/.test(norm)) return "Entrega parcial / insucesso";
+    if (/problema/.test(norm)) return "Problema na parada";
+    if (/insucesso|not_delivered/.test(norm)) return "Insucesso na entrega";
+    if (/devolu/.test(norm)) return "Devolução";
+    if (/ocorr/.test(norm)) return "Ocorrência reportada";
+    return tipo;
   };
 
   const filteredOcorrencias = ocorrencias.filter(o => {
