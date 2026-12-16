@@ -699,8 +699,12 @@ export interface EntregaOS {
   canhoto_devolvido_em: string | null;
   foto_chegada_url: string | null;
   foto_coleta_url: string | null;
+  /** Foto do veículo carregado / carga enviada pelo App. */
+  foto_carregamento_url: string | null;
   /** Evidência de chegada no destino (entrega), quando o App enviar. */
   foto_chegada_entrega_url: string | null;
+  /** Horário de chegada na parada (quando enviado pelo App/parada). */
+  data_hora_chegada?: string | null;
   /** Endereço de origem (coleta) e destino (entrega) efetivos da alocação. */
   origem: string | null;
   destino: string | null;
@@ -735,6 +739,7 @@ export function montarEntregaOS(raw: {
   /** Evidências de coleta já resolvidas (extraídas de metadata.app_motorista). */
   foto_chegada_url?: string | null;
   foto_coleta_url?: string | null;
+  foto_carregamento_url?: string | null;
   foto_chegada_entrega_url?: string | null;
   pod?: {
     id?: string;
@@ -765,7 +770,10 @@ export function montarEntregaOS(raw: {
     volumes?: number | null;
     volumes_entregues?: number | null;
     sequencia?: number | null;
+    data_hora?: string | null;
+    metadata?: Record<string, unknown> | null;
   } | null;
+  data_hora_chegada?: string | null;
 }): EntregaOS {
   const aloc = raw.alocacao;
   const pod = raw.pod || null;
@@ -819,7 +827,15 @@ export function montarEntregaOS(raw: {
       null,
     foto_chegada_url: raw.foto_chegada_url || null,
     foto_coleta_url: raw.foto_coleta_url || null,
+    foto_carregamento_url: raw.foto_carregamento_url || null,
     foto_chegada_entrega_url: raw.foto_chegada_entrega_url || null,
+    data_hora_chegada:
+      raw.data_hora_chegada ||
+      (parada as any)?.data_hora_chegada ||
+      (parada as any)?.metadata?.chegada_em ||
+      (parada as any)?.metadata?.data_hora_chegada ||
+      (parada as any)?.data_hora ||
+      null,
     origem: aloc.origem || null,
     destino: aloc.destino || null,
     coleta_data_hora: aloc.horario_inicio_real || null,
@@ -840,7 +856,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
   try {
     const { data: alocacoes, error } = await supabase
       .from("alocacoes_escala")
-      .select("id, ordem_servico_id, prestador_id, cliente_id, status, finalizada, placa, tipo_veiculo, origem, destino, horario_inicio_real, metadata, created_at")
+      .select("id, ordem_servico_id, prestador_id, cliente_id, status, finalizada, placa, tipo_veiculo, origem, destino, horario_inicio_real, metadata, created_at, foto_carregamento, foto_coleta, foto_chegada, foto_carga, fotos_carga")
       .eq("ordem_servico_id", osId)
       .order("created_at", { ascending: true })
       .limit(50);
@@ -864,7 +880,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
         : { data: [] as any[] },
       supabase
         .from("rota_paradas")
-        .select("alocacao_id, destinatario, endereco, volumes, volumes_entregues, sequencia")
+        .select("alocacao_id, destinatario, endereco, volumes, volumes_entregues, sequencia, metadata, data_hora")
         .in("alocacao_id", alocacaoIds),
       // Canhoto físico NF (frente/verso) + tipo de comprovação — fonte: delivery_proofs.
       supabase
@@ -936,7 +952,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
     // `alocacoes_escala.metadata.app_motorista` — resolver para signed URL.
     const midiasColetaMap = new Map<
       string,
-      { chegada: string | null; coleta: string | null; chegadaEntrega: string | null }
+      { chegada: string | null; coleta: string | null; carregamento: string | null; chegadaEntrega: string | null }
     >();
     await Promise.all(
       (alocacoes as any[]).map(async (aloc: any) => {
@@ -944,21 +960,44 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
           | Record<string, unknown>
           | undefined;
         const rawChegada =
-          typeof appMotorista?.foto_chegada_url === "string" ? appMotorista.foto_chegada_url : null;
+          typeof appMotorista?.foto_chegada_url === "string"
+            ? appMotorista.foto_chegada_url
+            : typeof appMotorista?.foto_chegada_cd_url === "string"
+              ? appMotorista.foto_chegada_cd_url
+              : typeof aloc?.foto_chegada === "string"
+                ? aloc.foto_chegada
+                : null;
         const rawColeta =
           typeof appMotorista?.foto_coleta_url === "string" ? appMotorista.foto_coleta_url : null;
+        const rawCarregamento =
+          typeof appMotorista?.foto_carregamento_url === "string"
+            ? appMotorista.foto_carregamento_url
+            : typeof appMotorista?.foto_carga_url === "string"
+              ? appMotorista.foto_carga_url
+              : typeof appMotorista?.foto_veiculo_carregado_url === "string"
+                ? appMotorista.foto_veiculo_carregado_url
+                : typeof aloc?.foto_carregamento === "string"
+                  ? aloc.foto_carregamento
+                  : typeof aloc?.foto_carga === "string"
+                    ? aloc.foto_carga
+                    : typeof aloc?.foto_coleta === "string"
+                      ? aloc.foto_coleta
+                      : Array.isArray(aloc?.fotos_carga) && typeof aloc.fotos_carga[0] === "string"
+                        ? aloc.fotos_carga[0]
+                        : null;
         const rawChegadaEntrega =
           typeof appMotorista?.foto_chegada_entrega_url === "string"
             ? appMotorista.foto_chegada_entrega_url
             : typeof appMotorista?.foto_chegada_destino_url === "string"
               ? (appMotorista.foto_chegada_destino_url as string)
               : null;
-        const [chegada, coleta, chegadaEntrega] = await Promise.all([
+        const [chegada, coleta, carregamento, chegadaEntrega] = await Promise.all([
           resolverMidiaPod(rawChegada),
           resolverMidiaPod(rawColeta),
+          resolverMidiaPod(rawCarregamento || rawColeta),
           resolverMidiaPod(rawChegadaEntrega),
         ]);
-        midiasColetaMap.set(aloc.id, { chegada, coleta, chegadaEntrega });
+        midiasColetaMap.set(aloc.id, { chegada, coleta, carregamento, chegadaEntrega });
       }),
     );
 
@@ -984,6 +1023,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
         parada: paradasMap.get(aloc.id) || null,
         foto_chegada_url: extras?.chegada || null,
         foto_coleta_url: extras?.coleta || null,
+        foto_carregamento_url: extras?.carregamento || null,
         foto_chegada_entrega_url: extras?.chegadaEntrega || null,
       });
     });
@@ -1019,6 +1059,12 @@ export interface PontoComprovanteOS {
   documentoRecebedor: string | null;
   parentesco: string | null;
   dataHora: string | null;
+  /** Horário de chegada na parada (separado da baixa/entrega quando disponível). */
+  dataHoraChegada?: string | null;
+  /** Horário efetivo da entrega/baixa. */
+  dataHoraEntrega?: string | null;
+  /** Tempo de permanência na parada em minutos. */
+  permanenciaMin?: number | null;
   observacao: string | null;
   evidencia: { url: string; label: string }[];
   /** ID do POD (entregas_protocolo) vinculado a este ponto, quando existir. */
@@ -1167,6 +1213,9 @@ function pontoDeEnderecoJson(
     documentoRecebedor: null,
     parentesco: null,
     dataHora: null,
+    dataHoraChegada: null,
+    dataHoraEntrega: null,
+    permanenciaMin: null,
     observacao: texto(e.observacaoPonto) || texto(e.observacao) || null,
     evidencia: [],
     podId: null,
@@ -1309,13 +1358,15 @@ export async function buscarComprovanteOS(
     const pontosEntrega = pontos.filter((p) => p.tipo === "entrega");
 
     // ---- Evidência da COLETA — ordem obrigatória: 1º Foto de chegada, 2º Foto da coleta ----
-    const entregaComColeta = execucaoReal.find((e) => e.foto_coleta_url || e.foto_chegada_url);
+    const entregaComColeta = execucaoReal.find((e) => e.foto_coleta_url || e.foto_chegada_url || e.foto_carregamento_url);
     const coletaPonto = pontosColeta[0];
     if (coletaPonto && entregaComColeta) {
       if (entregaComColeta.foto_chegada_url) {
-        coletaPonto.evidencia.push({ url: entregaComColeta.foto_chegada_url, label: "Foto de chegada" });
+        coletaPonto.evidencia.push({ url: entregaComColeta.foto_chegada_url, label: "Foto de Chegada" });
       }
-      if (entregaComColeta.foto_coleta_url) {
+      if (entregaComColeta.foto_carregamento_url) {
+        coletaPonto.evidencia.push({ url: entregaComColeta.foto_carregamento_url, label: "Foto do Veículo Carregado / Carga" });
+      } else if (entregaComColeta.foto_coleta_url) {
         coletaPonto.evidencia.push({ url: entregaComColeta.foto_coleta_url, label: "Foto da coleta" });
       }
     }
@@ -1362,7 +1413,16 @@ export async function buscarComprovanteOS(
         alvoPonto.statusLabel = ent.situacao_label || (ent.tem_pod ? "Concluída" : "Pendente");
         alvoPonto.recebedor = ent.recebedor || alvoPonto.recebedor;
         alvoPonto.documentoRecebedor = ent.documento_recebedor || alvoPonto.documentoRecebedor;
+        alvoPonto.dataHoraChegada = ent.data_hora_chegada || (ent as any).chegada_em || alvoPonto.dataHoraChegada || null;
         alvoPonto.dataHora = ent.data_hora_entrega || alvoPonto.dataHora;
+        alvoPonto.dataHoraEntrega = ent.data_hora_entrega || alvoPonto.dataHoraEntrega || null;
+        if (alvoPonto.permanenciaMin == null && alvoPonto.dataHoraChegada && alvoPonto.dataHora) {
+          const inicioMs = new Date(alvoPonto.dataHoraChegada).getTime();
+          const fimMs = new Date(alvoPonto.dataHora).getTime();
+          if (Number.isFinite(inicioMs) && Number.isFinite(fimMs) && fimMs >= inicioMs) {
+            alvoPonto.permanenciaMin = Math.round((fimMs - inicioMs) / 60000);
+          }
+        }
         alvoPonto.observacao = ent.observacao || alvoPonto.observacao;
         alvoPonto.podId = ent.pod_id || alvoPonto.podId;
         alvoPonto.tipoComprovante = ent.tipo_comprovante || alvoPonto.tipoComprovante || null;
@@ -1379,8 +1439,8 @@ export async function buscarComprovanteOS(
         const ehCanhotoFisico = ent.tipo_comprovante === "canhoto_fisico_foto";
         // Ordem obrigatória: chegada → entrega → canhoto (frente/verso) → assinatura.
         const novasEvidencias: { url: string; label: string }[] = [];
-        if (ent.foto_chegada_entrega_url) novasEvidencias.push({ url: ent.foto_chegada_entrega_url, label: "Foto de chegada" });
-        if (ent.foto_entrega_url) novasEvidencias.push({ url: ent.foto_entrega_url, label: "Foto da entrega" });
+        if (ent.foto_chegada_entrega_url) novasEvidencias.push({ url: ent.foto_chegada_entrega_url, label: "Foto de Chegada" });
+        if (ent.foto_entrega_url) novasEvidencias.push({ url: ent.foto_entrega_url, label: "Foto da Entrega / Mercadoria" });
         if (ent.canhoto_frente_url) {
           const label = ehCanhotoFisico
             ? ent.canhoto_fisico_devolvido
@@ -1393,7 +1453,7 @@ export async function buscarComprovanteOS(
         }
         if (ent.canhoto_verso_url) novasEvidencias.push({ url: ent.canhoto_verso_url, label: "Canhoto NF (Verso)" });
         if (ent.assinatura_url) {
-          novasEvidencias.push({ url: ent.assinatura_url, label: ehCanhotoFisico ? "Comprovante Digital (Assinatura)" : "Assinatura" });
+          novasEvidencias.push({ url: ent.assinatura_url, label: ehCanhotoFisico ? "Comprovante Digital (Assinatura)" : "Assinatura Digital na Tela" });
         }
         for (const ev of novasEvidencias) {
           if (!alvoPonto.evidencia.some((x) => x.url === ev.url)) alvoPonto.evidencia.push(ev);

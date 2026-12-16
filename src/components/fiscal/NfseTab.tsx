@@ -20,7 +20,8 @@ import { formatarCpfCnpj } from "@/lib/formatacaoCadastros";
 import { formatarDataBR, hojeISOSP } from "@/lib/formatDates";
 import { gerarRascunhoNfse, cancelarNfse, enviarNfsePorEmail, MOTIVOS_CANCELAMENTO_NFSE } from "@/services/fiscal/nfseService";
 import type { MotivoCancelamentoNfse } from "@/services/fiscal/nfseService";
-import { buscarRegraNfse, listarRegrasNfse } from "@/services/fiscal/regrasFiscaisNfseService";
+import { buscarRegraNfse, listarRegrasNfse, REGRA_NFSE_FALLBACK_3550308 } from "@/services/fiscal/regrasFiscaisNfseService";
+import { registroEhMatrizFiscal, selecionarMatrizFiscal } from "@/lib/fiscalMatriz";
 import { alterarStatusFiscalInterno, listarHistoricoStatus } from "@/services/fiscal/fiscalStatusService";
 import { abrirImpressaoDanfse } from "@/components/fiscal/DanfsePrintTemplate";
 import type { DanfsePrintDados } from "@/components/fiscal/DanfsePrintTemplate";
@@ -1118,7 +1119,7 @@ export default function NfseTab() {
     // nunca o emitente padrao do CT-e.
     const { data: emitentes } = await supabase
       .from("configuracoes_fiscais")
-      .select("id, razao_social, nome_fantasia, cnpj, cidade, uf, codigo_ibge, inscricao_municipal, regime_tributario, ambiente_fiscal")
+      .select("*")
       .eq("ativo", true);
 
     const listaEmitentes = (emitentes || []) as Array<{
@@ -1132,22 +1133,49 @@ export default function NfseTab() {
       inscricao_municipal: string | null;
       regime_tributario: string | null;
       ambiente_fiscal: string | null;
+      is_matriz?: boolean | null;
+      tipo?: string | null;
+      certificado_configurado?: boolean | null;
+      padrao?: boolean | null;
+      [key: string]: unknown;
     }>;
 
-    const matriz = listaEmitentes.find(function(e) {
-      return somenteDigitos(e.cnpj) === CNPJ_MATRIZ_NFSE;
-    }) || null;
+    // Matriz unificada: CNPJ normalizado (somente dígitos), is_matriz/tipo=matriz,
+    // empresa ativa vinculada ao certificado configurado ou emitente padrão.
+    let empresaCertificadoId: string | null = null;
+    try {
+      const { data: certs } = await supabase
+        .from("certificados_fiscais")
+        .select("emitente_id, ativo, created_at")
+        .order("created_at", { ascending: false })
+        .limit(20);
+      const certAtivo = (certs || []).find((c: Record<string, unknown>) =>
+        c.ativo !== false && typeof c.emitente_id === "string"
+      );
+      empresaCertificadoId = (certAtivo?.emitente_id as string | undefined) || null;
+    } catch {
+      // tabela/coluna opcional
+    }
+
+    const matriz =
+      listaEmitentes.find((e) => somenteDigitos(e.cnpj) === CNPJ_MATRIZ_NFSE) ||
+      listaEmitentes.find((e) => registroEhMatrizFiscal(e as Record<string, unknown>)) ||
+      (empresaCertificadoId ? listaEmitentes.find((e) => e.id === empresaCertificadoId) : null) ||
+      selecionarMatrizFiscal(listaEmitentes as unknown as Array<Record<string, unknown>>) ||
+      null;
 
     if (matriz) {
       const ibgeMatriz = somenteDigitos(matriz.codigo_ibge) || "3550308";
-      const rule = await buscarRegraNfse({
-        emitente_id: matriz.id,
-        cliente_id: null,
-        municipio_prestacao: ibgeMatriz,
-      });
+      const rule =
+        (await buscarRegraNfse({
+          emitente_id: matriz.id,
+          cliente_id: null,
+          municipio_prestacao: ibgeMatriz,
+        })) ||
+        (somenteDigitos(ibgeMatriz) === "3550308" ? REGRA_NFSE_FALLBACK_3550308 : null);
 
       if (rule) setRegraSugerida(rule);
-      else setAvisoRegra("Nao ha regra NFS-e para o municipio da matriz (3550308). Configure na aba Regras NFS-e.");
+      else setAvisoRegra("Nao foi possivel carregar a regra NFS-e do municipio da matriz. Usando os parametros fiscais padrao da tela.");
 
       setGerarForm(function(p) {
         const partesCodigo = dividirCodigoServico(
@@ -1455,6 +1483,9 @@ export default function NfseTab() {
         municipio_prestacao: nomeMunicipio,
       });
     }
+    if (!rule && (somenteDigitos(codigoIbge) === "3550308" || /sao paulo/i.test(nomeMunicipio || ""))) {
+      rule = { ...REGRA_NFSE_FALLBACK_3550308, emitente_id: gerarForm.emitente_id || null };
+    }
 
     if (rule) {
       setRegraSugerida(rule);
@@ -1468,6 +1499,7 @@ export default function NfseTab() {
           codigo_servico: partesCodigo.completo,
           codigo_nacional: partesCodigo.nacional,
           codigo_complementar: partesCodigo.complementar,
+          codigo_nbs: p.codigo_nbs || CODIGO_NBS_PADRAO,
           descricao_servico: p.descricao_servico || DESCRICAO_SERVICO_PADRAO,
           aliquota_iss: rule?.aliquota_iss != null ? String(rule.aliquota_iss) : p.aliquota_iss,
           iss_retido: rule?.iss_retido ?? p.iss_retido,

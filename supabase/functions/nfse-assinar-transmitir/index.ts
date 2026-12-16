@@ -379,11 +379,16 @@ async function enviarEmailDaNfse(
   const destinatario = texto(tomador["email"]);
   const listaEmails = (valor: unknown): string[] => {
     if (Array.isArray(valor)) {
-      return valor.map((v) => texto(v)).filter((v) => v.includes("@"));
+      return valor
+        .map((v) => texto(v))
+        .filter((v): v is string => Boolean(v && v.includes("@")));
     }
     const bruto = texto(valor);
     if (!bruto) return [];
-    return bruto.split(/[,;]+/).map((v) => texto(v)).filter((v) => v.includes("@"));
+    return bruto
+      .split(/[,;]+/)
+      .map((v) => texto(v))
+      .filter((v): v is string => Boolean(v && v.includes("@")));
   };
   const paraDestinatarios = (() => {
     const lista = listaEmails(tomador["emails_para"] ?? meta["emails_para"]);
@@ -520,6 +525,304 @@ async function enviarEmailDaNfse(
     destinatario: paraDestinatarios[0] || destinatario,
     anexos: anexosInfo,
   };
+}
+
+function selecionarMatrizFiscal(
+  lista: Array<Record<string, unknown>>,
+): Record<string, unknown> | null {
+  const cnpjMatriz = (v: unknown) => somenteDigitos(v);
+  const ativos = lista.filter((e) => e["ativo"] !== false);
+  const porCnpj = (arr: Array<Record<string, unknown>>) =>
+    arr.find((e) => cnpjMatriz(e["cnpj"]) === CNPJ_MATRIZ_NFSE) || null;
+  const ehMatriz = (e: Record<string, unknown>) => {
+    if (e["is_matriz"] === true || e["isMatriz"] === true || e["matriz"] === true) return true;
+    const tipo = String(e["tipo"] ?? e["tipo_empresa"] ?? e["tipo_estabelecimento"] ?? "")
+      .trim()
+      .toLowerCase();
+    if (tipo === "matriz" || tipo.includes("matriz")) return true;
+    const razao = String(e["razao_social"] ?? e["nome_fantasia"] ?? "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toUpperCase();
+    return razao.includes("CONEXAO TRANSPORTES");
+  };
+  return (
+    porCnpj(ativos) ||
+    ativos.find(ehMatriz) ||
+    ativos.find((e) => e["certificado_configurado"] === true) ||
+    ativos.find((e) => e["padrao"] === true) ||
+    porCnpj(lista) ||
+    lista.find(ehMatriz) ||
+    lista.find((e) => e["padrao"] === true) ||
+    null
+  );
+}
+
+type CertificadoResolvido = {
+  storagePath: string | null;
+  pfxBase64: string | null;
+  senhaCriptografada: string | null;
+  senhaPlana: string | null;
+  validade: string | null;
+  origem: string;
+};
+
+const CAMPOS_STORAGE_CERT = [
+  "storage_path",
+  "arquivo_path",
+  "caminho_arquivo",
+  "certificado_path",
+  "certificado_storage_path",
+  "pfx_path",
+  "path",
+  "arquivo",
+  "file_path",
+];
+const CAMPOS_BASE64_CERT = [
+  "certificado_base64",
+  "pfx_base64",
+  "arquivo_base64",
+  "certificado_pfx_base64",
+  "conteudo_base64",
+  "base64",
+];
+const CAMPOS_SENHA_CERT = [
+  "senha_hash",
+  "senha_certificado",
+  "senha_certificado_a1",
+  "certificado_senha",
+  "senha",
+  "password",
+  "passphrase",
+];
+const CAMPOS_VALIDADE_CERT = [
+  "validade_fim",
+  "validade",
+  "data_validade",
+  "certificado_validade",
+  "expira_em",
+  "validade_certificado",
+];
+
+function primeiroCampoTexto(
+  obj: Record<string, unknown>,
+  campos: string[],
+): string | null {
+  for (const campo of campos) {
+    const valor = texto(obj[campo]);
+    if (valor) return valor;
+  }
+  return null;
+}
+
+function montarRegistroCertificado(
+  row: Record<string, unknown> | null | undefined,
+  origem: string,
+): CertificadoResolvido | null {
+  if (!row) return null;
+  const meta = objeto(row["metadata"]) ?? {};
+  const combinado = { ...meta, ...row };
+  const storagePath = primeiroCampoTexto(combinado, CAMPOS_STORAGE_CERT);
+  const pfxBase64 = primeiroCampoTexto(combinado, CAMPOS_BASE64_CERT);
+  const senhaCriptografada = primeiroCampoTexto(combinado, [
+    "senha_hash",
+    "senha_criptografada",
+    "senhaCriptografada",
+  ]);
+  const senhaPlana = primeiroCampoTexto(
+    combinado,
+    CAMPOS_SENHA_CERT.filter((c) => c !== "senha_hash"),
+  );
+  const validade = primeiroCampoTexto(combinado, CAMPOS_VALIDADE_CERT);
+  if (!storagePath && !pfxBase64 && !senhaCriptografada && !senhaPlana) return null;
+  return {
+    storagePath,
+    pfxBase64,
+    senhaCriptografada,
+    senhaPlana,
+    validade,
+    origem,
+  };
+}
+
+function mesclarCertificado(
+  atual: CertificadoResolvido,
+  novo: CertificadoResolvido | null,
+): CertificadoResolvido {
+  if (!novo) return atual;
+  return {
+    storagePath: atual.storagePath || novo.storagePath,
+    pfxBase64: atual.pfxBase64 || novo.pfxBase64,
+    senhaCriptografada: atual.senhaCriptografada || novo.senhaCriptografada,
+    senhaPlana: atual.senhaPlana || novo.senhaPlana,
+    validade: atual.validade || novo.validade,
+    origem: atual.origem === "matriz" ? novo.origem : atual.origem,
+  };
+}
+
+async function consultarTabelaOpcional(
+  admin: AdminClient,
+  tabela: string,
+): Promise<Array<Record<string, unknown>>> {
+  try {
+    const { data, error } = await admin.from(tabela).select("*").limit(200);
+    if (error) return [];
+    return ((data || []) as unknown as Array<Record<string, unknown>>);
+  } catch {
+    return [];
+  }
+}
+
+function registroPertenceMatriz(
+  row: Record<string, unknown>,
+  matriz: Record<string, unknown>,
+): boolean {
+  const meta = objeto(row["metadata"]) ?? {};
+  const combinado = { ...meta, ...row };
+  const matrizId = texto(matriz["id"]);
+  const matrizCnpj = somenteDigitos(matriz["cnpj"]);
+  for (const campo of ["emitente_id", "empresa_id", "matriz_id", "configuracao_fiscal_id", "id_emitente"]) {
+    if (matrizId && texto(combinado[campo]) === matrizId) return true;
+  }
+  for (const campo of ["cnpj", "cnpj_empresa", "documento", "cnpj_prestador"]) {
+    const cnpj = somenteDigitos(combinado[campo]);
+    if (cnpj && (cnpj === CNPJ_MATRIZ_NFSE || (matrizCnpj && cnpj === matrizCnpj))) return true;
+  }
+  if (texto(combinado["emitente_id"]) === null) {
+    // linhas genéricas/paramétricos são consideradas apenas por chave
+    return true;
+  }
+  return false;
+}
+
+async function resolverCertificadoMatriz(
+  admin: AdminClient,
+  matriz: Record<string, unknown>,
+): Promise<CertificadoResolvido> {
+  let resultado: CertificadoResolvido = {
+    storagePath: null,
+    pfxBase64: null,
+    senhaCriptografada: null,
+    senhaPlana: null,
+    validade: null,
+    origem: "",
+  };
+  const matrizId = texto(matriz["id"]) || "";
+
+  // 1) certificados_fiscais — prioriza ativo com arquivo e senha
+  try {
+    const { data: certs } = await admin
+      .from("certificados_fiscais")
+      .select("*")
+      .eq("emitente_id", matrizId)
+      .order("created_at", { ascending: false })
+      .limit(20);
+    const lista = ((certs || []) as unknown as Array<Record<string, unknown>>)
+      .slice()
+      .sort((a, b) => Number(b["ativo"] === true) - Number(a["ativo"] === true));
+    for (const row of lista) {
+      resultado = mesclarCertificado(
+        resultado,
+        montarRegistroCertificado(row, "certificados_fiscais"),
+      );
+    }
+  } catch (erro) {
+    console.warn("[nfse-assinar-transmitir] certificados_fiscais indisponivel:", erro instanceof Error ? erro.message : String(erro));
+  }
+
+  // 2) A própria linha da matriz/configuracoes_fiscais + metadata.
+  resultado = mesclarCertificado(
+    resultado,
+    montarRegistroCertificado(matriz, "configuracoes_fiscais"),
+  );
+
+  // 3) Fontes legadas/opcionais: certificados_digitais, empresas, parametros_sistema.
+  for (const tabela of ["certificados_digitais", "empresas", "parametros_sistema"]) {
+    const linhas = await consultarTabelaOpcional(admin, tabela);
+    for (const row of linhas) {
+      const pertence =
+        tabela === "parametros_sistema"
+          ? true
+          : registroPertenceMatriz(row, matriz);
+      if (!pertence) continue;
+      if (tabela === "parametros_sistema") {
+        const chave = String(row["chave"] ?? row["nome"] ?? row["key"] ?? "").toLowerCase();
+        const valorRaw = row["valor"] ?? row["conteudo"] ?? row["value"] ?? row["descricao"];
+        if (!/certific|pfx|senha|password/.test(chave)) continue;
+        if (typeof valorRaw === "string" && valorRaw.trim().startsWith("{")) {
+          try {
+            const parsed = JSON.parse(valorRaw) as Record<string, unknown>;
+            const comChave = { ...parsed, chave };
+            resultado = mesclarCertificado(
+              resultado,
+              montarRegistroCertificado(comChave, "parametros_sistema"),
+            );
+            continue;
+          } catch {
+            // valor simples
+          }
+        }
+        const comValor: Record<string, unknown> = { ...row };
+        if (typeof valorRaw === "string") {
+          if (/certific|pfx|base64/i.test(chave)) comValor["certificado_base64"] = valorRaw;
+          if (/senha|password/i.test(chave)) comValor["senha"] = valorRaw;
+          if (/path|caminho|arquivo/i.test(chave)) comValor["storage_path"] = valorRaw;
+        }
+        resultado = mesclarCertificado(
+          resultado,
+          montarRegistroCertificado(comValor, "parametros_sistema"),
+        );
+        continue;
+      }
+      resultado = mesclarCertificado(
+        resultado,
+        montarRegistroCertificado(row, tabela),
+      );
+    }
+  }
+
+  // 4) Storage: se ainda sem arquivo, procura .pfx/.p12 no bucket do certificado.
+  if (!resultado.storagePath && !resultado.pfxBase64 && matrizId) {
+    const caminhosTentativa: string[] = [];
+    try {
+      const pastas = [matrizId, somenteDigitos(matriz["cnpj"]), CNPJ_MATRIZ_NFSE].filter(Boolean);
+      for (const pasta of pastas) {
+        const { data: arquivos, error } = await admin.storage
+          .from(BUCKET_CERTIFICADOS)
+          .list(pasta, { limit: 100 });
+        if (error || !arquivos) continue;
+        for (const arquivo of arquivos) {
+          const nome = String(arquivo.name || "");
+          if (/\.(pfx|p12)$/i.test(nome)) caminhosTentativa.push(`${pasta}/${nome}`);
+        }
+      }
+      if (caminhosTentativa.length === 0) {
+        const { data: raiz } = await admin.storage.from(BUCKET_CERTIFICADOS).list("", { limit: 100 });
+        for (const item of raiz || []) {
+          const nome = String(item.name || "");
+          if (/\.(pfx|p12)$/i.test(nome)) caminhosTentativa.push(nome);
+          else if (nome && !nome.includes(".")) {
+            const { data: arquivos } = await admin.storage
+              .from(BUCKET_CERTIFICADOS)
+              .list(nome, { limit: 100 });
+            for (const arquivo of arquivos || []) {
+              if (/\.(pfx|p12)$/i.test(String(arquivo.name || ""))) {
+                caminhosTentativa.push(`${nome}/${arquivo.name}`);
+              }
+            }
+          }
+        }
+      }
+    } catch (erro) {
+      console.warn("[nfse-assinar-transmitir] Storage de certificados indisponivel:", erro instanceof Error ? erro.message : String(erro));
+    }
+    if (caminhosTentativa.length > 0) {
+      resultado.storagePath = caminhosTentativa[0];
+      resultado.origem = resultado.origem || "storage";
+    }
+  }
+
+  return resultado;
 }
 
 serve(async (req: Request) => {
@@ -738,9 +1041,7 @@ serve(async (req: Request) => {
     // ---------- 4) Matriz ----------
     const { data: emitentes, error: emitentesError } = await admin
       .from("configuracoes_fiscais")
-      .select(
-        "id, cnpj, razao_social, nome_fantasia, ie, inscricao_municipal, codigo_ibge, uf, cidade, logradouro, numero, complemento, bairro, cep, email, telefone, regime_tributario, crt, ambiente_fiscal, padrao, metadata",
-      )
+      .select("*")
       .eq("ativo", true);
 
     if (emitentesError) {
@@ -752,9 +1053,7 @@ serve(async (req: Request) => {
 
     const listaEmitentes = (emitentes || []) as Array<Record<string, unknown>>;
     const cnpjMeta = somenteDigitos(emitenteMeta?.["cnpj"]);
-    const matriz = listaEmitentes.find((e) =>
-      somenteDigitos(e["cnpj"]) === CNPJ_MATRIZ_NFSE
-    ) ||
+    const matriz = selecionarMatrizFiscal(listaEmitentes) ||
       (cnpjMeta ? listaEmitentes.find((e) => somenteDigitos(e["cnpj"]) === cnpjMeta) : undefined) ||
       listaEmitentes.find((e) => e["padrao"] === true);
 
@@ -782,35 +1081,39 @@ serve(async (req: Request) => {
       );
     }
 
-    // ---------- 5) Certificado ----------
-    const { data: certAtivo } = await admin
-      .from("certificados_fiscais")
-      .select("*")
-      .eq("emitente_id", matriz["id"])
-      .eq("ativo", true)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    // ---------- 5) Certificado (leitura unificada) ----------
+    const certificado = await resolverCertificadoMatriz(admin, matriz);
 
-    const certificado = certAtivo || (await admin
-      .from("certificados_fiscais")
-      .select("*")
-      .eq("emitente_id", matriz["id"])
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle()).data;
-
-    if (!certificado?.storage_path || !certificado?.senha_hash) {
+    if (!certificado.storagePath && !certificado.pfxBase64) {
       return respostaJson(
         {
           success: false,
-          error: "Certificado A1 nao configurado para a matriz.",
+          codigo: "certificado_nao_configurado",
+          error:
+            "Certificado A1 nao configurado para a matriz. Envie o .pfx/.p12 com a senha em Fiscal > Configuracao Fiscal.",
+          detalhe: {
+            matriz_id: matriz["id"] ?? null,
+            cnpj: somenteDigitos(matriz["cnpj"]) || null,
+          },
         },
         422,
       );
     }
 
-    const validade = certificado.validade_fim || certificado.validade;
+    if (!certificado.senhaCriptografada && !certificado.senhaPlana) {
+      return respostaJson(
+        {
+          success: false,
+          codigo: "senha_certificado_ausente",
+          error:
+            "Certificado A1 encontrado sem senha cadastrada. Reenvie o certificado e a senha.",
+          origem: certificado.origem || null,
+        },
+        422,
+      );
+    }
+
+    const validade = certificado.validade;
     if (validade && new Date(String(validade)) < new Date()) {
       return respostaJson(
         { success: false, error: "Certificado A1 vencido." },
@@ -818,32 +1121,52 @@ serve(async (req: Request) => {
       );
     }
 
-    // Download do PFX
-    const { data: pfxBlob, error: downloadError } = await admin.storage
-      .from(BUCKET_CERTIFICADOS)
-      .download(String(certificado.storage_path));
-
-    if (downloadError || !pfxBlob) {
-      console.error(
-        "[nfse-assinar-transmitir] Falha ao baixar certificado:",
-        downloadError?.message || "sem arquivo",
-      );
-      return respostaJson(
-        { success: false, error: "Falha ao obter o certificado do Storage." },
-        500,
-      );
+    let pfxBytes: Uint8Array;
+    if (certificado.storagePath) {
+      const { data: pfxBlob, error: downloadError } = await admin.storage
+        .from(BUCKET_CERTIFICADOS)
+        .download(String(certificado.storagePath).replace(/^certificados-fiscais\//, ""));
+      if (downloadError || !pfxBlob) {
+        console.error(
+          "[nfse-assinar-transmitir] Falha ao baixar certificado:",
+          downloadError?.message || "sem arquivo",
+        );
+        return respostaJson(
+          { success: false, error: "Falha ao obter o certificado do Storage." },
+          500,
+        );
+      }
+      pfxBytes = new Uint8Array(await pfxBlob.arrayBuffer());
+    } else {
+      try {
+        const base64Limpo = String(certificado.pfxBase64 || "")
+          .replace(/^data:[^;]+;base64,/i, "")
+          .replace(/\s+/g, "");
+        const bin = atob(base64Limpo);
+        pfxBytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) pfxBytes[i] = bin.charCodeAt(i);
+      } catch {
+        return respostaJson(
+          { success: false, error: "Certificado A1 em base64 invalido." },
+          422,
+        );
+      }
     }
 
-    const pfxBytes = new Uint8Array(await pfxBlob.arrayBuffer());
-
-    // Senha: decifra e usa apenas para abrir o PFX (nunca logar).
+    // Senha: decifra (aes-gcm) ou usa senha explicita legada; nunca logar.
     let senha: string;
     try {
-      const chaveCripto = await obterChaveCriptografia();
-      senha = await descriptografarSenha(
-        String(certificado.senha_hash),
-        chaveCripto,
-      );
+      if (certificado.senhaCriptografada && certificado.senhaCriptografada.startsWith("aes-gcm:")) {
+        const chaveCripto = await obterChaveCriptografia();
+        senha = await descriptografarSenha(
+          certificado.senhaCriptografada,
+          chaveCripto,
+        );
+      } else if (certificado.senhaCriptografada || certificado.senhaPlana) {
+        senha = String(certificado.senhaCriptografada || certificado.senhaPlana);
+      } else {
+        throw new Error("senha ausente");
+      }
     } catch (erro) {
       console.error(
         "[nfse-assinar-transmitir] Senha do certificado: codigo=senha_ilegivel detalhe=" +

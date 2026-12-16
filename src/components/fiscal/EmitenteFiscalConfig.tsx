@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
+import { supabase, supabaseAnonKey, supabaseUrl } from "@/lib/supabase";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
 import {
   buscarEmitenteAtivo,
@@ -74,41 +74,51 @@ export default function EmitenteFiscalConfig() {
   };
 
   const handleUploadCertificado = async function(emitenteId: string, file: File) {
-    if (!file.name.endsWith('.pfx') && !file.name.endsWith('.p12')) {
+    const nome = file.name.toLowerCase();
+    if (!nome.endsWith(".pfx") && !nome.endsWith(".p12")) {
       toast.error("Apenas arquivos .pfx ou .p12 sao aceitos.");
+      return;
+    }
+    const senha = window.prompt("Informe a senha do certificado A1 (.pfx/.p12):");
+    if (!senha) {
+      toast.error("Informe a senha do certificado.");
       return;
     }
     setUploading(true);
     try {
-      const filePath = `${emitenteId}/${Date.now()}_${file.name}`;
-      const { error: uploadError } = await supabase.storage
-        .from("certificados-fiscais")
-        .upload(filePath, file, { upsert: true, contentType: "application/x-pkcs12" });
+      const { data: sessao, error: sessaoError } = await supabase.auth.getSession();
+      const token = sessao?.session?.access_token;
+      if (sessaoError || !token) {
+        toast.error("Sessao expirada. Faca login novamente.");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("password", senha);
+      formData.append("emitente_id", emitenteId);
 
-      if (uploadError) throw uploadError;
-
-      const { error: certError } = await supabase.from("certificados_fiscais").insert([{
-        emitente_id: emitenteId,
-        nome_arquivo: file.name,
-        storage_path: filePath,
-        tipo: "A1",
-        validade: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
-        status: "enviado",
-      }]);
-
-      if (certError) throw certError;
-
+      const baseUrl = supabaseUrl;
+      const resposta = await fetch(`${baseUrl}/functions/v1/nfse-upload-certificado`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          apikey: supabaseAnonKey,
+        },
+        body: formData,
+      });
+      const json = (await resposta.json().catch(() => ({}))) as { success?: boolean; error?: string; message?: string };
+      if (!resposta.ok || !json.success) {
+        throw new Error(json.error || "Nao foi possivel enviar o certificado.");
+      }
       await atualizarEmitenteFiscal(emitenteId, {
         certificado_configurado: true,
         certificado_nome: file.name,
         certificado_status: "enviado",
-        certificado_validade: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
       } as any);
-
-      toast.success("Certificado enviado com sucesso!");
+      toast.success(json.message || "Certificado enviado com sucesso!");
       carregar();
     } catch (e: any) {
-      toast.error("Erro ao enviar certificado: " + e.message);
+      toast.error("Erro ao enviar certificado: " + (e?.message || String(e)));
     } finally {
       setUploading(false);
     }
@@ -516,7 +526,7 @@ export default function EmitenteFiscalConfig() {
                 </div>
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700">
                   <AlertTriangle className="w-3 h-3 inline mr-1" />
-                  A senha do certificado nao e armazenada no sistema. Sera configurada futuramente em ambiente seguro (Vault) ou diretamente na Focus.
+                  A senha e criptografada (AES-GCM) no backend seguro e usada apenas para abrir o PFX no momento da assinatura.
                 </div>
               </div>
             ) : (

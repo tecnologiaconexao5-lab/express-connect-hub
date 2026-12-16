@@ -7,6 +7,7 @@ import {
 import { buscarRegraNfse } from "@/services/fiscal/regrasFiscaisNfseService";
 import { buscarCodigoIbge } from "@/services/fiscal/ibgeService";
 import { somenteDigitos } from "@/lib/formatacaoCadastros";
+import { selecionarMatrizFiscal } from "@/lib/fiscalMatriz";
 
 /** Matriz oficial da NFS-e Nacional (CONEXAO TRANSPORTES LTDA). */
 const CNPJ_MATRIZ_NFSE = "31227975000180";
@@ -119,6 +120,7 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
       listaEmitentes.find(
         (e) => somenteDigitosCnpj(e.cnpj) === CNPJ_MATRIZ_NFSE,
       ) ||
+      selecionarMatrizFiscal(listaEmitentes as unknown as Array<Record<string, unknown>>) ||
       listaEmitentes.find((e) => e.padrao === true) ||
       null;
 

@@ -9,6 +9,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
+import { formatarDuracaoMin } from "@/services/escala/escalaTemposService";
 import DossieEntregaSheet from "@/components/comprovantes/DossieEntregaSheet";
 import {
   buscarEntregasDaOS,
@@ -37,6 +39,7 @@ function evidenciasDaEntrega(entrega: EntregaOS): { url: string; label: string }
     : "Canhoto";
   return [
     { url: entrega.foto_chegada_url || "", label: "Foto de chegada" },
+    { url: entrega.foto_carregamento_url || "", label: "Foto do Veículo Carregado / Carga" },
     { url: entrega.foto_coleta_url || "", label: "Foto da coleta" },
     { url: entrega.foto_chegada_entrega_url || "", label: "Foto de chegada (entrega)" },
     { url: entrega.foto_entrega_url || "", label: "Foto da entrega" },
@@ -86,6 +89,29 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   useEffect(() => {
     carregar();
   }, [carregar]);
+
+  // Tempo real: mantém a OS aberta sincronizada com App/TMS enquanto o usuário visualiza.
+  useEffect(() => {
+    if (!osId) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const agendar = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void carregar(), 400);
+    };
+    const channel = supabase
+      .channel(`entregas-comprovantes-os-${osId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "ordens_servico", filter: `id=eq.${osId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala", filter: `ordem_servico_id=eq.${osId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `os_id=eq.${osId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "os_paradas", filter: `os_id=eq.${osId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `ordem_servico_id=eq.${osId}` }, agendar)
+      .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `os_id=eq.${osId}` }, agendar)
+      .subscribe();
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
+  }, [osId, carregar]);
 
   // Galeria (lightbox) com todas as evidências dos pontos da rota.
   const galeriaMedia: LightboxMedia[] = useMemo(() => {
@@ -387,11 +413,17 @@ function renderPonto(
           </div>
           <div className="flex items-start gap-2">
             <Calendar className="w-3.5 h-3.5 text-[#F97316] mt-0.5 shrink-0" />
-            <div className="min-w-0">
-              <p className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Baixa</p>
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Chegada / Entrega</p>
               <p className="text-xs font-bold text-slate-800">
-                {ponto.dataHora ? `${formatarDataBR(ponto.dataHora)} ${formatarHoraBR(ponto.dataHora)}` : "—"}
+                {ponto.dataHoraChegada ? `${formatarDataBR(ponto.dataHoraChegada)} ${formatarHoraBR(ponto.dataHoraChegada)}` : "—"}
               </p>
+              <p className="text-[11px] font-semibold text-slate-600">
+                Entrega: {ponto.dataHoraEntrega || ponto.dataHora ? `${formatarDataBR(ponto.dataHoraEntrega || ponto.dataHora)} ${formatarHoraBR(ponto.dataHoraEntrega || ponto.dataHora)}` : "—"}
+              </p>
+              {ponto.permanenciaMin != null && (
+                <p className="text-[10px] text-slate-500">Permanência: {formatarDuracaoMin(ponto.permanenciaMin)}</p>
+              )}
             </div>
           </div>
           <div className="flex items-start gap-2">

@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { supabase, supabaseAnonKey, supabaseUrl } from "@/lib/supabase";
+import { selecionarMatrizFiscal } from "@/lib/fiscalMatriz";
 import { toast } from "sonner";
 import CteTab from "@/components/fiscal/cte/CteTab";
 import MdfeTab from "@/components/fiscal/mdfe/MdfeTab";
@@ -172,18 +173,19 @@ export default function Fiscal() {
       try {
         const { data, error } = await supabase
           .from("configuracoes_fiscais")
-          .select("id, razao_social, cnpj, ambiente_fiscal")
+          .select("*")
           .eq("ativo", true);
         if (error) throw error;
 
-        const lista = (data || []) as EmitenteMatriz[];
-        let matriz =
-          lista.find((e) => somenteDigitosCnpj(e.cnpj) === CNPJ_MATRIZ_DIGITOS) || null;
+        const lista = (data || []) as Array<EmitenteMatriz & Record<string, unknown>>;
+        let matriz: EmitenteMatriz | null =
+          lista.find((e) => somenteDigitosCnpj(e.cnpj) === CNPJ_MATRIZ_DIGITOS) ||
+          selecionarMatrizFiscal(lista as unknown as Array<Record<string, unknown>>) as EmitenteMatriz | null;
 
         if (!matriz) {
           const { data: padrao } = await supabase
             .from("configuracoes_fiscais")
-            .select("id, razao_social, cnpj, ambiente_fiscal")
+            .select("*")
             .eq("padrao", true)
             .maybeSingle();
           matriz = (padrao as EmitenteMatriz | null) || null;

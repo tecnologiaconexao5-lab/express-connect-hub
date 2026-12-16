@@ -177,6 +177,11 @@ function fmtHora(v: string | null | undefined): string {
   return formatarHoraOperacao(v);
 }
 
+function fmtDataHoraChecklist(v: string | null | undefined): string {
+  const texto = fmtDataHora(v);
+  return texto && texto !== "—" ? texto.replace(",", "") : texto;
+}
+
 function formatarCronometro(segundos: number): string {
   const total = Math.max(0, Math.floor(segundos));
   const h = Math.floor(total / 3600);
@@ -375,6 +380,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       channel = channel
         .on("postgres_changes", { event: "*", schema: "public", table: "ordens_servico", filter: `id=eq.${osId}` }, agendar)
         .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas", filter: `os_id=eq.${osId}` }, agendar)
+        .on("postgres_changes", { event: "*", schema: "public", table: "os_paradas", filter: `os_id=eq.${osId}` }, agendar)
         .on("postgres_changes", { event: "*", schema: "public", table: "entregas_protocolo", filter: `ordem_servico_id=eq.${osId}` }, agendar)
         .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `os_id=eq.${osId}` }, agendar)
         .on("postgres_changes", { event: "*", schema: "public", table: "eventos_oficiais", filter: `entity_id=eq.${osId}` }, agendar)
@@ -699,6 +705,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   const pontoOrigem = useMemo(() => pontos.find(ehPontoOrigem) || null, [pontos]);
   const paradasEntrega = useMemo(() => pontos.filter((p) => !ehPontoOrigem(p)), [pontos]);
+  const cdConcluido = Boolean(metricas.fimCarregamento || metricas.saidaRota);
 
   const origemEndereco = useMemo(
     () => pontoOrigem?.enderecoCompleto || enderecoOrigemAlocacao(aloc, os),
@@ -1381,10 +1388,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                                 {item.concluido ? "Concluído" : "Pendente"}
                               </span>
                             </div>
-                            <p className="text-[12px] font-semibold text-slate-800 leading-tight mt-0.5">{item.titulo}</p>
+                            <p className="text-[12px] font-semibold text-slate-800 leading-tight mt-0.5">
+                              {item.titulo}{item.valor ? `: ${item.valor}` : ""}
+                            </p>
                             <div className="flex items-center gap-2 mt-1">
-                              <span className="text-[10px] text-slate-500">{fmtDataHora(item.horario)}</span>
-                              {item.valor && <span className="text-[10px] text-slate-600 bg-slate-100 px-1.5 rounded">{item.valor}</span>}
+                              <span className="text-[10px] text-slate-500">{fmtDataHoraChecklist(item.horario)}</span>
                               {item.fotoUrl && (
                                 <button
                                   type="button"
@@ -1418,33 +1426,54 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                       )}
                     </div>
                   </div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-600 px-2.5 py-0.5 text-[10px] font-black uppercase text-white">
-                    Origem
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase text-white ${cdConcluido ? "bg-emerald-600" : "bg-sky-600"}`}>
+                      {cdConcluido ? "Concluído" : "Aguardando carregamento"}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-[10px] font-black uppercase text-sky-800">
+                      Origem
+                    </span>
+                  </div>
                 </div>
                 <div className="p-3 space-y-3">
-                  <div className="rounded-lg border border-sky-100 bg-sky-50/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase text-sky-700">Endereço de carregamento</p>
-                      <p className="text-[12px] font-semibold text-slate-800 mt-0.5 flex items-start gap-1">
-                        <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-sky-600" /> {origemEndereco}
-                      </p>
-                    </div>
-                    {pontoOrigem && (
-                      <div className="shrink-0 sm:text-right">
-                        <p className="text-[9px] font-black uppercase text-slate-400">Chegada / Baixa</p>
-                        <p className="text-[11px] font-bold text-slate-700">{fmtDataHora(pontoOrigem.dataHora)}</p>
-                        <span
-                          className={`inline-block mt-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded border ${
-                            pontoOrigem.statusConcluido
-                              ? "bg-emerald-100 text-emerald-700 border-emerald-200"
-                              : "bg-amber-100 text-amber-700 border-amber-200"
-                          }`}
-                        >
-                          {pontoOrigem.statusLabel}
-                        </span>
+                  <div className="rounded-lg border border-sky-100 bg-sky-50/50 p-3 flex flex-col gap-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[9px] font-black uppercase text-sky-700">Endereço de carregamento</p>
+                        <p className="text-[12px] font-semibold text-slate-800 mt-0.5 flex items-start gap-1">
+                          <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-sky-600" /> {origemEndereco}
+                        </p>
                       </div>
-                    )}
+                      {pontoOrigem && (
+                        <div className="shrink-0 sm:text-right">
+                          <p className="text-[9px] font-black uppercase text-slate-400">Chegada / Baixa</p>
+                          <p className="text-[11px] font-bold text-slate-700">{fmtDataHora(pontoOrigem.dataHora)}</p>
+                          <span
+                            className={`inline-block mt-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                              cdConcluido || pontoOrigem.statusConcluido
+                                ? "bg-emerald-100 text-emerald-700 border-emerald-200"
+                                : "bg-amber-100 text-amber-700 border-amber-200"
+                            }`}
+                          >
+                            {cdConcluido ? "Concluído" : pontoOrigem.statusLabel}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="rounded-md border border-sky-100 bg-white/80 px-2 py-1.5">
+                        <p className="text-[9px] font-black uppercase text-sky-700">Chegada no CD</p>
+                        <p className="text-[11px] font-bold text-slate-700">{fmtHora(metricas.chegadaReal)}</p>
+                      </div>
+                      <div className="rounded-md border border-sky-100 bg-white/80 px-2 py-1.5">
+                        <p className="text-[9px] font-black uppercase text-sky-700">Início do carregamento</p>
+                        <p className="text-[11px] font-bold text-slate-700">{fmtHora(metricas.inicioCarregamento)}</p>
+                      </div>
+                      <div className="rounded-md border border-sky-100 bg-white/80 px-2 py-1.5">
+                        <p className="text-[9px] font-black uppercase text-sky-700">Fim do carregamento</p>
+                        <p className="text-[11px] font-bold text-slate-700">{fmtHora(metricas.fimCarregamento)}</p>
+                      </div>
+                    </div>
                   </div>
 
                   <div>
@@ -1521,9 +1550,14 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                     <p className="text-xs text-slate-500 font-medium py-3 text-center">Nenhuma parada de entrega registrada para esta operação.</p>
                   ) : (
                     paradasEntrega.map((p, idxParada) => {
-                      const fotosMercadoria = p.evidencia.filter((e) => /entrega|coleta|mercador|chegada/i.test(e.label));
+                      const fotosChegada = p.evidencia.filter((e) => /chegada/i.test(e.label));
+                      const fotosMercadoria = p.evidencia.filter(
+                        (e) => !/chegada|canhoto|assinatura/i.test(e.label) && /entrega|coleta|mercador|local/i.test(e.label),
+                      );
                       const canhotos = p.evidencia.filter((e) => /canhoto/i.test(e.label));
                       const assinaturas = p.evidencia.filter((e) => /assinatura/i.test(e.label));
+                      const rotuloSemNumero =
+                        p.rotulo.replace(/^Entrega\s*\d+\s*[:.\-–]?\s*/i, "").trim() || p.rotulo || "Entrega";
 
                       const fotosFrente = p.canhotoFrenteUrl
                         ? [{ url: p.canhotoFrenteUrl, label: "Frente" }]
@@ -1557,6 +1591,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                         : [];
 
                       const temEvidencias =
+                        fotosChegada.length > 0 ||
                         fotosMercadoria.length > 0 ||
                         frenteRender.length > 0 ||
                         fotosVerso.length > 0 ||
@@ -1569,7 +1604,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="text-[10px] font-black bg-[#3B1E6D] text-white px-2 py-0.5 rounded">{idxParada + 1}.</span>
-                                <span className="text-[12px] font-black text-slate-800">{p.rotulo}</span>
+                                <span className="text-[12px] font-black text-slate-800">{rotuloSemNumero}</span>
                                 <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${p.statusConcluido ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"}`}>
                                   {p.statusLabel}
                                 </span>
@@ -1583,7 +1618,24 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                             </div>
                             <div className="text-right shrink-0">
                               <p className="text-[10px] text-slate-500">Baixa</p>
-                              <p className="text-[11px] font-bold text-slate-700">{fmtDataHora(p.dataHora)}</p>
+                              <p className="text-[11px] font-bold text-slate-700">{fmtDataHora(p.dataHoraEntrega || p.dataHora)}</p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
+                            <div className="rounded-md bg-white border border-slate-100 p-2">
+                              <p className="text-[9px] font-black uppercase text-slate-400">Chegada na parada</p>
+                              <p className="text-[11px] font-bold text-slate-700">{p.dataHoraChegada ? fmtDataHora(p.dataHoraChegada) : "—"}</p>
+                            </div>
+                            <div className="rounded-md bg-white border border-slate-100 p-2">
+                              <p className="text-[9px] font-black uppercase text-slate-400">Entrega / Baixa</p>
+                              <p className="text-[11px] font-bold text-slate-700">{fmtDataHora(p.dataHoraEntrega || p.dataHora)}</p>
+                            </div>
+                            <div className="rounded-md bg-white border border-slate-100 p-2">
+                              <p className="text-[9px] font-black uppercase text-slate-400">Permanência</p>
+                              <p className="text-[11px] font-bold text-slate-700">
+                                {p.permanenciaMin != null ? formatarDuracaoMin(p.permanenciaMin) : "—"}
+                              </p>
                             </div>
                           </div>
 
@@ -1609,9 +1661,18 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                           </div>
 
                           {temEvidencias && (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 mt-2">
+                              {fotosChegada.length > 0 && (
+                                <FotoGrupo
+                                  titulo="Foto de Chegada"
+                                  icon={<Camera className="w-3 h-3" />}
+                                  fotos={fotosChegada}
+                                  onPreview={setLightboxUrl}
+                                  badgeClass="bg-sky-100 text-sky-800 border-sky-200"
+                                />
+                              )}
                               <FotoGrupo
-                                titulo="Foto da Entrega / Local"
+                                titulo="Foto da Entrega / Mercadoria"
                                 icon={<Camera className="w-3 h-3" />}
                                 fotos={fotosMercadoria}
                                 onPreview={setLightboxUrl}
