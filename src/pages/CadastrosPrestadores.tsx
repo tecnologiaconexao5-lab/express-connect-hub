@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, Database } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import PrestadoresLista from "@/components/prestadores/PrestadoresLista";
@@ -8,9 +8,16 @@ import { Prestador } from "@/components/prestadores/types";
 
 const CadastrosPrestadores = () => {
   const navigate = useNavigate();
-  const [view, setView] = useState<"lista" | "detalhe" | "novo">("lista");
+  const location = useLocation();
+  const [view, setView] = useState<"lista" | "detalhe" | "novo">(() =>
+    location.pathname.endsWith("/novo") ? "novo" : "lista",
+  );
   const [selected, setSelected] = useState<Prestador | undefined>();
   const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (location.pathname.endsWith("/novo")) setView("novo");
+  }, [location.pathname]);
 
   const voltar = () => {
     const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
@@ -24,6 +31,9 @@ const CadastrosPrestadores = () => {
         <PrestadorDetalhe
           prestador={view === "detalhe" ? selected : undefined}
           onBack={() => {
+            // Limpa filtros residuais da URL (ex.: ?status=aguardando_validacao)
+            // ao voltar para a listagem e atualiza a aba "Todos" na hora.
+            navigate("/cadastros/prestadores", { replace: true });
             setView("lista");
             setSelected(undefined);
             setRefreshKey((k) => k + 1);

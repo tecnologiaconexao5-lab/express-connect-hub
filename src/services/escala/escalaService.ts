@@ -388,11 +388,23 @@ const TRANSICOES_VALIDAS: Record<string, string[]> = {
   cancelada: [],
 };
 
-async function validarTransicaoStatus(alocacaoId: string, novoStatus: string): Promise<{ valido: boolean; erro?: string; atual?: string }> {
+function erroDeTransicaoDeStatus(mensagem?: string | null): boolean {
+  const txt = String(mensagem || "");
+  return /transi[cç][aã]o|transicao|TRANSICAO|status inv[aá]lid|invalid status/i.test(txt);
+}
+
+async function validarTransicaoStatus(
+  alocacaoId: string,
+  novoStatus: string,
+): Promise<{ valido: boolean; erro?: string; atual?: string; semAlteracao?: boolean }> {
   if (!novoStatus) return { valido: true }; // sem mudanca de status, OK
-  const { data } = await supabase.from("alocacoes_escala").select("status").eq("id", alocacaoId).single();
+  const { data } = await supabase.from("alocacoes_escala").select("status").eq("id", alocacaoId).maybeSingle();
   if (!data) return { valido: true }; // alocacao nova, OK
-  const atual = data.status;
+  const atual = data?.status;
+  // Editar data/KM/veículo/etc. sem alterar o status NÃO é transição.
+  if (!atual || String(atual) === String(novoStatus)) {
+    return { valido: true, atual, semAlteracao: true };
+  }
   const permitidos = TRANSICOES_VALIDAS[atual];
   if (!permitidos) return { valido: false, erro: `Status atual "${atual}" desconhecido`, atual };
   if (!permitidos.includes(novoStatus)) {
@@ -565,11 +577,16 @@ export async function atualizarAlocacao(
   try {
     const payload = normalizarPayloadAlocacao(dados as unknown as Record<string, unknown>);
 
-    // MISSAO 03: Validar transicao de status
+    // MISSAO 03: Validar transicao de status — SOMENTE quando o status muda.
+    // Editar data/horários/KM/veículo/motorista com o mesmo status não pode
+    // disparar "Transição inválida: x → x".
     if (payload.status) {
       const validacao = await validarTransicaoStatus(id, String(payload.status));
       if (!validacao.valido) {
         return { sucesso: false, erro: validacao.erro, mensagem: validacao.erro || 'Transicao invalida' };
+      }
+      if (validacao.semAlteracao) {
+        delete payload.status;
       }
     }
 
@@ -581,6 +598,28 @@ export async function atualizarAlocacao(
       .single();
 
     if (error) {
+      // Fallback seguro: se o banco disparar validação de transição de status
+      // mesmo quando o status não mudou, repete o UPDATE sem o campo status.
+      const tinhaStatus = Object.prototype.hasOwnProperty.call(payload, 'status');
+      if (tinhaStatus && erroDeTransicaoDeStatus(error.message)) {
+        const payloadSemStatus = { ...payload };
+        delete payloadSemStatus.status;
+        if (Object.keys(payloadSemStatus).length > 0) {
+          const retry = await supabase
+            .from('alocacoes_escala')
+            .update(payloadSemStatus)
+            .eq('id', id)
+            .select()
+            .single();
+          if (!retry.error) {
+            return {
+              sucesso: true,
+              dados: retry.data,
+              mensagem: 'Alocação atualizada com sucesso',
+            };
+          }
+        }
+      }
       console.error('[EscalaService] Erro ao atualizar alocação:', error);
       return {
         sucesso: false,

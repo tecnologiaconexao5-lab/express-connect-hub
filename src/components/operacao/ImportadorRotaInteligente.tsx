@@ -10,6 +10,10 @@ import {
   Download,
   Route,
   Image as ImageIcon,
+  ChevronUp,
+  ChevronDown,
+  Navigation,
+  Undo2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -19,6 +23,7 @@ import {
   exportarRomaneioExcel,
   extrairRomaneioIA,
   autoRoteirizarParadas,
+  calcularKmRetornoAteOrigem,
   arquivoSuportaLeituraLocal,
   baixarModeloRomaneio,
   paradaVazia,
@@ -29,6 +34,7 @@ import {
   type RomaneioExtraido,
   type RomaneioParada,
 } from "@/services/operacao/romaneioImportService";
+import { estimarTempoRotaMin, formatarTempoRotaMin } from "@/lib/rotaWhatsApp";
 
 const TIMEOUT_EXTRACAO_MS = 15000;
 
@@ -88,6 +94,14 @@ export default function ImportadorRotaInteligente({
   const [mensagemProcessando, setMensagemProcessando] = useState("Lendo com IA...");
   const [arrastando, setArrastando] = useState(false);
   const [arquivosNomes, setArquivosNomes] = useState<string[]>([]);
+  const [statusRoteirizacao, setStatusRoteirizacao] = useState<"roteirizada" | "manual">("manual");
+  const [incluirRetornoCd, setIncluirRetornoCd] = useState(false);
+  const [roteirizando, setRoteirizando] = useState(false);
+  const ordemPlanilhaIdsRef = useRef<string[]>([]);
+  const onKmTotalChangeRef = useRef(onKmTotalChange);
+  onKmTotalChangeRef.current = onKmTotalChange;
+  const ultimoKmSincronizadoRef = useRef<number | null>(null);
+  const interagiuKmRef = useRef(false);
 
   useEffect(() => {
     if (valor) setParadas(valor);
@@ -120,6 +134,100 @@ export default function ImportadorRotaInteligente({
       { volumes: 0, peso: 0, valorNf: 0, frete: 0, km: 0 },
     );
   }, [paradas]);
+
+  const kmBaseRota = useMemo(() => {
+    const doCabecalho = Number(cabecalho.km_total) || 0;
+    if (doCabecalho > 0) return doCabecalho;
+    return Math.round(totais.km * 10) / 10;
+  }, [cabecalho.km_total, totais.km]);
+
+  const kmRetornoCd = useMemo(
+    () => (incluirRetornoCd ? calcularKmRetornoAteOrigem(paradas, origem || null) : 0),
+    [incluirRetornoCd, paradas, origem],
+  );
+  const kmTotalEstimado = Math.round((kmBaseRota + kmRetornoCd) * 10) / 10;
+  const tempoMedioRotaMin = estimarTempoRotaMin(kmTotalEstimado, paradas.length);
+
+  // Sincroniza o KM Total Estimado com o campo KM TOTAL da alocação
+  // (somente após interação do usuário/importação — não sobrescreve KM
+  // existente apenas por abrir a alocação).
+  useEffect(() => {
+    const cb = onKmTotalChangeRef.current;
+    if (!cb || !interagiuKmRef.current) return;
+    if (ultimoKmSincronizadoRef.current === kmTotalEstimado) return;
+    ultimoKmSincronizadoRef.current = kmTotalEstimado;
+    cb(kmTotalEstimado);
+  }, [kmTotalEstimado]);
+
+  const reordenarParadas = (lista: RomaneioParada[]): RomaneioParada[] =>
+    lista.map((p, idx) => ({ ...p, sequencia: idx + 1 }));
+
+  const moverParaPosicao = (id: string, posicao: number) => {
+    const atual = paradas.findIndex((p) => p.id === id);
+    if (atual < 0) return;
+    const destino = Math.max(0, Math.min(paradas.length - 1, posicao - 1));
+    if (destino === atual) return;
+    const lista = [...paradas];
+    const [item] = lista.splice(atual, 1);
+    lista.splice(destino, 0, item);
+    aplicarParadas(reordenarParadas(lista));
+    setStatusRoteirizacao("manual");
+  };
+
+  const moverPasso = (id: string, delta: number) => {
+    const atual = paradas.findIndex((p) => p.id === id);
+    if (atual < 0) return;
+    moverParaPosicao(id, atual + 1 + delta);
+  };
+
+  const otimizarMenorRota = async () => {
+    if (!paradas.length) {
+      toast.warning("Adicione ou importe paradas antes de otimizar.");
+      return;
+    }
+    setRoteirizando(true);
+    try {
+      const roteirizado = await autoRoteirizarParadas(paradas, origem, cabecalho);
+      const cabecalhoAtualizado: RomaneioCabecalho = {
+        ...cabecalho,
+        km_total: roteirizado.kmTotal > 0 ? roteirizado.kmTotal : cabecalho.km_total,
+      };
+      aplicarParadas(reordenarParadas(roteirizado.paradas));
+      aplicarCabecalho(cabecalhoAtualizado);
+      setStatusRoteirizacao("roteirizada");
+      interagiuKmRef.current = true;
+      const totalEstimado = Math.round(
+        ((roteirizado.kmTotal > 0 ? roteirizado.kmTotal : Number(cabecalho.km_total) || 0) +
+          (incluirRetornoCd ? calcularKmRetornoAteOrigem(roteirizado.paradas, origem || null) : 0)) * 10,
+      ) / 10;
+      onKmTotalChange?.(totalEstimado);
+      toast.success("Rota otimizada pelo menor caminho a partir da origem.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível otimizar a rota.");
+    } finally {
+      setRoteirizando(false);
+    }
+  };
+
+  const manterOrdemPlanilha = () => {
+    if (!paradas.length) {
+      toast.warning("Adicione ou importe paradas antes de manter a ordem.");
+      return;
+    }
+    const ordemOriginal = ordemPlanilhaIdsRef.current;
+    let lista = [...paradas];
+    if (ordemOriginal.length > 0) {
+      const mapa = new Map(paradas.map((p) => [p.id, p]));
+      const naOrdem = ordemOriginal
+        .map((id) => mapa.get(id))
+        .filter((p): p is RomaneioParada => Boolean(p));
+      const extras = paradas.filter((p) => !ordemOriginal.includes(p.id));
+      lista = [...naOrdem, ...extras];
+    }
+    aplicarParadas(reordenarParadas(lista));
+    setStatusRoteirizacao("manual");
+    toast.success("Ordem original da planilha mantida (sequência manual).");
+  };
 
   const processarArquivos = async (files: File[]) => {
     if (!files.length) return;
@@ -159,6 +267,9 @@ export default function ImportadorRotaInteligente({
         return;
       }
 
+      // Guarda a ordem original da planilha para a opção "Manter Ordem da Planilha".
+      ordemPlanilhaIdsRef.current = dados.paradas.map((p) => p.id);
+
       // Auto-roteirização imediata: geocodifica, ordena pelo vizinho mais próximo
       // a partir da Origem do Cliente e calcula o KM total da rota.
       setMensagemProcessando("Roteirizando paradas...");
@@ -175,6 +286,8 @@ export default function ImportadorRotaInteligente({
 
       aplicarParadas(dadosAtualizados.paradas);
       aplicarCabecalho(dadosAtualizados.cabecalho);
+      setStatusRoteirizacao("roteirizada");
+      interagiuKmRef.current = true;
       onKmTotalChange?.(dadosAtualizados.cabecalho.km_total);
       onAplicar(dadosAtualizados);
 
@@ -231,15 +344,18 @@ export default function ImportadorRotaInteligente({
   const atualizarCabecalho = (key: keyof RomaneioCabecalho, raw: string) => {
     const numericos: Array<keyof RomaneioCabecalho> = ["km_total", "valor_frete_cliente"];
     const valorConvertido = numericos.includes(key) ? Number(raw) || 0 : raw;
+    if (key === "km_total") interagiuKmRef.current = true;
     aplicarCabecalho({ ...cabecalho, [key]: valorConvertido });
   };
 
   const adicionarLinha = () => {
     aplicarParadas([...paradas, paradaVazia(paradas.length + 1)]);
+    setStatusRoteirizacao("manual");
   };
 
   const removerLinha = (id: string) => {
     aplicarParadas(paradas.filter((p) => p.id !== id).map((p, idx) => ({ ...p, sequencia: idx + 1 })));
+    setStatusRoteirizacao("manual");
   };
 
   const exportar = () => {
@@ -372,6 +488,64 @@ export default function ImportadorRotaInteligente({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-black uppercase tracking-wide text-slate-500">Roteirização:</span>
+            <Badge
+              className={
+                statusRoteirizacao === "roteirizada"
+                  ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                  : "bg-amber-100 text-amber-800 border border-amber-300"
+              }
+            >
+              {statusRoteirizacao === "roteirizada" ? "Roteirizada" : "Sequência Manual (Não Roteirizada)"}
+            </Badge>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 text-[11px] border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50"
+              onClick={() => void otimizarMenorRota()}
+              disabled={roteirizando || paradas.length === 0}
+            >
+              {roteirizando ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <Navigation className="w-3.5 h-3.5 mr-1" />}
+              Otimizar Menor Rota
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 text-[11px]"
+              onClick={manterOrdemPlanilha}
+              disabled={paradas.length === 0}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 mr-1" />
+              Manter Ordem da Planilha
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={`h-7 text-[11px] ${
+                incluirRetornoCd
+                  ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                  : "bg-white"
+              }`}
+              onClick={() => {
+                interagiuKmRef.current = true;
+                setIncluirRetornoCd((v) => !v);
+              }}
+              title="Somar no KM total o trajeto de volta da última parada até o CD/Origem"
+            >
+              <Undo2 className="w-3.5 h-3.5 mr-1" />
+              Incluir Retorno ao CD{incluirRetornoCd ? " ✓" : ""}
+              {incluirRetornoCd && kmRetornoCd > 0 ? ` (+${kmRetornoCd.toFixed(1)} km)` : ""}
+            </Button>
+          </div>
+        </div>
+
         <div className="overflow-x-auto rounded-lg border">
           <table className="w-full text-[11px]">
             <thead className="bg-slate-100 text-slate-600">
@@ -399,9 +573,45 @@ export default function ImportadorRotaInteligente({
                   </td>
                 </tr>
               ) : (
-                paradas.map((p) => (
+                paradas.map((p, idx) => (
                   <tr key={p.id} className="border-t hover:bg-slate-50">
-                    <td className="px-1 py-1 text-slate-400">{p.sequencia}</td>
+                    <td className="px-1 py-1">
+                      <div className="flex items-center gap-1">
+                        <select
+                          aria-label={`Posição da parada ${idx + 1}`}
+                          value={idx + 1}
+                          onChange={(e) => moverParaPosicao(p.id, Number(e.target.value))}
+                          className="h-7 w-11 rounded border border-slate-200 bg-white px-1 text-[11px] font-bold text-slate-700 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                          title="Mover para posição"
+                        >
+                          {paradas.map((_, i) => (
+                            <option key={i + 1} value={i + 1}>{i + 1}</option>
+                          ))}
+                        </select>
+                        <div className="flex flex-col">
+                          <button
+                            type="button"
+                            aria-label="Subir parada"
+                            title="Subir"
+                            className="flex h-3.5 w-4 items-center justify-center rounded text-slate-500 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-30"
+                            disabled={idx === 0}
+                            onClick={() => moverPasso(p.id, -1)}
+                          >
+                            <ChevronUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Descer parada"
+                            title="Descer"
+                            className="flex h-3.5 w-4 items-center justify-center rounded text-slate-500 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-30"
+                            disabled={idx === paradas.length - 1}
+                            onClick={() => moverPasso(p.id, 1)}
+                          >
+                            <ChevronDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </td>
                     {COLUNAS.map((c) => (
                       <td key={c.key} className="px-1 py-1">
                         <Input
@@ -437,6 +647,15 @@ export default function ImportadorRotaInteligente({
             <Badge variant="outline">{totais.peso.toFixed(1)} kg</Badge>
             <Badge variant="outline">NF R$ {money(totais.valorNf)}</Badge>
             <Badge variant="outline">Frete itens R$ {money(totais.frete)}</Badge>
+            <Badge className="border border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-50">
+              KM Total Estimado: {kmTotalEstimado.toFixed(1)} km
+            </Badge>
+            <Badge
+              className="border border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-50"
+              title="Deslocamento estimado a ~30 km/h + 10 min por parada"
+            >
+              Tempo Médio de Rota: {paradas.length > 0 ? formatarTempoRotaMin(tempoMedioRotaMin) : "—"}
+            </Badge>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" variant="outline" onClick={adicionarLinha}>
@@ -452,7 +671,14 @@ export default function ImportadorRotaInteligente({
                   toast.warning("Adicione ou importe paradas antes de aplicar.");
                   return;
                 }
-                onAplicar({ cabecalho, paradas, provider: "manual", arquivos_processados: 0, planilhas_processadas: 0, gerado_em: new Date().toISOString() });
+                onAplicar({
+                  cabecalho,
+                  paradas: reordenarParadas(paradas),
+                  provider: "manual",
+                  arquivos_processados: 0,
+                  planilhas_processadas: 0,
+                  gerado_em: new Date().toISOString(),
+                });
                 toast.success("Paradas aplicadas na rota/alocação.");
               }}
             >

@@ -22,6 +22,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
 import { AprovarPrestadorModal } from "./AprovarPrestadorModal";
 import { CONDICOES_AGUARDANDO_VALIDACAO, FILTRO_AGUARDANDO_VALIDACAO, STATUS_VALIDACAO_QUERY } from "@/lib/prestadoresPendentes";
+import { obterPrestadoresCache, definirPrestadoresCache } from "@/lib/prestadoresCache";
 
 interface Props {
   onSelect: (p: Prestador) => void;
@@ -62,7 +63,8 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
   const [page, setPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [showFilters, setShowFilters] = useState(false);
-  const [prestadores, setPrestadores] = useState<Prestador[]>([]);
+  const [prestadores, setPrestadores] = useState<Prestador[]>(() => obterPrestadoresCache() || []);
+  const [ordenacao, setOrdenacao] = useState<"nome_az" | "recentes">("nome_az");
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -218,12 +220,16 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         console.warn("Erro ao contar cadastros aguardando validação:", contadorErro?.message || contadorErro);
       }
 
-      // 3. Sort newest registrations first + paginate
+      // 3. Ordenação padrão alfabética A–Z (pt-BR) ou mais recentes + paginação
       const from = (page - 1) * PAGE_SIZE;
       const to = from + PAGE_SIZE - 1;
-      const { data, error } = await dataQuery
-        .order("created_at", { ascending: false, nullsFirst: false })
-        .range(from, to);
+      const queryOrdenada =
+        ordenacao === "nome_az"
+          ? dataQuery
+              .order("nome_completo", { ascending: true, nullsFirst: false })
+              .order("created_at", { ascending: false, nullsFirst: false })
+          : dataQuery.order("created_at", { ascending: false, nullsFirst: false });
+      const { data, error } = await queryOrdenada.range(from, to);
 
       if (error) throw error;
 
@@ -242,19 +248,37 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
               if (!veiculosMap[pid]) veiculosMap[pid] = [];
               veiculosMap[pid].push({
                 id: v.id,
-                placa: v.placa,
-                tipoVeiculo: v.tipo_veiculo || v.tipo,
-                marca: v.marca,
-                modelo: v.modelo,
-                tipoCarroceria: v.tipo_carroceria || v.tipo_carroceria_veiculo || undefined,
-                ano: v.ano_fabricacao,
-                capacidadeKg: v.capacidade_kg,
-                capacidadeM3: v.capacidade_m3,
-                mediaConsumoKmPorL: v.media_consumo_km_l,
-                custoManutencaoKm: v.custo_manutencao_km,
-                tipoCombustivel: v.tipo_combustivel,
-                tipoCarga: v.tipo_carga,
-                principal: v.status === "Principal",
+                placa: v.placa || "",
+                tipoVeiculo: v.tipo_veiculo || v.tipo || "outro",
+                subcategoria: v.subcategoria || "outro",
+                tipoCarroceria: v.tipo_carroceria || v.tipo_carroceria_veiculo || v.tipoCarroceria || "",
+                classificacaoTermica: v.classificacao_termica || v.classificacaoTermica || "seco",
+                renavam: v.renavam || "",
+                antt: v.antt || undefined,
+                marca: v.marca || "",
+                modelo: v.modelo || "",
+                ano: v.ano_fabricacao ?? v.ano ?? 2024,
+                cor: v.cor || "",
+                capacidadeKg: Number(v.capacidade_kg || 0),
+                capacidadeM3: Number(v.capacidade_m3 || 0),
+                mediaConsumoKmPorL: v.media_consumo_km_l ?? undefined,
+                custoManutencaoKm: v.custo_manutencao_km ?? undefined,
+                tipoCombustivel: v.tipo_combustivel || undefined,
+                comprimento: v.comprimento_m ?? v.comprimento ?? undefined,
+                largura: v.largura_m ?? v.largura ?? undefined,
+                altura: v.altura_m ?? v.altura ?? undefined,
+                qtdPallets: v.qtd_pallets ?? undefined,
+                proprietario: v.proprietario_nome || v.proprietario || "",
+                cpfCnpjProprietario: v.proprietario_documento || v.cpf_cnpj_proprietario || "",
+                rastreador: v.rastreador === true || v.rastreador === "Sim" ? "Sim" : "",
+                possuiSeguro: Boolean(v.seguro ?? v.possui_seguro ?? false),
+                tipoCarga: v.tipo_carga || undefined,
+                tempMin: v.temperatura_min ?? v.temp_min ?? undefined,
+                tempMax: v.temperatura_max ?? v.temp_max ?? undefined,
+                restricoesRegiao: v.restricoes_regiao || undefined,
+                observacoesOperacionais: v.observacoes_operacionais || v.observacoes || undefined,
+                principal: v.principal === true || v.status === "Principal",
+                status: String(v.status || "").toLowerCase() === "inativo" ? "inativo" : "ativo",
               });
             }
           }
@@ -278,7 +302,16 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         } as Prestador;
       });
 
-      setPrestadores(normalizados);
+      const listaFinal =
+        ordenacao === "nome_az"
+          ? [...normalizados].sort((a, b) =>
+              String(a.nomeCompleto || "").localeCompare(String(b.nomeCompleto || ""), "pt-BR", {
+                sensitivity: "base",
+              }),
+            )
+          : normalizados;
+      setPrestadores(listaFinal);
+      definirPrestadoresCache(listaFinal);
     } catch (error: any) {
       console.error("Erro ao buscar prestadores:", error);
       setFetchError(error?.message || "Erro ao carregar prestadores");
@@ -287,7 +320,7 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
     } finally {
       setIsLoading(false);
     }
-  }, [busca, statusFilter, tipoFilter, regiaoFilter, scoreFilter, page]);
+  }, [busca, statusFilter, tipoFilter, regiaoFilter, scoreFilter, page, ordenacao]);
 
   // Aprovação de cadastro vindo do APP do Motorista → modal 1-clique
   // (ativa o prestador, libera permissões, gera credencial e monta o convite WhatsApp).
@@ -304,11 +337,24 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
     fetchPrestadores();
   }, [fetchPrestadores]);
 
-  // External refresh trigger (after save/delete in parent)
+  // External refresh trigger (after save/delete in parent) — ao voltar após
+  // salvar, limpa filtros residuais (ex.: ?status=aguardando_validacao) e
+  // exibe a aba "Todos" atualizada imediatamente.
   useEffect(() => {
     if (refreshKey !== undefined && refreshKey > 0) {
+      const next = new URLSearchParams(searchParams);
+      if (next.has("status")) {
+        next.delete("status");
+        setSearchParams(next, { replace: true });
+      }
+      if (statusFilter !== "todos") {
+        setStatusFilter("todos");
+        setPage(1);
+        return;
+      }
       fetchPrestadores();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey]);
 
   // Sincroniza a pill "Aguardando Validação" quando a URL muda (?status=...).
@@ -564,6 +610,21 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
             className="pl-9"
           />
         </div>
+        <Select
+          value={ordenacao}
+          onValueChange={(value) => {
+            setOrdenacao(value === "recentes" ? "recentes" : "nome_az");
+            setPage(1);
+          }}
+        >
+          <SelectTrigger className="h-9 w-[160px] text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="nome_az">Nome (A–Z)</SelectItem>
+            <SelectItem value="recentes">Mais recentes</SelectItem>
+          </SelectContent>
+        </Select>
         <Button variant="outline" size="sm" onClick={() => setShowFilters(!showFilters)} className="gap-1.5">
           <Filter className="w-4 h-4" />
           Filtros

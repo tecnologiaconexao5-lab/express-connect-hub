@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { MapPin, Search, Loader2, FileSpreadsheet, Wallet, Download, ShieldCheck, Star } from "lucide-react";
+import { MapPin, Search, Loader2, FileSpreadsheet, Wallet, Download, ShieldCheck, Star, Copy, Check } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,7 @@ import {
   salvarEnderecoFavoritoCliente,
   type EnderecoHistoricoCliente,
 } from "@/services/clientes/historicoEnderecosCliente";
+import { montarResumoRotaWhatsApp, estimarTempoRotaMin } from "@/lib/rotaWhatsApp";
 
 export interface RoteiroParadasTabProps {
   clienteId: string;
@@ -39,6 +40,10 @@ export interface RoteiroParadasTabProps {
   onUsarValorCliente?: (valor: number) => void;
   onKmTotalChange?: (km: number) => void;
   regrasApp?: RegrasExecucaoApp;
+  codigoAlocacao?: string;
+  dataAlocacao?: string;
+  horario?: string;
+  veiculoPlaca?: string;
 }
 
 export default function RoteiroParadasTab({
@@ -56,6 +61,10 @@ export default function RoteiroParadasTab({
   onUsarValorCliente,
   onKmTotalChange,
   regrasApp,
+  codigoAlocacao,
+  dataAlocacao,
+  horario,
+  veiculoPlaca,
 }: RoteiroParadasTabProps) {
   const [buscandoCep, setBuscandoCep] = useState(false);
   const [buscandoFaixa, setBuscandoFaixa] = useState(false);
@@ -64,6 +73,7 @@ export default function RoteiroParadasTab({
   const [favoritos, setFavoritos] = useState<EnderecoHistoricoCliente[]>([]);
   const [carregandoFavoritos, setCarregandoFavoritos] = useState(false);
   const [salvandoFavorito, setSalvandoFavorito] = useState(false);
+  const [copiadoRota, setCopiadoRota] = useState(false);
   const [faixa, setFaixa] = useState<FaixaKmCliente | null>(null);
   const [valorSugerido, setValorSugerido] = useState(0);
   const [detalheFaixa, setDetalheFaixa] = useState("");
@@ -255,6 +265,34 @@ export default function RoteiroParadasTab({
     toast.success(`Endereço "${f.nomeLocal || f.logradouro || "favorito"}" aplicado à origem.`);
   };
 
+  const kmRotaEfetivo = Number(kmTotal) > 0 ? Number(kmTotal) : Number(cabecalho.km_total || 0);
+
+  const copiarRotaKm = async () => {
+    if (paradas.length === 0 && !origem) {
+      toast.warning("Carregue ou informe a rota/paradas antes de copiar.");
+      return;
+    }
+    const msg = montarResumoRotaWhatsApp({
+      codigoAlocacao,
+      cliente: clienteNome,
+      data: dataAlocacao || cabecalho.data,
+      horario,
+      veiculoPlaca: veiculoPlaca || cabecalho.veiculo_placa,
+      origem,
+      paradas,
+      kmTotal: kmRotaEfetivo,
+      tempoMedioMin: estimarTempoRotaMin(kmRotaEfetivo, paradas.length),
+    });
+    try {
+      await navigator.clipboard.writeText(msg);
+      setCopiadoRota(true);
+      setTimeout(() => setCopiadoRota(false), 2000);
+      toast.success("Rota & KM copiados para a área de transferência.");
+    } catch {
+      toast.error("Não foi possível copiar a rota para a área de transferência.");
+    }
+  };
+
   // Salva o endereço atual da origem como favorito do cliente.
   const salvarFavoritoAtual = async () => {
     if (!clienteId) {
@@ -396,21 +434,35 @@ export default function RoteiroParadasTab({
         <p className="text-[11px] text-slate-500">
           Teste end-to-end: carrega o romaneio 050.757 (9 entregas · 76 km · R$ 312,00) e geocodifica os endereços.
         </p>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="h-8 text-xs"
-          onClick={carregarModelo}
-          disabled={carregandoModelo}
-        >
-          {carregandoModelo ? (
-            <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
-          ) : (
-            <Download className="w-3.5 h-3.5 mr-1" />
-          )}
-          Carregar Romaneio Modelo
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 text-xs border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+            onClick={() => void copiarRotaKm()}
+            disabled={paradas.length === 0 && !origem}
+            title="Copiar rota, endereços, KM e tempo estimado para o WhatsApp"
+          >
+            {copiadoRota ? <Check className="w-3.5 h-3.5 mr-1 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 mr-1" />}
+            {copiadoRota ? "Copiado!" : "Copiar Rota & KM"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 text-xs"
+            onClick={carregarModelo}
+            disabled={carregandoModelo}
+          >
+            {carregandoModelo ? (
+              <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5 mr-1" />
+            )}
+            Carregar Romaneio Modelo
+          </Button>
+        </div>
       </div>
 
       <ImportadorRotaInteligente
@@ -580,6 +632,20 @@ export default function RoteiroParadasTab({
           </CardContent>
         </Card>
       )}
+
+      <div className="flex justify-end border-t border-slate-100 pt-3">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 text-xs border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+          onClick={() => void copiarRotaKm()}
+          disabled={paradas.length === 0 && !origem}
+        >
+          {copiadoRota ? <Check className="w-3.5 h-3.5 mr-1 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 mr-1" />}
+          {copiadoRota ? "Copiado!" : "Copiar Rota & KM (WhatsApp)"}
+        </Button>
+      </div>
     </div>
   );
 }

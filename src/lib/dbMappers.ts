@@ -123,6 +123,8 @@ export interface PrestadorForm {
   conferenciManual?: boolean;
   franquiaKm?: number;
   observacoesFinanceiras?: string;
+  /** Número da CNH (campo exibido na Identificação; RNTRC foi substituído). */
+  cnh?: string;
   rntrc?: string;
   antt?: string;
   scoreInterno?: number;
@@ -217,6 +219,7 @@ export interface PrestadorRow {
   conferencia_manual?: boolean;
   franquia_km?: number;
   observacoes_financeiras?: string;
+  cnh?: string;
   rntrc?: string;
   antt?: string;
   score_interno?: number;
@@ -270,7 +273,7 @@ const PRESTADOR_ALLOWLIST: string[] = [
   'conta_contabil', 'centro_custo', 'retencoes',
   // Controle
   'conferencia_manual', 'franquia_km', 'observacoes_financeiras',
-  'rntrc', 'antt',
+  'cnh', 'rntrc', 'antt',
   // Histórico (JSON)
   'historico_ocorrencias', 'historico_bloqueios', 'historico_alteracoes',
   // Qualidade
@@ -367,14 +370,16 @@ export const toPrestadorInsert = (form: Partial<PrestadorForm>): Record<string, 
   if (form.conferenciManual !== undefined) raw.conferencia_manual = form.conferenciManual;
   if (has(form.franquiaKm)) raw.franquia_km = Number(form.franquiaKm);
   if (has(form.observacoesFinanceiras)) raw.observacoes_financeiras = String(form.observacoesFinanceiras);
+  if (has(form.cnh)) raw.cnh = String(form.cnh);
   if (has(form.rntrc)) raw.rntrc = String(form.rntrc);
   if (has(form.antt)) raw.antt = String(form.antt);
   
   // Foto
   if (has(form.foto)) raw.foto = String(form.foto);
-  if (form.metadata || form.permissoes) {
+  if (form.metadata || form.permissoes || has(form.cnh)) {
     raw.metadata = {
       ...(form.metadata || {}),
+      ...(has(form.cnh) ? { cnh: String(form.cnh) } : {}),
       ...(form.permissoes ? { permissoes_app: form.permissoes } : {}),
     };
   }
@@ -457,14 +462,16 @@ export const toPrestadorUpdate = (form: Partial<PrestadorForm>): Record<string, 
   if (form.conferenciManual !== undefined) raw.conferencia_manual = form.conferenciManual;
   if (has(form.franquiaKm)) raw.franquia_km = Number(form.franquiaKm);
   if (has(form.observacoesFinanceiras)) raw.observacoes_financeiras = String(form.observacoesFinanceiras);
+  if (has(form.cnh)) raw.cnh = String(form.cnh);
   if (has(form.rntrc)) raw.rntrc = String(form.rntrc);
   if (has(form.antt)) raw.antt = String(form.antt);
   
   // Foto
   if (has(form.foto)) raw.foto = String(form.foto);
-  if (form.metadata || form.permissoes) {
+  if (form.metadata || form.permissoes || has(form.cnh)) {
     raw.metadata = {
       ...(form.metadata || {}),
+      ...(has(form.cnh) ? { cnh: String(form.cnh) } : {}),
       ...(form.permissoes ? { permissoes_app: form.permissoes } : {}),
     };
   }
@@ -595,8 +602,16 @@ export const fromPrestadorRow = (item: PrestadorRow): PrestadorForm => {
     conferenciManual: item.conferencia_manual ?? false,
     franquiaKm: item.franquia_km,
     observacoesFinanceiras: item.observacoes_financeiras,
+    cnh: primeiroTexto(
+      item.cnh,
+      metadata.cnh,
+      identificacao.cnh,
+      item.rntrc,
+      identificacao.rntrc,
+      metadata.rntrc,
+    ),
     rntrc: primeiroTexto(item.rntrc, item.antt, identificacao.rntrc, veiculoMeta.antt, metadata.rntrc),
-    antt: primeiroTexto(item.antt, item.rntrc, identificacao.antt, veiculoMeta.antt, metadata.antt),
+    antt: primeiroTexto(item.antt, identificacao.antt, veiculoMeta.antt, metadata.antt),
     scoreInterno: item.score_interno ?? 0,
     avaliacaoOperacional: item.avaliacao_operacional,
     qtdOperacoes: item.qtd_operacoes ?? 0,
@@ -985,9 +1000,11 @@ export interface VeiculoRow {
   id?: string;
   placa?: string;
   tipo_veiculo?: string;
-  // subcategoria não existe na tabela veiculos
-  // tipo_carroceria não existe na tabela veiculos
-  // classificacao_termica não existe na tabela veiculos
+  subcategoria?: string;
+  tipo_carroceria?: string;
+  classificacao_termica?: string;
+  tipoCarroceria?: string;
+  classificacaoTermica?: string;
   marca?: string;
   modelo?: string;
   ano_fabricacao?: number;
@@ -1036,6 +1053,8 @@ export const toVeiculoInsert = (form: Partial<VeiculoForm>): Record<string, unkn
 
   if (has(form.placa)) d.placa = form.placa?.toUpperCase();
   if (has(form.tipoVeiculo)) d.tipo_veiculo = form.tipoVeiculo;
+  if (has(form.tipoCarroceria)) d.tipo_carroceria = form.tipoCarroceria;
+  if (has(form.classificacaoTermica)) d.classificacao_termica = form.classificacaoTermica;
   if (has(form.marca)) d.marca = form.marca;
   if (has(form.modelo)) d.modelo = form.modelo;
   if (has(form.anoFabricacao)) d.ano_fabricacao = form.anoFabricacao;
@@ -1089,6 +1108,8 @@ export const fromVeiculoRow = (item: VeiculoRow): VeiculoForm => ({
   id: item.id,
   placa: item.placa || "",
   tipoVeiculo: item.tipo_veiculo || item.tipoVeiculo || "",
+  tipoCarroceria: item.tipo_carroceria || item.tipoCarroceria,
+  classificacaoTermica: item.classificacao_termica || item.classificacaoTermica,
   marca: item.marca,
   modelo: item.modelo,
   anoFabricacao: item.ano_fabricacao ?? item.anoFabricacao,

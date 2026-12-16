@@ -3,7 +3,7 @@ export type StatusPrestador = "ativo" | "analise" | "inativo" | "bloqueado";
 export type StatusDocumento = "valido" | "vencendo" | "vencido" | "pendente" | "aprovado" | "reprovado" | "em_analise";
 export type TipoVeiculo = "moto" | "utilitario_leve" | "fiorino" | "kangoo" | "hr" | "van" | "vuc" | "3_4" | "toco" | "truck" | "carreta" | "carreta_ls" | "bitrem" | "rodotrem" | "cavalo_mecanico" | "bau_urbano" | "dedicado" | "refrigerado_leve" | "outro";
 export type SubcategoriaVeiculo = "urbano" | "leve" | "medio" | "pesado" | "dedicado" | "refrigerado" | "distribuicao" | "transferencia" | "outro";
-export type TipoCarroceria = "bau" | "bau_refrigerado" | "bau_isotermico" | "sider" | "grade_baixa" | "graneleira" | "prancha" | "plataforma" | "carroceria_aberta" | "cegonha" | "tanque" | "container" | "furgao" | "refrigerada" | "lonada" | "outro";
+export type TipoCarroceria = "bau" | "bau_refrigerado" | "bau_isotermico" | "sider" | "grade_baixa" | "graneleira" | "prancha" | "plataforma" | "carroceria_aberta" | "cacamba" | "cegonha" | "tanque" | "container" | "furgao" | "refrigerada" | "lonada" | "outro";
 export type ClassificacaoTermica = "seco" | "refrigerado" | "congelado" | "misto" | "isotermico";
 export type StatusVeiculo = "ativo" | "inativo" | "manutencao" | "bloqueado";
 
@@ -57,7 +57,7 @@ export interface VeiculoPrestador {
   possuiSeguro?: boolean;
   validadeDocumental?: string;
   status: StatusVeiculo;
-  tipoCarga?: "seco" | "refrigerado" | "congelado" | "misto";
+  tipoCarga?: "seco" | "refrigerado" | "congelado" | "misto" | "termico";
   tempMin?: number;
   tempMax?: number;
   restricoesRegiao?: string;
@@ -171,6 +171,7 @@ export interface Prestador {
   conferenciManual: boolean;
   franquiaKm?: number;
   observacoesFinanceiras?: string;
+  cnh?: string;
   rntrc?: string;
   antt?: string;
   // Qualidade

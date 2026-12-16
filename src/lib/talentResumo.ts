@@ -7,6 +7,11 @@ export const MODALIDADE_LABEL: Record<string, string> = {
   esporadico: "Esporádico",
   contrato: "Contrato",
   rota_fixa: "Rota Fixa",
+  dedicado_exclusivo: "Dedicado Exclusivo",
+  transferencia_viagem: "Transferência / Viagem",
+  distribuicao_urbana: "Distribuição Urbana",
+  carga_fracionada: "Carga Fracionada",
+  entrega_expressa_moto: "Entrega Expressa / Moto",
 };
 
 const DIAS_SEMANA = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];

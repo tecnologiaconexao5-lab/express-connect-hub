@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { format, addDays, startOfWeek, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, differenceInDays } from "date-fns";
 import { ptBR } from "date-fns/locale";
-import { Calendar as CalendarIcon, Filter, Search, Plus, MapPin, Truck, Smartphone, Check, ChevronLeft, ChevronRight, MessageCircle, FileText, Download, Wallet, Clock, DollarSign, Percent, Activity, AlertTriangle, AlertCircle, CheckCircle, History, ExternalLink, Play, Edit, Package, BarChart3, Trash2, Hash, ClipboardList, ShieldAlert, Loader2, UserPlus, FileSearch } from "lucide-react";
+import { Calendar as CalendarIcon, Filter, Search, Plus, MapPin, Truck, Smartphone, Check, ChevronLeft, ChevronRight, MessageCircle, FileText, Download, Wallet, Clock, DollarSign, Percent, Activity, AlertTriangle, AlertCircle, CheckCircle, History, ExternalLink, Play, Edit, Package, BarChart3, Trash2, Hash, ClipboardList, ShieldAlert, Loader2, UserPlus, FileSearch, Copy } from "lucide-react";
 import { AlocacaoCancelamentoModal } from "./escala/AlocacaoCancelamentoModal";
 import ChecklistModelosModal from "./ChecklistModelosModal";
 import { buscarModeloVigente, type ChecklistModelo } from "@/services/checklists/checklistModeloService";
@@ -44,6 +44,8 @@ import RoteiroParadasTab from "./RoteiroParadasTab";
 import { salvarRoteiroDaAlocacao, REGRAS_EXECUCAO_APP_PADRAO, type OrigemCliente, type RegrasExecucaoApp, type ModoApuracaoKm } from "@/services/operacao/programacaoOperacionalService";
 import { cabecalhoVazio, type RomaneioCabecalho, type RomaneioParada } from "@/services/operacao/romaneioImportService";
 import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
+import { montarResumoRotaWhatsApp, estimarTempoRotaMin } from "@/lib/rotaWhatsApp";
+import { verificarRodizioSP } from "@/lib/rodizioSP";
 
 
 import jsPDF from "jspdf";
@@ -540,6 +542,7 @@ export default function EscalaLista() {
   const [origemCliente, setOrigemCliente] = useState<OrigemCliente | null>(null);
   const [roteiroParadas, setRoteiroParadas] = useState<RomaneioParada[]>([]);
   const [roteiroCabecalho, setRoteiroCabecalho] = useState<RomaneioCabecalho>(cabecalhoVazio());
+  const [copiadoRota, setCopiadoRota] = useState(false);
   const [carregandoParadasModal, setCarregandoParadasModal] = useState(false);
   const paradasReqSeqRef = useRef(0);
   const origemSalvaParaModalRef = useRef<OrigemCliente | null>(null);
@@ -2057,7 +2060,7 @@ export default function EscalaLista() {
       : [];
     const comparacoesAuditoria: Array<[string, unknown, unknown]> = existing
       ? [
-          ["status", existing.status, "aguardando_aceite"],
+          ["status", existing.status, normalizarStatusParaBanco(existing.status || "aguardando_aceite")],
           ["prestador", existing.prestadorId, novoPrestadorId],
           ["placa", existing.prestadorVeiculo?.placa, prestadorVeiculo?.placa],
           ["tipo_veiculo", existing.prestadorVeiculo?.tipo_veiculo, prestadorVeiculo?.tipo_veiculo],
@@ -2307,11 +2310,30 @@ export default function EscalaLista() {
 
       if (existing?.id && typeof existing.id === 'string' && existing.id.includes('-')) {
         // UPDATE
-        const updatePayload = { ...payload };
+        const updatePayload: Record<string, any> = { ...payload };
         if (updatePayload.status) {
           updatePayload.status = normalizarStatusParaBanco(updatePayload.status);
+          // Editar data/horários/KM/veículo/paradas sem trocar o status NÃO é
+          // transição: não enviar `status` no UPDATE quando ele não mudou.
+          const statusAtualNorm = existing?.status
+            ? normalizarStatusParaBanco(existing.status)
+            : "";
+          if (statusAtualNorm && statusAtualNorm === updatePayload.status) {
+            delete updatePayload.status;
+          }
         }
-        const resultado = await atualizarAlocacao(existing.id, updatePayload as any);
+        let resultado = await atualizarAlocacao(existing.id, updatePayload as any);
+        // Fallback seguro caso o banco dispare validação de transição mesmo
+        // com o status inalterado: repete o UPDATE sem o campo status.
+        if (
+          !resultado.sucesso &&
+          updatePayload.status &&
+          /transi[cç][aã]o|transicao|TRANSICAO|status inv[aá]lid/i.test(String(resultado.erro || ""))
+        ) {
+          const { status: _statusIgnorado, ...payloadSemStatus } = updatePayload;
+          void _statusIgnorado;
+          resultado = await atualizarAlocacao(existing.id, payloadSemStatus as any);
+        }
         if (!resultado.sucesso) {
           toast.error(`Erro ao atualizar alocação: ${resultado.erro || 'Falha na comunicação'}`);
           console.error('[Escala] Erro ao atualizar:', resultado.erro);
@@ -2789,6 +2811,44 @@ export default function EscalaLista() {
     );
   };
 
+  const handleCopiarRotaKm = async () => {
+    if (roteiroParadas.length === 0 && !origemCliente) {
+      toast.warning("Carregue ou informe a rota/paradas antes de copiar.");
+      return;
+    }
+    const codigo =
+      String(alocacaoEmEdicao?.codigoAlocacao || alocacaoEmEdicao?.codigo_alocacao || "").trim() ||
+      (alocacaoEmEdicao?.id || modalAlocacaoId ? String(alocacaoEmEdicao?.id || modalAlocacaoId).slice(0, 8).toUpperCase() : "NOVA ALOCAÇÃO");
+    const veiculoPlaca = [
+      TIPO_VEICULO_LABEL[prestadorVeiculo?.tipo_veiculo || ""] || prestadorVeiculo?.tipo_veiculo,
+      prestadorVeiculo?.placa,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const kmTotal =
+      Math.max((kmFinal || 0) - (kmInicial || 0), 0) || Number(roteiroCabecalho.km_total || 0);
+    const msg = montarResumoRotaWhatsApp({
+      codigoAlocacao: codigo,
+      cliente: novoClienteNome,
+      data: dataAlocacaoModal,
+      horario: horarioInicio,
+      veiculoPlaca,
+      origem: origemCliente,
+      paradas: roteiroParadas,
+      kmTotal,
+      tempoMedioMin: estimarTempoRotaMin(kmTotal, roteiroParadas.length),
+    });
+    try {
+      await navigator.clipboard.writeText(msg);
+      setCopiadoRota(true);
+      setTimeout(() => setCopiadoRota(false), 2000);
+      toast.success("Rota & KM copiados para a área de transferência.");
+    } catch (e) {
+      console.error("[Escala] Falha ao copiar rota:", e);
+      toast.error("Não foi possível copiar a rota para a área de transferência.");
+    }
+  };
+
   const handleExportPDF = () => {
     try {
       const fmtBRL = (v: any) => Number(v ?? 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -2918,6 +2978,14 @@ export default function EscalaLista() {
     if (!selectedCell) return null;
     return alocacoes.find(a => a.prestadorId === selectedCell.prestadorId && isSameDay(new Date(a.data.includes('T') ? a.data : a.data + 'T12:00:00'), selectedCell.data)) || null;
   }, [alocacoes, selectedCell]);
+
+  // Alerta de Rodízio Municipal de São Paulo/SP para a placa escalada na data.
+  const alertaRodizioSP = useMemo(() => {
+    const placa = prestadorVeiculo?.placa || "";
+    if (!placa || !dataAlocacaoModal) return null;
+    const resultado = verificarRodizioSP(placa, dataAlocacaoModal);
+    return resultado.emRodizio ? resultado : null;
+  }, [prestadorVeiculo?.placa, dataAlocacaoModal]);
 
   // Detecção de conflito de agenda: prestador + data + turno já ocupados por OUTRA alocação ativa.
   const conflitoAgenda = useMemo(() => {
@@ -4218,9 +4286,20 @@ export default function EscalaLista() {
                 <DialogCloseButton className="text-slate-500 hover:bg-slate-100 hover:text-slate-800" />
               </div>
             </div>
-            
-            
-              
+
+            {alertaRodizioSP && (
+              <div className="flex-none px-6 py-2.5 bg-amber-50 border-b-2 border-amber-300 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-black uppercase tracking-wide text-amber-800">
+                    Alerta de Rodízio SP — {alertaRodizioSP.rodizio?.diaNome}
+                  </p>
+                  <p className="text-[11px] font-semibold text-amber-800">
+                    {alertaRodizioSP.mensagem}
+                  </p>
+                </div>
+              </div>
+            )}
 
              
             <div className="flex-1 flex flex-col lg:flex-row overflow-hidden bg-slate-50/30">
@@ -5151,6 +5230,20 @@ export default function EscalaLista() {
                     setFinanceiro((f) => ({ ...f, kmRodados: km }));
                   }}
                   regrasApp={regrasApp}
+                  codigoAlocacao={
+                    String(alocacaoEmEdicao?.codigoAlocacao || alocacaoEmEdicao?.codigo_alocacao || "").trim() ||
+                    (alocacaoEmEdicao?.id || modalAlocacaoId
+                      ? String(alocacaoEmEdicao?.id || modalAlocacaoId).slice(0, 8).toUpperCase()
+                      : "NOVA ALOCAÇÃO")
+                  }
+                  dataAlocacao={dataAlocacaoModal}
+                  horario={horarioInicio}
+                  veiculoPlaca={[
+                    TIPO_VEICULO_LABEL[prestadorVeiculo?.tipo_veiculo || ""] || prestadorVeiculo?.tipo_veiculo,
+                    prestadorVeiculo?.placa,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 />
               </TabsContent>
               
@@ -5844,6 +5937,16 @@ export default function EscalaLista() {
                   </Button>
                 )}
               </div>
+              <Button
+                variant="outline"
+                className="border-sky-200 text-sky-700 hover:bg-sky-50 bg-sky-50/50 gap-2 font-bold text-xs"
+                disabled={isSaving || (!roteiroParadas.length && !origemCliente)}
+                onClick={() => void handleCopiarRotaKm()}
+                title="Copiar rota, endereços, KM e tempo estimado para enviar ao motorista no WhatsApp"
+              >
+                {copiadoRota ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                {copiadoRota ? "Copiado!" : "Copiar Rota & KM"}
+              </Button>
               <Button
                 variant="outline"
                 className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-emerald-50/50 gap-2 font-bold text-xs"

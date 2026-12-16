@@ -200,6 +200,32 @@ function minutosEntreHora(inicio: string | null | undefined, fim: string | null 
   return b - a;
 }
 
+function ehPontoOrigem(p: PontoComprovanteOS): boolean {
+  const tipo = String(p.tipo || "").toLowerCase();
+  if (/coleta|origem|retirada/.test(tipo)) return true;
+  return /origem do cliente|ponto de carregamento|^origem/i.test(`${p.rotulo || ""} ${p.nomeLocal || ""}`);
+}
+
+function enderecoOrigemAlocacao(aloc: Record<string, any> | null | undefined, os: Record<string, any> | null | undefined): string {
+  const origem = aloc?.enderecoOrigem || aloc?.endereco_origem || aloc?.metadata?.endereco_origem;
+  if (origem && typeof origem === "object") {
+    const linha1 = [origem.logradouro, origem.numero].filter(Boolean).join(", ");
+    const linha2 = [
+      origem.bairro,
+      origem.cidade && `${origem.cidade}${origem.uf ? `/${origem.uf}` : ""}`,
+    ]
+      .filter(Boolean)
+      .join(" - ");
+    const cep = origem.cep ? `CEP ${origem.cep}` : "";
+    const montado = [linha1, linha2, cep].filter(Boolean).join(" • ");
+    if (montado) return montado;
+  }
+  return (
+    String(aloc?.origem || os?.endereco_origem || os?.origem || "").trim() ||
+    "Endereço de origem não informado"
+  );
+}
+
 function dataBaseAlocacao(alocacao: AlocacaoDossie | null): Date | null {
   if (!alocacao?.data) return null;
   const iso = String(alocacao.data);
@@ -668,6 +694,40 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   const fotosCarga = detalhe?.fotosCarga || [];
 
+  const pontoOrigem = useMemo(() => pontos.find(ehPontoOrigem) || null, [pontos]);
+  const paradasEntrega = useMemo(() => pontos.filter((p) => !ehPontoOrigem(p)), [pontos]);
+
+  const origemEndereco = useMemo(
+    () => pontoOrigem?.enderecoCompleto || enderecoOrigemAlocacao(aloc, os),
+    [pontoOrigem, aloc, os],
+  );
+
+  const fotosCd = useMemo(() => {
+    const lista: Array<{ url: string; label: string; dataHora?: string | null }> = [];
+    const push = (url?: string | null, label?: string, dataHora?: string | null) => {
+      if (url) lista.push({ url, label: label || "Evidência do CD", dataHora: dataHora || null });
+    };
+    for (const m of detalhe?.midiasExtras || []) {
+      const cat = String(m.categoria || "").toLowerCase();
+      const label = String(m.label || "");
+      if (cat === "chegada" || cat === "carga" || cat === "checklist" || /chegada|carreg|carga|checklist/i.test(label)) {
+        push(m.url, m.label, m.dataHora);
+      }
+    }
+    for (const m of detalhe?.fotosCarga || []) {
+      push(m.url, m.label || "Foto do Veículo Carregado / Carga", m.dataHora);
+    }
+    for (const ev of pontoOrigem?.evidencia || []) {
+      push(ev.url, ev.label || "Evidência do CD");
+    }
+    const vistos = new Set<string>();
+    return lista.filter((f) => {
+      if (vistos.has(f.url)) return false;
+      vistos.add(f.url);
+      return true;
+    });
+  }, [detalhe, pontoOrigem]);
+
   const alertasOperacionais = useMemo(() => detalhe?.ocorrencias || [], [detalhe]);
 
   const etapasTimeline = useMemo(() => {
@@ -1004,7 +1064,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="w-[95vw] max-w-[1500px] h-[92vh] flex flex-col gap-0 overflow-hidden p-0 bg-slate-50">
+      <DialogContent showCloseButton={false} className="w-[98vw] max-w-[1680px] h-[95vh] flex flex-col gap-0 overflow-hidden p-0 bg-slate-50">
         <DialogTitle className="sr-only">Relatório Executivo da Operação</DialogTitle>
         <DialogDescription className="sr-only">
           Visão completa da rotina: métricas, checklist diário, evidências e entregas.
@@ -1108,16 +1168,19 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
               {/* Bloco 1 — Métricas */}
               <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
-                <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-slate-50/60 rounded-t-xl">
-                  <Gauge className="w-4 h-4 text-primary" />
+                <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 bg-gradient-to-r from-indigo-50 via-blue-50 to-emerald-50 rounded-t-xl">
+                  <Gauge className="w-4 h-4 text-indigo-600" />
                   <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Métricas Reais da Jornada</h3>
                 </div>
-                <div className="p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
-                  <MetricCard icon={<Clock className="w-3.5 h-3.5" />} label="Agendado" value={metricas.agendado} />
+                <div className="p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2">
+                  <MetricCard icon={<FileText className="w-3.5 h-3.5" />} label="Cliente" value={header.cliente} tone="indigo" />
+                  <MetricCard icon={<Truck className="w-3.5 h-3.5" />} label="OS / OC" value={header.oc ? `${header.osNumero} · ${header.oc}` : header.osNumero} tone="indigo" />
+                  <MetricCard icon={<Clock className="w-3.5 h-3.5" />} label="Agendado" value={metricas.agendado} tone="amber" />
                   <MetricCard
                     icon={<Navigation className="w-3.5 h-3.5" />}
                     label="Chegada real"
                     value={metricas.chegadaReal}
+                    tone="amber"
                     badge={
                       metricas.atrasoMin === null
                         ? null
@@ -1136,17 +1199,18 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                           ? "—"
                           : formatarDuracaoMin(metricas.aguardeMin)
                     }
+                    tone={metricas.aguardandoAtivo ? "amber" : "slate"}
                     badge={metricas.aguardandoAtivo ? { label: "Ao vivo", tone: "emerald" } : null}
                   />
-                  <MetricCard icon={<Package className="w-3.5 h-3.5" />} label="Carregamento" value={metricas.carregamentoMin === null ? "—" : formatarDuracaoMin(metricas.carregamentoMin)} />
-                  <MetricCard icon={<Truck className="w-3.5 h-3.5" />} label="Saída para rota" value={fmtHora(metricas.saidaRota)} />
-                  <MetricCard icon={<CheckCircle2 className="w-3.5 h-3.5" />} label="Encerramento" value={fmtHora(metricas.encerramento)} />
-                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM inicial" value={metricas.kmInicial ?? "—"} />
-                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM final" value={metricas.kmFinal ?? "—"} />
-                  <MetricCard icon={<Gauge className="w-3.5 h-3.5" />} label="KM rodado" value={metricas.kmRodado ?? "—"} />
-                  <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Receita cliente" value={fmtBRL(metricas.receita)} tone="blue" />
+                  <MetricCard icon={<Package className="w-3.5 h-3.5" />} label="Carregamento" value={metricas.carregamentoMin === null ? "—" : formatarDuracaoMin(metricas.carregamentoMin)} tone="amber" />
+                  <MetricCard icon={<Truck className="w-3.5 h-3.5" />} label="Saída para rota" value={fmtHora(metricas.saidaRota)} tone="blue" />
+                  <MetricCard icon={<CheckCircle2 className="w-3.5 h-3.5" />} label="Encerramento" value={fmtHora(metricas.encerramento)} tone="amber" />
+                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM inicial" value={metricas.kmInicial ?? "—"} tone="blue" />
+                  <MetricCard icon={<MapPin className="w-3.5 h-3.5" />} label="KM final" value={metricas.kmFinal ?? "—"} tone="blue" />
+                  <MetricCard icon={<Gauge className="w-3.5 h-3.5" />} label="KM rodado" value={metricas.kmRodado ?? "—"} tone="blue" />
+                  <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Receita cliente" value={fmtBRL(metricas.receita)} tone="emerald" />
                   <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Repasse prestador" value={fmtBRL(metricas.repasse)} tone="emerald" />
-                  <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Margem" value={fmtBRL(metricas.margem)} tone={metricas.margem >= 0 ? "slate" : "rose"} />
+                  <MetricCard icon={<Wallet className="w-3.5 h-3.5" />} label="Margem" value={fmtBRL(metricas.margem)} tone={metricas.margem >= 0 ? "emerald" : "rose"} />
                 </div>
               </section>
 
@@ -1154,8 +1218,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
               <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
                 <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/60 rounded-t-xl">
                   <div className="flex items-center gap-2">
-                    <History className="w-4 h-4 text-primary" />
-                    <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Linha do Tempo da Operação</h3>
+                    <History className="w-4 h-4 text-indigo-600" />
+                    <div>
+                      <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Linha do Tempo da Operação</h3>
+                      <p className="text-[9px] font-semibold text-slate-400">Linha do Tempo Cronológica em Tempo Real</p>
+                    </div>
                   </div>
                   <span className="text-[10px] font-bold text-slate-500">
                     {etapasTimeline.filter((e) => e.status === "concluido").length}/{etapasTimeline.length} etapas concluídas
@@ -1276,71 +1343,106 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                 </div>
               </section>
 
-              {/* Painel dedicado — Foto do Veículo Carregado / Carga */}
+              {/* Ponto de Carregamento (CD) • Origem — endereço + fotos de chegada/carga */}
               <section className="rounded-xl border-2 border-sky-200 bg-white shadow-sm">
-                <div className="px-4 py-2.5 border-b border-sky-100 flex items-center justify-between gap-2 bg-sky-50/70 rounded-t-xl">
+                <div className="px-4 py-2.5 border-b border-sky-100 flex items-center justify-between gap-2 bg-gradient-to-r from-sky-50 to-indigo-50 rounded-t-xl">
                   <div className="flex items-center gap-2">
-                    <Camera className="w-4 h-4 text-sky-700" />
-                    <h3 className="text-[12px] font-black uppercase text-slate-800 tracking-wide">
-                      Foto do Veículo Carregado / Carga
-                    </h3>
+                    <MapPin className="w-4 h-4 text-sky-700" />
+                    <div>
+                      <h3 className="text-[12px] font-black uppercase text-slate-800 tracking-wide">
+                        Ponto de Carregamento (CD) • Origem
+                      </h3>
+                      {pontoOrigem?.rotulo && (
+                        <p className="text-[9px] font-semibold text-sky-700">{pontoOrigem.rotulo}</p>
+                      )}
+                    </div>
                   </div>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black ${
-                      fotosCarga.length > 0
-                        ? "bg-emerald-100 text-emerald-700"
-                        : "bg-amber-100 text-amber-800"
-                    }`}
-                  >
-                    {fotosCarga.length > 0
-                      ? `Registrada às ${fmtHora(fotosCarga.find((f) => f.dataHora)?.dataHora)}`
-                      : "Aguardando envio do motorista"}
+                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-600 px-2.5 py-0.5 text-[10px] font-black uppercase text-white">
+                    Origem
                   </span>
                 </div>
-                <div className="p-3">
-                  {fotosCarga.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-sky-200 bg-sky-50/40 py-8 text-center">
-                      <Camera className="h-7 w-7 text-sky-300" />
-                      <p className="text-[11px] font-black uppercase text-sky-700">Aguardando envio do motorista</p>
-                      <p className="text-[10px] text-slate-500">
-                        A foto do veículo carregado/carga enviada pelo App na origem aparecerá aqui.
+                <div className="p-3 space-y-3">
+                  <div className="rounded-lg border border-sky-100 bg-sky-50/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[9px] font-black uppercase text-sky-700">Endereço de carregamento</p>
+                      <p className="text-[12px] font-semibold text-slate-800 mt-0.5 flex items-start gap-1">
+                        <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-sky-600" /> {origemEndereco}
                       </p>
                     </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                      {fotosCarga.map((foto) => (
-                        <div key={foto.url} className="group overflow-hidden rounded-xl border border-sky-200 bg-sky-50/30 shadow-sm">
-                          <button
-                            type="button"
-                            onClick={() => setLightboxUrl(foto.url)}
-                            className="relative block w-full"
-                            title="Ampliar foto do veículo carregado / carga"
-                          >
-                            <img
-                              src={foto.url}
-                              alt={foto.label || "Foto do Veículo Carregado / Carga"}
-                              className="h-40 w-full object-cover transition group-hover:opacity-85"
-                              loading="lazy"
-                            />
-                            <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-black/60 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                              <Maximize2 className="w-3 h-3" /> Ampliar
-                            </span>
-                            <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-2 py-1 text-[9px] font-semibold text-white">
-                              {foto.label || "Foto do Veículo Carregado / Carga"}
-                            </span>
-                          </button>
-                          <div className="flex items-center justify-between gap-2 px-2 py-1.5">
-                            <span className="text-[10px] font-bold text-slate-600">
-                              {foto.dataHora ? `Capturada às ${fmtHora(foto.dataHora)}` : "Horário não informado"}
-                            </span>
-                            {foto.dataHora && (
-                              <span className="text-[9px] text-slate-400">{fmtDataHora(foto.dataHora)}</span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+                    {pontoOrigem && (
+                      <div className="shrink-0 sm:text-right">
+                        <p className="text-[9px] font-black uppercase text-slate-400">Chegada / Baixa</p>
+                        <p className="text-[11px] font-bold text-slate-700">{fmtDataHora(pontoOrigem.dataHora)}</p>
+                        <span
+                          className={`inline-block mt-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                            pontoOrigem.statusConcluido
+                              ? "bg-emerald-100 text-emerald-700 border-emerald-200"
+                              : "bg-amber-100 text-amber-700 border-amber-200"
+                          }`}
+                        >
+                          {pontoOrigem.statusLabel}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <p className="text-[10px] font-black uppercase text-sky-700 flex items-center gap-1">
+                        <Camera className="w-3.5 h-3.5" /> Fotos de chegada no CD e carregamento / veículo carregado
+                      </p>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                          fotosCd.length > 0 ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {fotosCd.length > 0 ? `${fotosCd.length} foto(s)` : "Aguardando envio do motorista"}
+                      </span>
                     </div>
-                  )}
+                    {fotosCd.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-sky-200 bg-sky-50/40 py-6 text-center">
+                        <Camera className="h-6 w-6 text-sky-300" />
+                        <p className="text-[11px] font-black uppercase text-sky-700">Aguardando envio do motorista</p>
+                        <p className="text-[10px] text-slate-500">
+                          Fotos de chegada no CD e do veículo carregado/carga enviadas pelo App aparecerão aqui.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                        {fotosCd.map((foto) => (
+                          <div key={foto.url} className="group overflow-hidden rounded-xl border border-sky-200 bg-sky-50/30 shadow-sm">
+                            <button
+                              type="button"
+                              onClick={() => setLightboxUrl(foto.url)}
+                              className="relative block w-full"
+                              title={`Ampliar: ${foto.label || "Foto do CD"}`}
+                            >
+                              <img
+                                src={foto.url}
+                                alt={foto.label || "Foto do Veículo Carregado / Carga"}
+                                className="h-36 w-full object-cover transition group-hover:opacity-85"
+                                loading="lazy"
+                              />
+                              <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-black/60 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                <Maximize2 className="w-3 h-3" /> Ampliar
+                              </span>
+                              <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-2 py-1 text-[9px] font-semibold text-white">
+                                {foto.label || "Foto do Veículo Carregado / Carga"}
+                              </span>
+                            </button>
+                            <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                              <span className="text-[10px] font-bold text-slate-600">
+                                {foto.dataHora ? `Capturada às ${fmtHora(foto.dataHora)}` : "Foto do CD / Carga"}
+                              </span>
+                              {foto.dataHora && (
+                                <span className="text-[9px] text-slate-400">{fmtDataHora(foto.dataHora)}</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </section>
 
@@ -1351,13 +1453,13 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                     <Package className="w-4 h-4 text-primary" />
                     <h3 className="text-[12px] font-black uppercase text-slate-700 tracking-wide">Entregas, Material, Canhotos &amp; Devoluções</h3>
                   </div>
-                  <span className="text-[10px] font-bold text-slate-500">{pontos.length} parada(s)</span>
+                  <span className="text-[10px] font-bold text-slate-500">{paradasEntrega.length} parada(s)</span>
                 </div>
                 <div className="p-3 space-y-2">
-                  {pontos.length === 0 ? (
+                  {paradasEntrega.length === 0 ? (
                     <p className="text-xs text-slate-500 font-medium py-3 text-center">Nenhuma parada de entrega registrada para esta operação.</p>
                   ) : (
-                    pontos.map((p) => {
+                    paradasEntrega.map((p, idxParada) => {
                       const fotosMercadoria = p.evidencia.filter((e) => /entrega|coleta|mercador|chegada/i.test(e.label));
                       const canhotos = p.evidencia.filter((e) => /canhoto/i.test(e.label));
                       const assinaturas = p.evidencia.filter((e) => /assinatura/i.test(e.label));
@@ -1401,11 +1503,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                         fotosDevolucao.length > 0;
 
                       return (
-                        <div key={`${p.sequencia}-${p.rotulo}`} className="rounded-lg border border-slate-200 p-3">
+                        <div key={`${p.tipo}-${idxParada}-${p.rotulo}`} className="rounded-lg border border-slate-200 p-3">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-[10px] font-black bg-[#3B1E6D] text-white px-1.5 py-0.5 rounded">{String(p.sequencia).padStart(2, "0")}</span>
+                                <span className="text-[10px] font-black bg-[#3B1E6D] text-white px-2 py-0.5 rounded">{idxParada + 1}.</span>
                                 <span className="text-[12px] font-black text-slate-800">{p.rotulo}</span>
                                 <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${p.statusConcluido ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"}`}>
                                   {p.statusLabel}
@@ -1448,7 +1550,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                           {temEvidencias && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-2">
                               <FotoGrupo
-                                titulo="Foto da Entrega"
+                                titulo="Foto da Entrega / Local"
                                 icon={<Camera className="w-3 h-3" />}
                                 fotos={fotosMercadoria}
                                 onPreview={setLightboxUrl}
@@ -1475,7 +1577,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                               {assinaturas.length > 0 && (
                                 <div className="rounded-md bg-white border border-sky-200 p-2">
                                   <p className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-sky-800">
-                                    <CheckCircle2 className="w-3 h-3" /> Assinatura Digital
+                                    <CheckCircle2 className="w-3 h-3" /> Assinatura Digital do Recebedor
                                   </p>
                                   <div className="flex flex-wrap gap-1.5 mt-1.5">
                                     {assinaturas.map((f) => (
@@ -1732,27 +1834,55 @@ function MetricCard({
   label: string;
   value: React.ReactNode;
   badge?: { label: string; tone: "rose" | "emerald" } | null;
-  tone?: "blue" | "emerald" | "rose" | "slate";
+  tone?: "indigo" | "blue" | "emerald" | "amber" | "rose" | "slate";
 }) {
-  const toneClass =
-    tone === "blue"
-      ? "text-blue-700"
-      : tone === "emerald"
-        ? "text-emerald-700"
-        : tone === "rose"
-          ? "text-rose-700"
-          : "text-slate-800";
+  const boxClass =
+    tone === "indigo"
+      ? "border-indigo-200 bg-indigo-50/80"
+      : tone === "blue"
+        ? "border-blue-200 bg-blue-50/80"
+        : tone === "emerald"
+          ? "border-emerald-200 bg-emerald-50/80"
+          : tone === "amber"
+            ? "border-amber-200 bg-amber-50/80"
+            : tone === "rose"
+              ? "border-rose-200 bg-rose-50/80"
+              : "border-slate-200 bg-slate-50/70";
+  const labelClass =
+    tone === "indigo"
+      ? "text-indigo-600"
+      : tone === "blue"
+        ? "text-blue-600"
+        : tone === "emerald"
+          ? "text-emerald-600"
+          : tone === "amber"
+            ? "text-amber-700"
+            : tone === "rose"
+              ? "text-rose-600"
+              : "text-slate-400";
+  const valueClass =
+    tone === "indigo"
+      ? "text-indigo-900"
+      : tone === "blue"
+        ? "text-blue-800"
+        : tone === "emerald"
+          ? "text-emerald-800"
+          : tone === "amber"
+            ? "text-amber-900"
+            : tone === "rose"
+              ? "text-rose-800"
+              : "text-slate-800";
   return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2">
-      <div className="flex items-center gap-1 text-[9px] font-bold uppercase text-slate-400">
+    <div className={`rounded-lg border p-2 shadow-sm ${boxClass}`}>
+      <div className={`flex items-center gap-1 text-[9px] font-black uppercase ${labelClass}`}>
         {icon}
         <span className="truncate">{label}</span>
       </div>
-      <p className={`text-[14px] font-black leading-tight mt-0.5 ${toneClass}`}>{value}</p>
+      <p className={`text-[14px] font-black leading-tight mt-0.5 ${valueClass}`}>{value}</p>
       {badge && (
         <span
           className={`inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
-            badge.tone === "rose" ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"
+            badge.tone === "rose" ? "bg-rose-600 text-white" : "bg-emerald-600 text-white"
           }`}
         >
           {badge.label}

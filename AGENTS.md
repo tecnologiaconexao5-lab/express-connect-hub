@@ -1,5 +1,44 @@
 ﻿# Summary
 
+## MISSÃO AJUSTES-CIRURGICOS-TMS-2 — Prestadores: A–Z/cache, CNH, veículo, prontuário, permissões auto-save, perfil visual, disponibilidade/rodízio e avaliação situacional (2026-12-16)
+
+**Status:** ✅ Concluída. `npx tsc --noEmit` 0 erros · `npm run build` ok · testes alvo **117/117** · migration `20261216000001_prestadores_cnh_veiculos_carroceria.sql` aplicada via `scripts/_apply_prestadores_cnh_veiculos.cjs --apply`.
+
+### Entregas
+1. **Lista A–Z + instantâneo**: `PrestadoresLista` ordena por `nome_completo` e `localeCompare('pt-BR', { sensitivity: 'base' })` (seletor `Nome (A–Z)` / `Mais recentes`), usa cache em memória (`prestadoresCache.ts`) atualizado no save; `CadastrosPrestadores` limpa `?status=` ao voltar e suporta `/novo`; INSERT de `prestadores` com retry progressivo removendo colunas inexistentes; persiste veículos, preferências e disponibilidade no primeiro save.
+2. **CNH**: campo `RNTRC` substituído por `CNH` (`Nº da CNH`) com ANTT ao lado; `dbMappers` mapeia `cnh` com fallback para `rntrc`/metadata (App) e migration adiciona `prestadores.cnh`.
+3. **Veículo**: modal com `Tipo de Carroceria` (9 opções + destaque), combustíveis `Diesel S500`, `Flex (Álcool / Gasolina)`, `GNV`, `Elétrico / Híbrido` (além dos existentes), Tipo de Carga `Térmico`, badge de rodízio SP pela placa (`rodizioSP.ts`) e persistência das novas colunas.
+4. **Financeiro**: `Diária` adicionada em Periodicidade.
+5. **Ocorrências/Prontuário**: consulta unificada `ocorrencias` + `prestador_ocorrencias` por `prestador_id`/`motorista_id`, atualização após salvar e exibição em linha do tempo (data/hora, origem App/Torre/Cadastro, gravidade, status e descrição).
+6. **Permissões**: e-mail habilitado em `/novo`; `Criar / Vincular Conta` salva o prestador automaticamente e já cria/vincular a conta gerando a senha numérica de 6 dígitos.
+7. **Perfil**: 8 modalidades preferenciais; restrições operacionais visuais (dias Seg–Dom + 6 checkboxes + particularidades) gravando JSON estruturado.
+8. **Disponibilidade/Avaliação**: atalhos `Seg–Sex`, `Seg–Sáb` e `Seg–Dom`; alerta de Rodízio SP por placa; `+ Registrar Avaliação Situacional` com modal (Nota Geral, Pontualidade, Apresentação, Cuidado com Carga, Parecer, Recomendação) salvando em `portal_avaliacoes` e atualizando o resumo do topo.
+9. **Validação**: `npx tsc --noEmit` 0; `npm run build` ok; testes 117/117.
+
+### Arquivos
+- `src/components/prestadores/PrestadoresLista.tsx` · `PrestadorDetalhe.tsx` · `types.ts` · `src/lib/dbMappers.ts` · `src/lib/talentResumo.ts` · `src/helpers/veiculoPayload.ts` · `src/pages/CadastrosPrestadores.tsx`
+- `src/lib/prestadoresCache.ts` (NOVO)
+- `supabase/migrations/20261216000001_prestadores_cnh_veiculos_carroceria.sql` (NOVA, APLICADA) · `scripts/_apply_prestadores_cnh_veiculos.cjs` (NOVO)
+
+---
+
+## MISSÃO PROMPT1-TMS-WEB — Relatório Executivo tela cheia/fotos por parada, reordenação planilha, Copiar Rota & KM, rodízio SP e edição em aguardando_aceite (2026-12-16)
+
+**Status:** ✅ Concluída. `npx tsc --noEmit` 0 erros · `npm run build` ok · testes alvo **56/56** · migration `20261216000000_fix_transicao_status_alocacao.sql` aplicada via `scripts/_apply_fix_transicao_status_alocacao.cjs --apply`.
+
+### Entregas
+1. **Edição em `aguardando_aceite`**: `atualizarAlocacao` só valida transição quando o status muda e omite `status` do UPDATE quando igual ao atual (fallback sem status se o banco reclamar); `EscalaLista` também não envia `status` inalterado; migration cria `f_validar_transicao_status_alocacao` + trigger `trg_validar_transicao_status_alocacao` com `WHEN (OLD.status IS DISTINCT FROM NEW.status)` e guarda de mesmo status.
+2. **Copiar Rota & KM (WhatsApp)**: novo `src/lib/rotaWhatsApp.ts` (cabeçalho, origem, paradas numeradas com endereço/NF/volumes, resumo com KM total e tempo médio). Botão com feedback "Copiado!" no rodapé do modal Gerenciar Alocação e no topo/rodapé da aba Roteiro & Paradas.
+3. **Relatório Executivo**: `DossieOperacaoDedicadaModal` em `w-[98vw] max-w-[1680px] h-[95vh]`, cards coloridos por categoria, seção "Linha do Tempo da Operação", origem como "Ponto de Carregamento (CD) • Origem" sem numeração e entregas `1., 2., 3.`; fotos de chegada/carga dentro do cartão do CD e fotos/canhoto/assinatura/devolução dentro de cada parada (lightbox preservado).
+4. **Roteirização/planilha**: reordenação por ↑/↓ e seletor de posição com renumeração; badge `Roteirizada` / `Sequência Manual (Não Roteirizada)`; opções `Otimizar Menor Rota`, `Manter Ordem da Planilha` e `Incluir Retorno ao CD`; `KM Total Estimado` e `Tempo Médio de Rota` na barra de resumo sincronizados com o KM total; novo `src/lib/rodizioSP.ts` e alerta visual de rodízio SP no modal ao escalar placa em dia restrito.
+
+### Arquivos
+- `src/services/escala/escalaService.ts` · `src/components/operacao/EscalaLista.tsx` · `src/components/operacao/RoteiroParadasTab.tsx` · `src/components/operacao/ImportadorRotaInteligente.tsx` · `src/components/operacao/DossieOperacaoDedicadaModal.tsx` · `src/services/operacao/romaneioImportService.ts`
+- `src/lib/rotaWhatsApp.ts` (NOVO) · `src/lib/rodizioSP.ts` (NOVO)
+- `supabase/migrations/20261216000000_fix_transicao_status_alocacao.sql` (NOVA, APLICADA) · `scripts/_apply_fix_transicao_status_alocacao.cjs` (NOVO)
+
+---
+
 ## MISSÃO FIX-UPDATED_AT-RLS-NAV-TABELA (2026-12-14)
 
 **Status:** ✅ Concluída (código + migration aplicada + prova funcional). `npx tsc --noEmit` 0 erros · `npm run build` ok (2m15s) · testes escala/roteiros **83/83** · migration `20261214000001_updated_at_seguro_rls_realtime_fix.sql` aplicada via `scripts/_apply_updated_at_rls_fix.cjs --apply` (13/13 verificações). Prova em transação: INSERT/UPDATE em `enderecos_clientes` e INSERT em `alocacoes_escala` sem erro de trigger, `ALOC-20261214-0002` gerado e `ordens_servico` **99→99** (nenhuma OS criada). Payload de favoritos aprovado: `{"ok":true,"endereco":"RUA TESTE FAVORITO/100"}` · `ROLLBACK — dry-run concluido (nada alterado)`.

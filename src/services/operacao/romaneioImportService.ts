@@ -837,6 +837,26 @@ export function ordenarParadasVizinhoMaisProximo(
 }
 
 /**
+ * KM estimado da última parada de volta até o CD/Origem (quando habilitado o
+ * "Incluir Retorno ao CD"). Retorna 0 se não houver coordenadas suficientes.
+ */
+export function calcularKmRetornoAteOrigem(
+  paradas: RomaneioParada[],
+  origem?: PontoOrigemRoteirizacao | null,
+): number {
+  if (!paradas.length || !origem) return 0;
+  const ultimaComCoord = [...paradas].reverse().find((p) => coordsDaParada(p));
+  if (!ultimaComCoord) return 0;
+  const latOrigem = Number(origem.latitude);
+  const lngOrigem = Number(origem.longitude);
+  if (!temCoordenadaValida(latOrigem, lngOrigem)) return 0;
+  const destino = coordsDaParada(ultimaComCoord);
+  if (!destino) return 0;
+  const km = calcularDistanciaHaversine(destino.lat, destino.lng, latOrigem, lngOrigem);
+  return km > 0 ? Math.round(km * TORTUOSIDADE_URBANA * 10) / 10 : 0;
+}
+
+/**
  * Auto-roteirização: geocodifica os endereços (quando faltam coordenadas),
  * ordena por vizinho mais próximo a partir da Origem do Cliente e devolve o
  * KM Total da rota preenchido.

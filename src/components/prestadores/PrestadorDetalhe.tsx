@@ -41,8 +41,8 @@ import {
   type RelatorioIA,
 } from "@/services/documentos/documentosMetadataService";
 import ContratoPrestadorModal from "./ContratoPrestadorModal";
-import { toPrestadorInsert, toPrestadorUpdate, sanitizePrestadorPayload } from "@/lib/dbMappers";
-import { formatarDataBR } from "@/lib/formatDates";
+import { toPrestadorInsert, toPrestadorUpdate, sanitizePrestadorPayload, fromPrestadorRow, type PrestadorRow } from "@/lib/dbMappers";
+import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
 import { sanitizeVeiculoPayload, camposTipoVeiculo } from "@/helpers/veiculoPayload";
 import { buscarCEP } from "@/services/cepService";
 import { MODALIDADE_LABEL } from "@/lib/talentResumo";
@@ -65,6 +65,8 @@ import { gerirAcessoPrestador, type AcaoGestaoAcessoPrestador } from "@/services
 import { AprovarPrestadorModal } from "./AprovarPrestadorModal";
 import { ehSenhaNumerica6, gerarSenhaNumerica6 } from "@/lib/senhaPrestador";
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
+import { ultimoDigitoPlaca, RODIZIO_SP_DIGITOS } from "@/lib/rodizioSP";
+import { upsertPrestadorCache } from "@/lib/prestadoresCache";
 
 const BUCKET_PRESTADORES = "documentos_prestadores";
 const DRAFT_KEY = "conexao_prestador_draft";
@@ -86,7 +88,7 @@ interface Props {
 /** Serializable form fields only; uploaded files, passwords, and tokens are excluded. */
 const DRAFT_FIELDS: readonly (keyof Prestador)[] = [
   "nomeCompleto", "nomeFantasia", "cpfCnpj", "rgIe", "dataNascimento",
-  "telefone", "whatsapp", "email", "rntrc", "antt",
+  "telefone", "whatsapp", "email", "cnh", "rntrc", "antt",
   "tipoParceiro", "status", "liberadoApp",
   "regiaoPrincipal", "origemCadastro", "indicacao", "disponibilidade",
   "turnosPreferenciais", "restricoesOperacionais",
@@ -226,7 +228,147 @@ const documentoAcoesFallback = (
   historico: [],
 });
 
-const MODALIDADES_TALENT = ["esporadico", "contrato", "rota_fixa"] as const;
+const MODALIDADES_TALENT = [
+  "esporadico",
+  "contrato",
+  "rota_fixa",
+  "dedicado_exclusivo",
+  "transferencia_viagem",
+  "distribuicao_urbana",
+  "carga_fracionada",
+  "entrega_expressa_moto",
+] as const;
+
+const TIPOS_CARROCERIA_VEICULO: Array<{ value: string; label: string }> = [
+  { value: "bau", label: "Baú Fechado" },
+  { value: "bau_refrigerado", label: "Baú Frigorífico" },
+  { value: "bau_isotermico", label: "Baú Térmico / Isotérmico" },
+  { value: "sider", label: "Sider" },
+  { value: "grade_baixa", label: "Grade Baixa" },
+  { value: "plataforma", label: "Plataforma / Prancha" },
+  { value: "carroceria_aberta", label: "Carroceria Aberta" },
+  { value: "furgao", label: "Utilitário / Furgão" },
+  { value: "cacamba", label: "Caçamba" },
+  { value: "outro", label: "Outro / Não especificado" },
+];
+
+const OPCOES_COMBUSTIVEL_VEICULO: Array<{ value: string; label: string }> = [
+  { value: "diesel", label: "Diesel S10" },
+  { value: "diesel_s500", label: "Diesel S500" },
+  { value: "gasolina", label: "Gasolina Comum" },
+  { value: "etanol", label: "Etanol Hidratado" },
+  { value: "flex", label: "Flex (Álcool / Gasolina)" },
+  { value: "gnv", label: "GNV" },
+  { value: "eletrico_hibrido", label: "Elétrico / Híbrido" },
+];
+
+const OPCOES_TIPO_CARGA_VEICULO: Array<{ value: string; label: string }> = [
+  { value: "seco", label: "Seco" },
+  { value: "refrigerado", label: "Refrigerado" },
+  { value: "congelado", label: "Congelado" },
+  { value: "termico", label: "Térmico" },
+  { value: "misto", label: "Misto" },
+];
+
+const DIAS_RESTRICAO_CHIPS = [
+  { value: "seg", label: "Seg" },
+  { value: "ter", label: "Ter" },
+  { value: "qua", label: "Qua" },
+  { value: "qui", label: "Qui" },
+  { value: "sex", label: "Sex" },
+  { value: "sab", label: "Sáb" },
+  { value: "dom", label: "Dom" },
+];
+
+const RESTRICOES_FLAGS_CHIPS = [
+  { key: "nao_aceita_carga_perigosa", label: "Não carrega carga perigosa" },
+  { key: "nao_entra_area_risco", label: "Não entra em área de risco" },
+  { key: "nao_faz_descarga_manual", label: "Não faz descarga manual / sem ajudante" },
+  { key: "exige_agendamento_previo", label: "Exige agendamento prévio" },
+  { key: "apenas_carga_paletizada", label: "Apenas carga paletizada" },
+  { key: "nao_roda_noturno", label: "Não roda noturno" },
+] as const;
+
+const AVALIACAO_RAPIDA_VAZIA = {
+  notaGeral: 5,
+  pontualidade: 5,
+  apresentacao: 5,
+  cuidadoCarga: 5,
+  parecer: "",
+  recomendacao: "Recomendado",
+};
+
+function parseRestricoesJson(texto: string | null | undefined): Record<string, unknown> {
+  const raw = String(texto || "").trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function derivarOrigemOcorrencia(o: Record<string, unknown>): "App" | "Torre" | "Cadastro" {
+  const meta = (o.metadata || {}) as Record<string, unknown>;
+  const bruto = String(
+    meta.origem ||
+      meta.source ||
+      meta.registrado_por ||
+      o.origem ||
+      o.source ||
+      o.registrado_por ||
+      o._fonte_tabela ||
+      "",
+  ).toLowerCase();
+  if (bruto.includes("app") || bruto.includes("motorista")) return "App";
+  if (bruto.includes("torre")) return "Torre";
+  if (bruto.includes("cadastro") || bruto.includes("manual") || bruto.includes("prestador")) return "Cadastro";
+  if (String(o._fonte_tabela || "") === "prestador_ocorrencias") return "Cadastro";
+  return "Cadastro";
+}
+
+function extrairColunaInexistente(mensagem?: string | null, detalhe?: string | null): string | null {
+  const texto = `${String(mensagem || "")} ${String(detalhe || "")}`;
+  const m =
+    texto.match(/Could not find the '([^']+)' column/i) ||
+    texto.match(/column "?([a-zA-Z0-9_]+)"? of relation/i) ||
+    texto.match(/(?:column|coluna)\s+(?:[a-zA-Z0-9_]+\.)?["']?([a-zA-Z0-9_]+)["']?\s+does not exist/i) ||
+    texto.match(/'([^']+)' column/i);
+  return m ? m[1] : null;
+}
+
+interface RetornoInsertTabela {
+  data: Record<string, unknown>[] | null;
+  error: { message?: string; details?: string | null; code?: string } | null;
+}
+
+async function insertComRetryColunasOpcionais(
+  tabela: string,
+  payloadInicial: Record<string, unknown>,
+  maxTentativas = 12,
+): Promise<RetornoInsertTabela> {
+  let payload = { ...payloadInicial };
+  let ultimoErro: RetornoInsertTabela["error"] = null;
+  for (let tentativa = 0; tentativa < maxTentativas; tentativa++) {
+    const resultado = await supabase.from(tabela).insert([payload]).select();
+    if (!resultado.error) {
+      return { data: (resultado.data || []) as Record<string, unknown>[], error: null };
+    }
+    ultimoErro = resultado.error;
+    const coluna = extrairColunaInexistente(resultado.error.message, resultado.error.details);
+    if (!coluna || !Object.prototype.hasOwnProperty.call(payload, coluna)) {
+      return { data: null, error: ultimoErro };
+    }
+    console.warn(`[${tabela}] coluna opcional inexistente removida do payload: ${coluna}`);
+    const copia = { ...payload };
+    delete copia[coluna];
+    payload = copia;
+  }
+  return { data: null, error: ultimoErro };
+}
 
 interface PerfilTalentoForm {
   modalidadePreferencial: string[];
@@ -253,6 +395,77 @@ interface AvaliacaoTalentItem {
   pontuacao: number | null;
   analise: unknown;
   createdAt: string;
+  origemRapida?: boolean;
+  notaGeral?: number;
+  pontualidade?: number;
+  apresentacao?: number;
+  cuidadoCarga?: number;
+  parecer?: string;
+  recomendacao?: string;
+}
+
+async function buscarAvaliacoesSituacionaisPrestador(prestadorId: string): Promise<AvaliacaoTalentItem[]> {
+  const [avaliacoesRes, portalRes] = await Promise.all([
+    supabase
+      .from("recrutamento_avaliacoes")
+      .select("*, recrutamento_cenarios(titulo, descricao_situacao, competencia_alvo)")
+      .eq("prestador_id", prestadorId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("portal_avaliacoes")
+      .select("*")
+      .eq("prestador_id", prestadorId)
+      .order("created_at", { ascending: false }),
+  ]);
+
+  const avaliacoesRows = (avaliacoesRes.data as Record<string, unknown>[]) || [];
+  const itens: AvaliacaoTalentItem[] = avaliacoesRows.map((row) => {
+    const cenario = (row.recrutamento_cenarios || {}) as Record<string, unknown>;
+    return {
+      id: String(row.id),
+      cenarioTitulo: String(cenario.titulo || "Cenário situacional"),
+      competencia: String(cenario.competencia_alvo || ""),
+      descricaoSituacao: String(cenario.descricao_situacao || ""),
+      resposta: String(row.resposta_candidato || ""),
+      pontuacao: row.pontuacao === null || row.pontuacao === undefined ? null : Number(row.pontuacao),
+      analise: row.analise_ia_jsonb ?? null,
+      createdAt: String(row.created_at || ""),
+    };
+  });
+
+  const portalRows = (portalRes.data as Record<string, unknown>[]) || [];
+  for (const row of portalRows) {
+    const meta = (row.metadata || {}) as Record<string, unknown>;
+    const ehAvaliacaoRapida =
+      String(row.canal || "") === "avaliacao_situacional" ||
+      String(meta.tipo || "") === "avaliacao_situacional";
+    if (!ehAvaliacaoRapida) continue;
+    const rap = (meta.avaliacao_rapida || {}) as Record<string, unknown>;
+    const notaGeral = Number(rap.nota_geral ?? row.nota) || 0;
+    itens.push({
+      id: String(row.id),
+      cenarioTitulo: "Avaliação Situacional Rápida",
+      competencia: "Avaliação Geral",
+      descricaoSituacao: "",
+      resposta: String(meta.parecer || row.comentario || ""),
+      pontuacao: notaGeral > 0 ? Math.min(10, notaGeral * 2) : null,
+      analise: null,
+      createdAt: String(row.created_at || ""),
+      origemRapida: true,
+      notaGeral,
+      pontualidade: Number(rap.pontualidade) || undefined,
+      apresentacao: Number(rap.apresentacao) || undefined,
+      cuidadoCarga: Number(rap.cuidado_carga) || undefined,
+      parecer: String(meta.parecer || row.comentario || ""),
+      recomendacao: String(meta.recomendacao || ""),
+    });
+  }
+
+  return itens.sort((a, b) => {
+    const da = new Date(a.createdAt).getTime() || 0;
+    const db = new Date(b.createdAt).getTime() || 0;
+    return db - da;
+  });
 }
 
 interface TreinamentoTalentItem {
@@ -405,8 +618,12 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     return () => { ativo = false; };
   }, [p.id]);
 
-  const executarAcaoAcesso = async (acao: Exclude<AcaoGestaoAcessoPrestador, "consultar">) => {
-    if (!p.id) {
+  const executarAcaoAcesso = async (
+    acao: Exclude<AcaoGestaoAcessoPrestador, "consultar">,
+    prestadorIdOverride?: string,
+  ) => {
+    const prestadorIdAlvo = prestadorIdOverride || p.id;
+    if (!prestadorIdAlvo) {
       toast.error("Salve o cadastro do prestador antes de gerenciar o acesso.");
       return;
     }
@@ -424,7 +641,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     try {
       const resultado = await gerirAcessoPrestador({
         acao,
-        prestadorId: p.id,
+        prestadorId: prestadorIdAlvo,
         email: emailAcesso.trim(),
       });
       setEmailAcesso(resultado.email || emailAcesso.trim());
@@ -590,6 +807,10 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   const [loadingTalento, setLoadingTalento] = useState(false);
   const [salvandoPerfilTalento, setSalvandoPerfilTalento] = useState(false);
   const [salvandoDisponibilidade, setSalvandoDisponibilidade] = useState(false);
+  const [modalAvaliacaoRapidaOpen, setModalAvaliacaoRapidaOpen] = useState(false);
+  const [salvandoAvaliacaoRapida, setSalvandoAvaliacaoRapida] = useState(false);
+  const [avaliacaoRapida, setAvaliacaoRapida] = useState({ ...AVALIACAO_RAPIDA_VAZIA });
+  const [salvandoParaAcesso, setSalvandoParaAcesso] = useState(false);
 
   // Carregar documentos do banco ao abrir prestador existente
   useEffect(() => {
@@ -713,7 +934,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     const carregarTalento = async () => {
       setLoadingTalento(true);
       try {
-        const [perfilRes, dispoRes, avaliacoesRes, treinamentosRes, candidatoRes] = await Promise.all([
+        const [perfilRes, dispoRes, avaliacoesSituacionais, treinamentosRes, candidatoRes] = await Promise.all([
           supabase
             .from("prestador_perfil_talento")
             .select("*")
@@ -724,11 +945,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
             .select("*")
             .eq("prestador_id", p.id)
             .order("dia_semana", { ascending: true }),
-          supabase
-            .from("recrutamento_avaliacoes")
-            .select("*, recrutamento_cenarios(titulo, descricao_situacao, competencia_alvo)")
-            .eq("prestador_id", p.id)
-            .order("created_at", { ascending: false }),
+          buscarAvaliacoesSituacionaisPrestador(p.id),
           supabase
             .from("prestador_treinamentos")
             .select("*")
@@ -779,22 +996,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
           })),
         );
 
-        const avaliacoesRows = (avaliacoesRes.data as Record<string, unknown>[]) || [];
-        setAvaliacoesTalento(
-          avaliacoesRows.map((row) => {
-            const cenario = (row.recrutamento_cenarios || {}) as Record<string, unknown>;
-            return {
-              id: String(row.id),
-              cenarioTitulo: String(cenario.titulo || "Cenário situacional"),
-              competencia: String(cenario.competencia_alvo || ""),
-              descricaoSituacao: String(cenario.descricao_situacao || ""),
-              resposta: String(row.resposta_candidato || ""),
-              pontuacao: row.pontuacao === null || row.pontuacao === undefined ? null : Number(row.pontuacao),
-              analise: row.analise_ia_jsonb ?? null,
-              createdAt: String(row.created_at || ""),
-            };
-          }),
-        );
+        setAvaliacoesTalento(avaliacoesSituacionais);
 
         const treinamentosRows = (treinamentosRes.data as Record<string, unknown>[]) || [];
         setTreinamentosTalento(
@@ -819,6 +1021,44 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     };
   }, [p.id]);
 
+  // === OCORRÊNCIAS (PRONTUÁRIO) — unifica ocorrencias + prestador_ocorrencias por prestador_id/motorista_id ===
+  const carregarOcorrenciasCompletas = useCallback(async () => {
+    if (!p.id) {
+      setOcorrenciasReais([]);
+      return;
+    }
+    const [rOcorrenciasPrestador, rOcorrenciasMotorista, rLegadoPrestador, rLegadoMotorista] = await Promise.all([
+      supabase.from("ocorrencias").select("*").eq("prestador_id", p.id!).order("created_at", { ascending: false }),
+      supabase.from("ocorrencias").select("*").eq("motorista_id", p.id!).order("created_at", { ascending: false }),
+      supabase.from("prestador_ocorrencias").select("*").eq("prestador_id", p.id!).order("created_at", { ascending: false }),
+      supabase.from("prestador_ocorrencias").select("*").eq("motorista_id", p.id!).order("created_at", { ascending: false }),
+    ]);
+    const listas: Array<{ dados: unknown; fonte: string }> = [
+      { dados: rOcorrenciasPrestador.data, fonte: "ocorrencias" },
+      { dados: rOcorrenciasMotorista.data, fonte: "ocorrencias" },
+      { dados: rLegadoPrestador.data, fonte: "prestador_ocorrencias" },
+      { dados: rLegadoMotorista.data, fonte: "prestador_ocorrencias" },
+    ];
+    const mapa = new Map<string, Record<string, unknown>>();
+    for (const { dados, fonte } of listas) {
+      if (!Array.isArray(dados)) continue;
+      for (const item of dados as Record<string, unknown>[]) {
+        const id = String(item.id || "");
+        const chave =
+          id ||
+          `${String(item.tipo || "")}|${String(item.descricao || "")}|${String(item.created_at || item.data || "")}`;
+        if (!chave || mapa.has(chave)) continue;
+        mapa.set(chave, { ...item, _fonte_tabela: fonte });
+      }
+    }
+    const lista = Array.from(mapa.values()).sort((a, b) => {
+      const da = new Date(String(a.created_at || a.data || "")).getTime() || 0;
+      const db = new Date(String(b.created_at || b.data || "")).getTime() || 0;
+      return db - da;
+    });
+    setOcorrenciasReais(lista);
+  }, [p.id]);
+
   // === CARREGAR INDICADORES REAIS DO BANCO ===
   useEffect(() => {
     if (!p.id) return;
@@ -834,19 +1074,12 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
 
       setQtdEntregasReais(totalConcluidas ?? 0);
 
-      // 2. Ocorrências reais do prestador — fonte canônica: tabela `ocorrencias`
-      //    (vínculo real por prestador_id; a tabela legada de ocorrências está vazia)
-      const { data: ocorrenciasData } = await supabase
-        .from("ocorrencias")
-        .select("*")
-        .eq("prestador_id", p.id!)
-        .order("created_at", { ascending: false });
-
-      setOcorrenciasReais(ocorrenciasData || []);
+      // 2. Ocorrências reais do prestador — todas as fontes/vínculos
+      await carregarOcorrenciasCompletas();
     };
 
-    carregarIndicadores();
-  }, [p.id]);
+    void carregarIndicadores();
+  }, [p.id, carregarOcorrenciasCompletas]);
 
   useEffect(() => {
     let ativo = true;
@@ -1219,30 +1452,35 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     const newVeiculo: VeiculoPrestador = {
       id: veiculoData.id || `temp_${Date.now()}`,
       tipoVeiculo: veiculoData.tipoVeiculo || "outro",
-      subcategoria: "outro",
-      tipoCarroceria: "outro",
-      classificacaoTermica: "seco",
+      subcategoria: veiculoData.subcategoria || "outro",
+      tipoCarroceria: veiculoData.tipoCarroceria || "outro",
+      classificacaoTermica: veiculoData.classificacaoTermica || "seco",
       placa: veiculoData.placa || "",
       renavam: veiculoData.renavam || "",
       marca: veiculoData.marca || "",
       modelo: veiculoData.modelo || "",
       ano: veiculoData.ano || 2024,
-      cor: "",
+      cor: veiculoData.cor || "",
       capacidadeKg: veiculoData.capacidadeKg || 0,
       capacidadeM3: veiculoData.capacidadeM3 || 0,
       mediaConsumoKmPorL: veiculoData.mediaConsumoKmPorL,
       custoManutencaoKm: veiculoData.custoManutencaoKm,
       tipoCombustivel: veiculoData.tipoCombustivel,
+      comprimento: veiculoData.comprimento,
+      largura: veiculoData.largura,
+      altura: veiculoData.altura,
       proprietario: veiculoData.proprietario || "",
       cpfCnpjProprietario: veiculoData.cpfCnpjProprietario || "",
       tempMin: veiculoData.tempMin,
       tempMax: veiculoData.tempMax,
       tipoCarga: veiculoData.tipoCarga,
       status: "ativo",
+      rastreador: veiculoData.rastreador,
       observacoesOperacionais: veiculoData.observacoesOperacionais,
       restricoesRegiao: veiculoData.restricoesRegiao,
       antt: veiculoData.antt,
       possuiSeguro: veiculoData.possuiSeguro,
+      principal: veiculoData.principal,
     };
 
     if (!prestadorId) {
@@ -1257,6 +1495,8 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       const payloadVeiculo = sanitizeVeiculoPayload({
         placa: veiculoData.placa,
         ...camposTipoVeiculo(veiculoData.tipoVeiculo),
+        tipo_carroceria: veiculoData.tipoCarroceria,
+        classificacao_termica: veiculoData.classificacaoTermica,
         marca: veiculoData.marca,
         modelo: veiculoData.modelo,
         ano: veiculoData.ano,
@@ -1330,6 +1570,8 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       const payloadVeiculo = sanitizeVeiculoPayload({
         placa: veiculoData.placa,
         ...camposTipoVeiculo(veiculoData.tipoVeiculo),
+        tipo_carroceria: veiculoData.tipoCarroceria,
+        classificacao_termica: veiculoData.classificacaoTermica,
         marca: veiculoData.marca,
         modelo: veiculoData.modelo,
         ano: veiculoData.ano,
@@ -1394,11 +1636,114 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     }
   };
 
-  const handleSave = async () => {
-    // Double-submit protection
-    if (isLoading) return;
+  const montarPrestadorCacheDePayload = (
+    id: string,
+    sanitizedPayload: Record<string, unknown>,
+  ): Prestador => {
+    const base = fromPrestadorRow({ id, ...sanitizedPayload } as PrestadorRow) as unknown as Prestador;
+    return {
+      ...base,
+      id,
+      nomeCompleto: String(p.nomeCompleto || base.nomeCompleto || "Nome não informado"),
+      cnh: p.cnh || base.cnh,
+      veiculos: (p.veiculos || []) as VeiculoPrestador[],
+      documentos: (p.documentos || []) as DocumentoPrestador[],
+      contatosEmergencia: p.contatosEmergencia || [],
+      dataCadastro: base.dataCadastro || new Date().toISOString().split("T")[0],
+      scoreInterno: p.scoreInterno ?? base.scoreInterno ?? 0,
+    };
+  };
 
-    // Required field validation
+  const persistirRelacionadosNovoPrestador = async (prestadorId: string) => {
+    // 1) Veículos preenchidos antes do primeiro salvamento
+    for (const v of p.veiculos || []) {
+      try {
+        const payloadVeiculo = sanitizeVeiculoPayload({
+          placa: v.placa,
+          ...camposTipoVeiculo(v.tipoVeiculo),
+          tipo_carroceria: v.tipoCarroceria,
+          classificacao_termica: v.classificacaoTermica,
+          marca: v.marca,
+          modelo: v.modelo,
+          ano_fabricacao: v.ano,
+          ano: v.ano,
+          cor: v.cor,
+          renavam: v.renavam,
+          antt: v.antt,
+          proprietario_nome: v.proprietario,
+          proprietario_documento: v.cpfCnpjProprietario,
+          capacidade_kg: v.capacidadeKg,
+          capacidade_m3: v.capacidadeM3,
+          media_consumo_km_l: v.mediaConsumoKmPorL,
+          custo_manutencao_km: v.custoManutencaoKm,
+          tipo_combustivel: v.tipoCombustivel,
+          comprimento_m: v.comprimento,
+          largura_m: v.largura,
+          altura_m: v.altura,
+          tipo_carga: v.tipoCarga,
+          temperatura_min: v.tempMin,
+          temperatura_max: v.tempMax,
+          rastreador: v.rastreador === "Sim",
+          seguro: v.possuiSeguro,
+          restricoes_regiao: v.restricoesRegiao,
+          observacoes: v.observacoesOperacionais,
+          principal: v.principal ?? false,
+          status: "ativo",
+          prestador_vinculado: prestadorId,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+        await insertComRetryColunasOpcionais("veiculos", payloadVeiculo);
+      } catch (erro) {
+        console.warn("[Prestador] Falha ao persistir veículo do novo cadastro:", erro);
+      }
+    }
+
+    // 2) Preferências (perfil de talento)
+    try {
+      const restricoes = parseRestricoesJson(perfilTalento.restricoesOperacionais);
+      const distanciaTexto = perfilTalento.distanciaMaxColetaKm.trim();
+      const distancia = distanciaTexto ? Number(distanciaTexto) : null;
+      await supabase.from("prestador_perfil_talento").upsert(
+        {
+          prestador_id: prestadorId,
+          modalidade_preferencial: perfilTalento.modalidadePreferencial,
+          distancia_max_coleta_km:
+            distancia !== null && Number.isFinite(distancia) && distancia >= 0 ? distancia : null,
+          aceita_viagens: perfilTalento.aceitaViagens,
+          restricoes_operacionais: restricoes,
+          status_disponibilidade: perfilTalento.statusDisponibilidade,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "prestador_id" },
+      );
+    } catch (erro) {
+      console.warn("[Prestador] Falha ao persistir preferências do novo cadastro:", erro);
+    }
+
+    // 3) Janelas de disponibilidade
+    try {
+      const janelas = disponibilidadeTalento
+        .filter((j) => j.diaSemana !== "" && j.horaInicio && j.horaFim)
+        .map((j) => ({
+          prestador_id: prestadorId,
+          dia_semana: Number(j.diaSemana),
+          hora_inicio: j.horaInicio,
+          hora_fim: j.horaFim,
+          disponivel: j.disponivel,
+        }))
+        .filter((j) => Number.isFinite(j.dia_semana) && j.dia_semana >= 0 && j.dia_semana <= 6 && j.hora_fim > j.hora_inicio);
+      if (janelas.length > 0) {
+        await supabase.from("prestador_disponibilidade").insert(janelas);
+      }
+    } catch (erro) {
+      console.warn("[Prestador] Falha ao persistir disponibilidade do novo cadastro:", erro);
+    }
+  };
+
+  const salvarPrestadorInterno = async (opcoes: { navegarAposSalvar?: boolean } = {}): Promise<string | null> => {
+    if (isLoading) return null;
+
     const errors: string[] = [];
     if (!p.nomeCompleto?.trim()) errors.push("Nome completo");
     if (!p.cpfCnpj?.trim()) errors.push("CPF/CNPJ");
@@ -1406,15 +1751,15 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     if (!p.status) errors.push("Status");
     if (errors.length > 0) {
       toast.error(`Preencha os campos obrigatórios: ${errors.join(", ")}`);
-      return;
+      return null;
     }
 
     try {
       setIsLoading(true);
-      const isUpdate = !!initial?.id;
+      const idAtual = p.id || initial?.id || "";
+      const isUpdate = Boolean(idAtual);
 
       // E2E-05D — coerência: liberado_app SÓ pode ser true quando status ativo/aprovado.
-      // Bloqueado/reprovado/em análise → liberado_app permanece false.
       const statusCanonico = normalizarStatusPrestador(p.status);
       const pEfetivo = statusCanonico === "ativo" ? p : { ...p, liberadoApp: false };
 
@@ -1423,127 +1768,157 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
 
       console.log("Payload enviado:", sanitizedPayload);
 
-      let result;
       if (isUpdate) {
-        result = await supabase.from('prestadores').update(sanitizedPayload).eq('id', p.id).select();
-      } else {
-        result = await supabase.from('prestadores').insert([sanitizedPayload]).select();
-      }
-
-      const { data, error } = result;
-      
-      if (error) {
-        console.error("SUPABASE ERROR:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code
-        });
-        toast.error(`Erro ao salvar: ${error.message}`);
-        return;
-      }
-
-      // CREATE: confirm persistence via reread
-      if (isNew) {
-        const persistedId = data?.[0]?.id;
-        if (!persistedId) {
-          console.error("INSERT retornou dados vazios:", data);
-          toast.error("Cadastro falhou: banco não retornou registro. Tente novamente.");
-          return;
+        const { data, error } = await supabase
+          .from("prestadores")
+          .update(sanitizedPayload)
+          .eq("id", idAtual)
+          .select();
+        if (error) {
+          console.error("SUPABASE ERROR:", { message: error.message, details: error.details, hint: error.hint, code: error.code });
+          toast.error(`Erro ao salvar: ${error.message}`);
+          return null;
         }
-
-        // REREAD: independent SELECT to confirm record exists
+        const affectedRows = data?.length ?? 0;
+        if (affectedRows === 0) {
+          toast.error("Atualização falhou: registro não encontrado no banco.");
+          return null;
+        }
         const { data: rereadData, error: rereadError } = await supabase
-          .from('prestadores')
-          .select('id, nome_completo, cpf_cnpj, status')
-          .eq('id', persistedId)
+          .from("prestadores")
+          .select("id, nome_completo, cpf_cnpj, status")
+          .eq("id", idAtual)
           .single();
-
         if (rereadError || !rereadData) {
-          console.error("CREATE reread falhou:", rereadError);
-          toast.error("Cadastro inserido mas não confirmado na releitura. Contate suporte.");
-          return;
+          console.error("UPDATE reread falhou:", rereadError);
+          toast.error("Atualização executada mas não confirmada na releitura. Contate suporte.");
+          return null;
         }
+        console.log("[UPDATE REREAD] Registro confirmado:", rereadData);
+        upsertPrestadorCache(montarPrestadorCacheDePayload(idAtual, sanitizedPayload));
+        toast.success("Prestador atualizado com sucesso!");
+        descartarRascunhoForm(draftKey);
+        if (opcoes.navegarAposSalvar !== false) onBack();
+        return idAtual;
+      }
 
-        console.log("[CREATE REREAD] Registro confirmado:", rereadData);
+      // CREATE — retry progressivo removendo colunas opcionais inexistentes no schema
+      const insertRes = await insertComRetryColunasOpcionais("prestadores", sanitizedPayload);
+      if (insertRes.error) {
+        console.error("SUPABASE ERROR:", {
+          message: insertRes.error.message,
+          details: insertRes.error.details,
+          code: insertRes.error.code,
+        });
+        toast.error(`Erro ao salvar: ${insertRes.error.message || "falha desconhecida"}`);
+        return null;
+      }
+      const persistedId = String(insertRes.data?.[0]?.id || "");
+      if (!persistedId) {
+        console.error("INSERT retornou dados vazios:", insertRes.data);
+        toast.error("Cadastro falhou: banco não retornou registro. Tente novamente.");
+        return null;
+      }
 
-        // Save vehicles linked to confirmed prestador
-        if (p.veiculos?.length) {
-          const veiculosPayload = p.veiculos.map(v => ({
-            placa: v.placa,
-            tipo_veiculo: v.tipoVeiculo,
-            marca: v.marca,
-            modelo: v.modelo,
-            ano_fabricacao: v.ano,
-            capacidade_kg: v.capacidadeKg,
-            capacidade_m3: v.capacidadeM3,
-            media_consumo_km_l: v.mediaConsumoKmPorL,
-            custo_manutencao_km: v.custoManutencaoKm,
-            tipo_combustivel: v.tipoCombustivel,
-            tipo_carga: v.tipoCarga,
-            prestador_vinculado: persistedId,
-            status: "Ativo",
-            created_at: new Date().toISOString()
-          }));
-          await supabase.from("veiculos").insert(veiculosPayload);
-        }
+      const { data: rereadData, error: rereadError } = await supabase
+        .from("prestadores")
+        .select("id, nome_completo, cpf_cnpj, status")
+        .eq("id", persistedId)
+        .single();
+      if (rereadError || !rereadData) {
+        console.error("CREATE reread falhou:", rereadError);
+        toast.error("Cadastro inserido mas não confirmado na releitura. Contate suporte.");
+        return null;
+      }
+      console.log("[CREATE REREAD] Registro confirmado:", rereadData);
 
-        // Send pending documents (only after reread confirmed)
-        if (documentosPendentes.length > 0) {
-          toast.info("Enviando documentos pendentes...");
-          for (const doc of documentosPendentes) {
-            try {
-              await enviarDocumentoOperacionalPrestador({
-                file: doc.file,
-                prestadorId: persistedId,
-                tipo: doc.tipo,
-                nome: doc.file.name,
-              });
-            } catch (erro) {
-              console.warn(`[Documentos] Falha ao enviar ${doc.tipo}:`, erro);
-            }
+      // Persiste preferências, disponibilidade e veículos preenchidos antes do 1º salvamento
+      await persistirRelacionadosNovoPrestador(persistedId);
+
+      // Envia documentos pendentes (somente após releitura confirmada)
+      if (documentosPendentes.length > 0) {
+        toast.info("Enviando documentos pendentes...");
+        for (const doc of documentosPendentes) {
+          try {
+            await enviarDocumentoOperacionalPrestador({
+              file: doc.file,
+              prestadorId: persistedId,
+              tipo: doc.tipo,
+              nome: doc.file.name,
+            });
+          } catch (erro) {
+            console.warn(`[Documentos] Falha ao enviar ${doc.tipo}:`, erro);
           }
         }
-
-        toast.success("Prestador cadastrado com sucesso!");
-        descartarRascunhoForm(draftKey);
-        onBack();
-        return;
       }
 
-      // UPDATE: confirm persistence via reread
-      const affectedRows = data?.length ?? 0;
-      if (affectedRows === 0) {
-        console.error("UPDATE afetou 0 registros. ID pode não existir:", p.id);
-        toast.error("Atualização falhou: registro não encontrado no banco.");
-        return;
-      }
+      // Atualiza o estado local (permite continuar na mesma tela — ex.: criar conta)
+      setP((prev) => ({ ...prev, id: persistedId }));
+      upsertPrestadorCache(montarPrestadorCacheDePayload(persistedId, sanitizedPayload));
 
-      // REREAD: independent SELECT to confirm record exists and fields match
-      const { data: rereadData, error: rereadError } = await supabase
-        .from('prestadores')
-        .select('id, nome_completo, cpf_cnpj, status')
-        .eq('id', p.id)
-        .single();
-
-      if (rereadError || !rereadData) {
-        console.error("UPDATE reread falhou:", rereadError);
-        toast.error("Atualização executada mas não confirmada na releitura. Contate suporte.");
-        return;
-      }
-
-      console.log("[UPDATE REREAD] Registro confirmado:", rereadData);
-      toast.success("Prestador atualizado com sucesso!");
+      toast.success("Prestador cadastrado com sucesso!");
       descartarRascunhoForm(draftKey);
-      onBack();
+      if (opcoes.navegarAposSalvar !== false) onBack();
+      return persistedId;
     } catch (error: any) {
       console.error("Erro ao salvar prestador:", error);
       toast.error("Erro ao salvar dados no Supabase");
-      // Form stays open — user's typed data is preserved in state
+      return null;
     } finally {
       setIsLoading(false);
     }
   };
+
+  const handleSave = async () => {
+    await salvarPrestadorInterno({ navegarAposSalvar: true });
+  };
+
+  const criarOuVincularConta = async () => {
+    if (salvandoParaAcesso || isLoading) return;
+    setSalvandoParaAcesso(true);
+    try {
+      const idExistente = p.id || initial?.id;
+      if (!idExistente) {
+        if (!emailAcesso.trim()) {
+          toast.error("Informe o e-mail de acesso do aplicativo.");
+          return;
+        }
+        // No modo /novo: salva o cadastro automaticamente e em seguida já cria/vincula
+        // a conta do aplicativo, gerando a senha numérica de 6 dígitos.
+        const salvoId = await salvarPrestadorInterno({ navegarAposSalvar: false });
+        if (!salvoId) return;
+        await executarAcaoAcesso("ativar_e_gerar_credenciais", salvoId);
+        return;
+      }
+      if (isDirty) {
+        const salvoId = await salvarPrestadorInterno({ navegarAposSalvar: false });
+        if (!salvoId) return;
+      }
+      setModalAprovarOpen(true);
+    } finally {
+      setSalvandoParaAcesso(false);
+    }
+  };
+
+  const rodizioPlacaVeiculo = useMemo(() => {
+    const digito = ultimoDigitoPlaca(novoVeiculo.placa);
+    if (!digito) return null;
+    return { digito, dia: RODIZIO_SP_DIGITOS[digito] || "" };
+  }, [novoVeiculo.placa]);
+
+  const rodizioPlacasMotorista = useMemo(() => {
+    const placas = new Set<string>();
+    for (const v of p.veiculos || []) {
+      if (v.placa) placas.add(String(v.placa).toUpperCase());
+    }
+    if (p.placa) placas.add(String(p.placa).toUpperCase());
+    return Array.from(placas)
+      .map((placa) => {
+        const digito = ultimoDigitoPlaca(placa);
+        return { placa, digito, dia: digito ? RODIZIO_SP_DIGITOS[digito] || "" : "" };
+      })
+      .filter((item) => item.digito);
+  }, [p.veiculos, p.placa]);
 
   const veiculoResumoTalent = useMemo(() => {
     const veiculo = p.veiculos?.find((v) => v.principal) || p.veiculos?.[0];
@@ -1579,6 +1954,21 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
         ? prev.modalidadePreferencial.filter((m) => m !== modalidade)
         : [...prev.modalidadePreferencial, modalidade],
     }));
+  };
+
+  const atualizarRestricaoPerfil = (patch: Record<string, unknown>) => {
+    setPerfilTalento((prev) => {
+      const atual = parseRestricoesJson(prev.restricoesOperacionais);
+      const novo: Record<string, unknown> = { ...atual, ...patch };
+      for (const [k, v] of Object.entries(novo)) {
+        if (v === false || v === "" || v === null || v === undefined) delete novo[k];
+        else if (Array.isArray(v) && v.length === 0) delete novo[k];
+      }
+      return {
+        ...prev,
+        restricoesOperacionais: Object.keys(novo).length > 0 ? JSON.stringify(novo) : "",
+      };
+    });
   };
 
   const salvarPerfilTalento = async () => {
@@ -1638,6 +2028,70 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
         disponivel: true,
       },
     ]);
+  };
+
+  const aplicarDisponibilidadeRapida = (dias: number[], rotulo: string) => {
+    const janelaBase = disponibilidadeTalento.find((j) => j.horaInicio && j.horaFim);
+    const horaInicio = janelaBase?.horaInicio || "08:00";
+    const horaFim = janelaBase?.horaFim || "18:00";
+    setDisponibilidadeTalento(
+      dias.map((dia, idx) => ({
+        key: `rapida-${dia}-${Date.now()}-${idx}`,
+        diaSemana: String(dia),
+        horaInicio,
+        horaFim,
+        disponivel: true,
+      })),
+    );
+    toast.success(`Disponibilidade aplicada (${rotulo}) das ${horaInicio} às ${horaFim}.`);
+  };
+
+  const salvarAvaliacaoRapida = async () => {
+    if (!p.id) {
+      toast.error("Salve o prestador antes de registrar a avaliação situacional.");
+      return;
+    }
+    const nota = Math.min(5, Math.max(1, Number(avaliacaoRapida.notaGeral) || 5));
+    const pontualidade = Math.min(5, Math.max(1, Number(avaliacaoRapida.pontualidade) || 1));
+    const apresentacao = Math.min(5, Math.max(1, Number(avaliacaoRapida.apresentacao) || 1));
+    const cuidadoCarga = Math.min(5, Math.max(1, Number(avaliacaoRapida.cuidadoCarga) || 1));
+    const parecer = avaliacaoRapida.parecer.trim();
+    const recomendacao = avaliacaoRapida.recomendacao;
+    setSalvandoAvaliacaoRapida(true);
+    try {
+      const meta = {
+        origem: "gestor_operacional",
+        tipo: "avaliacao_situacional",
+        avaliacao_rapida: {
+          nota_geral: nota,
+          pontualidade,
+          apresentacao,
+          cuidado_carga: cuidadoCarga,
+        },
+        parecer,
+        recomendacao,
+        registrado_por: user?.name || user?.email || "TMS",
+        data_hora: new Date().toISOString(),
+      };
+      const { error } = await supabase.from("portal_avaliacoes").insert({
+        prestador_id: p.id,
+        nota,
+        comentario: parecer || `Recomendação: ${recomendacao}`,
+        canal: "avaliacao_situacional",
+        metadata: meta,
+      });
+      if (error) throw error;
+      const atualizadas = await buscarAvaliacoesSituacionaisPrestador(p.id);
+      setAvaliacoesTalento(atualizadas);
+      setModalAvaliacaoRapidaOpen(false);
+      setAvaliacaoRapida({ ...AVALIACAO_RAPIDA_VAZIA });
+      toast.success("Avaliação situacional registrada e resumo atualizado.");
+    } catch (error) {
+      console.error("Erro ao salvar avaliação situacional:", error);
+      toast.error(error instanceof Error ? error.message : "Não foi possível salvar a avaliação situacional.");
+    } finally {
+      setSalvandoAvaliacaoRapida(false);
+    }
   };
 
   const salvarDisponibilidadeTalento = async () => {
@@ -1756,13 +2210,8 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
 
   const statusAcesso = normalizarStatusPrestador(p.status);
   const motoristaAtivo = statusAcesso === "ativo" && p.liberadoApp === true && contaAcessoExiste === true;
-  const modalidadeLabels: Record<string, string> = {
-    contrato: "Contrato",
-    esporadico: "Esporádico",
-    rota_fixa: "Rota fixa",
-  };
   const modalidadesEscolhidas = perfilTalento.modalidadePreferencial
-    .map((modalidade) => modalidadeLabels[modalidade] || modalidade)
+    .map((modalidade) => MODALIDADE_LABEL[modalidade] || modalidade)
     .filter(Boolean);
   const modalidadesPreferidas =
     perfilTalento.modalidadePreferencial.includes("contrato") &&
@@ -1770,6 +2219,9 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     perfilTalento.modalidadePreferencial.length === 2
       ? "Ambos (Contrato e Esporádico)"
       : modalidadesEscolhidas.join(" · ");
+
+  const avaliacoesRapidas = avaliacoesTalento.filter((a) => a.origemRapida);
+  const ultimaAvaliacaoRapida = avaliacoesRapidas[0] || null;
 
   return (
     <div className="w-full px-6 space-y-4">
@@ -1965,7 +2417,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                 <div><Label className="text-xs">Telefone principal</Label><Input value={p.telefone || ""} onChange={(e) => handleChange('telefone', e.target.value)} /></div>
                 <div><Label className="text-xs">WhatsApp</Label><Input value={p.whatsapp || ""} onChange={(e) => handleChange('whatsapp', e.target.value)} /></div>
                 <div><Label className="text-xs">E-mail</Label><Input value={p.email || ""} onChange={(e) => handleChange('email', e.target.value)} /></div>
-                <div><Label className="text-xs">RNTRC</Label><Input value={p.rntrc || ""} onChange={(e) => handleChange('rntrc', e.target.value)} placeholder="Nº RNTRC" /></div>
+                <div><Label className="text-xs">CNH</Label><Input value={p.cnh || ""} onChange={(e) => handleChange('cnh', e.target.value)} placeholder="Nº da CNH" /></div>
                 <div><Label className="text-xs">ANTT</Label><Input value={p.antt || ""} onChange={(e) => handleChange('antt', e.target.value)} placeholder="Nº ANTT" /></div>
               </CardContent>
             </Card>
@@ -2318,6 +2770,15 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
+                      {(() => {
+                        const dig = ultimoDigitoPlaca(v.placa);
+                        if (!dig) return null;
+                        return (
+                          <Badge className="border border-amber-300 bg-amber-50 text-[10px] font-bold text-amber-800 hover:bg-amber-50">
+                            Final {dig} • Rodízio {RODIZIO_SP_DIGITOS[dig] || ""} SP
+                          </Badge>
+                        );
+                      })()}
                       <Badge variant="outline" className={v.status === "ativo" ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-gray-50 text-gray-600"}>
                         {v.status?.toUpperCase() || "ATIVO"}
                       </Badge>
@@ -2343,6 +2804,12 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       <p className="text-sm font-medium">{v.comprimento || 0}m x {v.largura || 0}m x {v.altura || 0}m</p>
                     </div>
                     <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground font-bold">Carroceria</Label>
+                      <p className="text-xs font-medium">
+                        {TIPOS_CARROCERIA_VEICULO.find((t) => t.value === v.tipoCarroceria)?.label || v.tipoCarroceria || "—"}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
                       <Label className="text-[10px] uppercase text-muted-foreground font-bold">Tipo Carga</Label>
                       <Badge variant="secondary" className="text-[10px] uppercase">{v.tipoCarga || "Seco"}</Badge>
                     </div>
@@ -2362,7 +2829,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                     </div>
                   </div>
                   
-                  {(v.tipoCarga === "refrigerado" || v.tipoCarga === "congelado" || v.tipoCarga === "misto") && (
+                  {(v.tipoCarga === "refrigerado" || v.tipoCarga === "congelado" || v.tipoCarga === "termico" || v.tipoCarga === "misto") && (
                      <div className="px-5 pb-2">
                        <div className="bg-blue-50 text-blue-700 text-[11px] p-2 rounded-lg font-medium inline-flex items-center gap-2">
                          ❄️ Faixa de Temperatura: {v.tempMin !== undefined ? v.tempMin : "?"}°C até {v.tempMax !== undefined ? v.tempMax : "?"}°C
@@ -2443,7 +2910,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                 <div><Label className="text-xs">Periodicidade</Label>
                   <Select value={p.periodicidadePagamento || ""} onValueChange={(val) => handleChange('periodicidadePagamento', val)}>
                     <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
-                    <SelectContent>{["Semanal", "Quinzenal", "Mensal", "Por operação"].map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
+                    <SelectContent>{["Diária", "Semanal", "Quinzenal", "Mensal", "Por operação"].map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
                 <div><Label className="text-xs">Prazo de pagamento</Label><Input value={p.prazoPagamento || ""} onChange={(e) => handleChange('prazoPagamento', e.target.value)} /></div>
@@ -2756,18 +3223,18 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       setSenhaTemporaria(null);
                     }}
                     placeholder="motorista@exemplo.com"
-                    disabled={!!acaoAcessoEmCurso || consultandoContaAcesso || !p.id}
+                    disabled={!!acaoAcessoEmCurso || consultandoContaAcesso}
                   />
                   <p className="text-xs text-muted-foreground">
                     {consultandoContaAcesso
                       ? "Consultando a conta do aplicativo..."
-                      : contaAcessoExiste === false
-                      ? "Ainda não há uma conta do aplicativo vinculada a este prestador."
-                      : contaAcessoExiste === true
-                        ? "A alteração será aplicada ao gerar credenciais ou reenviar o link de redefinição."
-                        : p.id
-                          ? "Não foi possível carregar a conta do aplicativo."
-                          : "Salve o prestador para habilitar a gestão da conta."}
+                      : !p.id
+                        ? "No cadastro novo, o botão “Criar / Vincular Conta” salva o prestador automaticamente antes de gerar a credencial."
+                        : contaAcessoExiste === false
+                          ? "Ainda não há uma conta do aplicativo vinculada a este prestador."
+                          : contaAcessoExiste === true
+                            ? "A alteração será aplicada ao gerar credenciais ou reenviar o link de redefinição."
+                            : "Não foi possível carregar a conta do aplicativo."}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-3">
@@ -2787,10 +3254,14 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       type="button"
                       size="lg"
                       className="gap-2 bg-emerald-600 px-6 text-base font-semibold hover:bg-emerald-700"
-                      onClick={() => setModalAprovarOpen(true)}
-                      disabled={!!acaoAcessoEmCurso || consultandoContaAcesso || !p.id}
+                      onClick={() => void criarOuVincularConta()}
+                      disabled={!!acaoAcessoEmCurso || consultandoContaAcesso || salvandoParaAcesso || isLoading}
                     >
-                      <KeyRound className="h-5 w-5" />
+                      {salvandoParaAcesso || isLoading ? (
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                      ) : (
+                        <KeyRound className="h-5 w-5" />
+                      )}
                       Criar / Vincular Conta
                     </Button>
                   )}
@@ -2920,62 +3391,95 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
           </TabsContent>
 
           <TabsContent value="ocorrencias" className="space-y-4 mt-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold">Relatórios / Ocorrências</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-bold">Prontuário / Linha do Tempo do Motorista</h3>
+                <p className="text-xs text-muted-foreground">
+                  Histórico cronológico de ocorrências (App, Torre e Cadastro) vinculadas ao prestador.
+                </p>
+              </div>
               <Button size="sm" className="gap-2" onClick={() => setModalOcorrenciaOpen(true)}><Plus className="w-4 h-4" /> Nova Ocorrência</Button>
             </div>
-            
+
             <Card>
-              <CardContent className="p-0">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Data</TableHead>
-                      <TableHead>Tipo</TableHead>
-                      <TableHead>Gravidade</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Registrado por</TableHead>
-                      <TableHead className="text-right">Ações</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {ocorrenciasReais.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={6} className="text-center py-10 text-muted-foreground italic">
-                          Nenhuma ocorrência registrada para este prestador.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      ocorrenciasReais.map((o) => {
-                        const grav = (o.severidade || o.gravidade || "") as string;
-                        const registradoPor = o.metadata?.registrado_por || o.registrado_por || "—";
-                        return (
-                        <TableRow key={o.id}>
-                          <TableCell className="text-xs">{new Date(o.created_at || o.data).toLocaleDateString("pt-BR")}</TableCell>
-                          <TableCell className="text-xs font-medium uppercase">{o.tipo}</TableCell>
-                          <TableCell>
-                            <Badge variant="outline" className={
-                              grav === "baixa" ? "text-green-600 border-green-200 bg-green-50" :
-                              grav === "media" ? "text-yellow-600 border-yellow-200 bg-yellow-50" :
-                              grav === "alta" ? "text-orange-600 border-orange-200 bg-orange-50" :
-                              "text-red-600 border-red-200 bg-red-50"
-                            }>
-                              {grav.toUpperCase()}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            <span className="text-xs">{o.status}</span>
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">{registradoPor}</TableCell>
-                          <TableCell className="text-right">
-                            <Button variant="ghost" size="sm">Ver Detalhes</Button>
-                          </TableCell>
-                        </TableRow>
-                        );
-                      })
-                    )}
-                  </TableBody>
-                </Table>
+              <CardContent className="p-4">
+                {ocorrenciasReais.length === 0 ? (
+                  <p className="py-10 text-center text-sm italic text-muted-foreground">
+                    Nenhuma ocorrência registrada para este prestador.
+                  </p>
+                ) : (
+                  <ol className="relative ml-2 space-y-4 border-l-2 border-slate-200">
+                    {ocorrenciasReais.map((o) => {
+                      const grav = String(o.severidade || o.gravidade || "").toLowerCase();
+                      const origem = derivarOrigemOcorrencia(o as Record<string, unknown>);
+                      const dataHora = o.created_at || o.data || o.data_hora;
+                      const registradoPor =
+                        o.metadata?.registrado_por || o.registrado_por || o.usuario || "—";
+                      const descricaoCompleta = String(o.descricao || o.observacao || "Sem descrição informada.");
+                      return (
+                        <li key={String(o.id || `${o.tipo}-${dataHora}`)} className="relative ml-5">
+                          <span
+                            className={`absolute -left-[29px] top-1.5 flex h-4 w-4 items-center justify-center rounded-full border-2 border-white shadow ${
+                              grav === "baixa"
+                                ? "bg-green-500"
+                                : grav === "media" || grav === "média"
+                                  ? "bg-yellow-500"
+                                  : grav === "alta"
+                                    ? "bg-orange-500"
+                                    : "bg-red-500"
+                            }`}
+                          />
+                          <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-white">
+                                {[formatarDataBR(String(dataHora || "")), formatarHoraBR(String(dataHora || ""))]
+                                  .filter((v) => v && v !== "—")
+                                  .join(" ") || "Data não informada"}
+                              </span>
+                              <Badge
+                                className={
+                                  origem === "App"
+                                    ? "border border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-50"
+                                    : origem === "Torre"
+                                      ? "border border-violet-300 bg-violet-50 text-violet-700 hover:bg-violet-50"
+                                      : "border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-50"
+                                }
+                              >
+                                Origem: {origem}
+                              </Badge>
+                              <Badge
+                                variant="outline"
+                                className={
+                                  grav === "baixa"
+                                    ? "text-green-600 border-green-200 bg-green-50"
+                                    : grav === "media" || grav === "média"
+                                      ? "text-yellow-600 border-yellow-200 bg-yellow-50"
+                                      : grav === "alta"
+                                        ? "text-orange-600 border-orange-200 bg-orange-50"
+                                        : "text-red-600 border-red-200 bg-red-50"
+                                }
+                              >
+                                {(grav || "não informada").toUpperCase()}
+                              </Badge>
+                              <Badge variant="secondary" className="text-[10px] uppercase">
+                                {o.status || "pendente"}
+                              </Badge>
+                              {o.tipo && (
+                                <span className="text-[11px] font-bold uppercase text-slate-600">{o.tipo}</span>
+                              )}
+                            </div>
+                            <p className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-slate-800">
+                              {descricaoCompleta}
+                            </p>
+                            <p className="mt-1.5 text-[10px] text-muted-foreground">
+                              Registrado por: {String(registradoPor)}
+                            </p>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -3068,20 +3572,83 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                   </p>
                 </div>
 
-                <div>
-                  <Label className="text-xs font-semibold">Restrições operacionais (JSON)</Label>
-                  <Textarea
-                    value={perfilTalento.restricoesOperacionais}
-                    onChange={(e) =>
-                      setPerfilTalento((prev) => ({ ...prev, restricoesOperacionais: e.target.value }))
-                    }
-                    rows={4}
-                    className="mt-1 font-mono text-xs"
-                    placeholder='Ex.: { "nao_aceita_carga_perigosa": true }'
-                  />
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    Campo livre em JSON. Deixe vazio para limpar as restrições.
-                  </p>
+                <div className="space-y-4 rounded-xl border border-border/60 p-4">
+                  <div>
+                    <Label className="text-xs font-semibold">Dias que NÃO pode carregar / rodar</Label>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {DIAS_RESTRICAO_CHIPS.map((dia) => {
+                        const restricoes = parseRestricoesJson(perfilTalento.restricoesOperacionais);
+                        const diasAtivos = Array.isArray(restricoes.dias_nao_pode_carregar)
+                          ? (restricoes.dias_nao_pode_carregar as string[])
+                          : [];
+                        const ativo = diasAtivos.includes(dia.value);
+                        return (
+                          <button
+                            key={dia.value}
+                            type="button"
+                            onClick={() =>
+                              atualizarRestricaoPerfil({
+                                dias_nao_pode_carregar: ativo
+                                  ? diasAtivos.filter((d) => d !== dia.value)
+                                  : [...diasAtivos, dia.value],
+                              })
+                            }
+                            className={
+                              ativo
+                                ? "rounded-md border border-rose-500 bg-rose-500 px-3 py-1 text-xs font-bold text-white"
+                                : "rounded-md border border-border bg-background px-3 py-1 text-xs font-semibold text-muted-foreground hover:border-rose-300"
+                            }
+                          >
+                            {dia.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <Label className="text-xs font-semibold">Restrições e Particularidades Operacionais</Label>
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {RESTRICOES_FLAGS_CHIPS.map((flag) => {
+                        const restricoes = parseRestricoesJson(perfilTalento.restricoesOperacionais);
+                        const ativo =
+                          restricoes[flag.key] === true || String(restricoes[flag.key]) === "true";
+                        return (
+                          <label
+                            key={flag.key}
+                            className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                              ativo
+                                ? "border-amber-400 bg-amber-50 text-amber-900"
+                                : "border-border bg-background text-muted-foreground hover:border-amber-200"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={ativo}
+                              onChange={(e) => atualizarRestricaoPerfil({ [flag.key]: e.target.checked })}
+                              className="h-4 w-4 accent-amber-600"
+                            />
+                            {flag.label}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <Label className="text-xs font-semibold">Particularidades operacionais</Label>
+                    <Textarea
+                      value={String(
+                        parseRestricoesJson(perfilTalento.restricoesOperacionais).particularidades ||
+                          parseRestricoesJson(perfilTalento.restricoesOperacionais).observacao ||
+                          "",
+                      )}
+                      onChange={(e) => atualizarRestricaoPerfil({ particularidades: e.target.value })}
+                      rows={2}
+                      className="mt-1 text-xs"
+                      placeholder="Descreva outras particularidades relevantes..."
+                    />
+                  </div>
                 </div>
 
                 <div className="flex justify-end">
@@ -3150,6 +3717,54 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
+                <div className="flex flex-wrap gap-2 rounded-lg border border-dashed border-border/70 bg-muted/20 p-3">
+                  <span className="w-full text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                    Opções rápidas (aplicam o horário para todos os dias do intervalo)
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => aplicarDisponibilidadeRapida([1, 2, 3, 4, 5], "Seg–Sex")}
+                  >
+                    Segunda a Sexta (Seg–Sex)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => aplicarDisponibilidadeRapida([1, 2, 3, 4, 5, 6], "Seg–Sáb")}
+                  >
+                    Segunda a Sábado (Seg–Sáb)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => aplicarDisponibilidadeRapida([0, 1, 2, 3, 4, 5, 6], "Seg–Dom")}
+                  >
+                    Todos os dias (Seg–Dom)
+                  </Button>
+                </div>
+
+                {rodizioPlacasMotorista.length > 0 && (
+                  <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3">
+                    <p className="text-xs font-black uppercase tracking-wide text-amber-900">
+                      Alerta de Rodízio SP — placas do motorista
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {rodizioPlacasMotorista.map((item) => (
+                        <Badge
+                          key={item.placa}
+                          className="border border-amber-300 bg-white text-[11px] font-bold text-amber-800 hover:bg-white"
+                        >
+                          {item.placa} • Final {item.digito} • Rodízio {item.dia} SP
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {loadingTalento ? (
                   <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" /> Carregando disponibilidade...
@@ -3261,11 +3876,63 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
           {/* ABA — AVALIAÇÃO SITUACIONAL */}
           {podeVerAvaliacao && (
           <TabsContent value="avaliacao_situacional" className="space-y-4 mt-4">
+            {ultimaAvaliacaoRapida && (
+              <Card className="border-emerald-200 bg-emerald-50/50">
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2 text-sm text-emerald-900">
+                    <ClipboardCheck className="h-4 w-4 text-emerald-600" /> Resumo da Última Avaliação Situacional
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-emerald-700">Nota Geral</p>
+                    <p className="text-lg font-black text-emerald-900">{ultimaAvaliacaoRapida.notaGeral ?? "—"}/5</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-emerald-700">Pontualidade</p>
+                    <p className="font-bold text-slate-800">{ultimaAvaliacaoRapida.pontualidade ?? "—"}/5</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-emerald-700">Apresentação</p>
+                    <p className="font-bold text-slate-800">{ultimaAvaliacaoRapida.apresentacao ?? "—"}/5</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-emerald-700">Cuidado com Carga</p>
+                    <p className="font-bold text-slate-800">{ultimaAvaliacaoRapida.cuidadoCarga ?? "—"}/5</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-emerald-700">Recomendação</p>
+                    <Badge variant="secondary" className="text-[10px]">
+                      {ultimaAvaliacaoRapida.recomendacao || "—"}
+                    </Badge>
+                  </div>
+                  {ultimaAvaliacaoRapida.parecer && (
+                    <div className="col-span-full">
+                      <p className="text-[10px] font-bold uppercase text-emerald-700">Parecer Operacional</p>
+                      <p className="text-xs text-slate-700">{ultimaAvaliacaoRapida.parecer}</p>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <ClipboardCheck className="h-4 w-4 text-primary" /> Avaliações situacionais
-                </CardTitle>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <ClipboardCheck className="h-4 w-4 text-primary" /> Avaliações situacionais
+                  </CardTitle>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="gap-1.5"
+                    onClick={() => {
+                      setAvaliacaoRapida({ ...AVALIACAO_RAPIDA_VAZIA });
+                      setModalAvaliacaoRapidaOpen(true);
+                    }}
+                  >
+                    + Registrar Avaliação Situacional
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="space-y-3">
                 {loadingTalento ? (
@@ -3308,27 +3975,65 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                           )}
                         </div>
                       </div>
-                      {avaliacao.descricaoSituacao && (
-                        <p className="rounded-md bg-muted/30 p-2 text-xs text-muted-foreground">
-                          {avaliacao.descricaoSituacao}
-                        </p>
+                      {avaliacao.origemRapida ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                            <div className="rounded-md bg-muted/30 p-2">
+                              <p className="text-[10px] font-bold uppercase text-muted-foreground">Nota Geral</p>
+                              <p className="font-bold">{avaliacao.notaGeral ?? "—"}/5</p>
+                            </div>
+                            <div className="rounded-md bg-muted/30 p-2">
+                              <p className="text-[10px] font-bold uppercase text-muted-foreground">Pontualidade</p>
+                              <p className="font-bold">{avaliacao.pontualidade ?? "—"}/5</p>
+                            </div>
+                            <div className="rounded-md bg-muted/30 p-2">
+                              <p className="text-[10px] font-bold uppercase text-muted-foreground">Apresentação</p>
+                              <p className="font-bold">{avaliacao.apresentacao ?? "—"}/5</p>
+                            </div>
+                            <div className="rounded-md bg-muted/30 p-2">
+                              <p className="text-[10px] font-bold uppercase text-muted-foreground">Cuidado com Carga</p>
+                              <p className="font-bold">{avaliacao.cuidadoCarga ?? "—"}/5</p>
+                            </div>
+                          </div>
+                          {avaliacao.parecer && (
+                            <div>
+                              <p className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                                Parecer Operacional
+                              </p>
+                              <p className="mt-1 text-sm text-foreground">{avaliacao.parecer}</p>
+                            </div>
+                          )}
+                          {avaliacao.recomendacao && (
+                            <Badge variant="secondary" className="text-[11px]">
+                              Recomendação: {avaliacao.recomendacao}
+                            </Badge>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          {avaliacao.descricaoSituacao && (
+                            <p className="rounded-md bg-muted/30 p-2 text-xs text-muted-foreground">
+                              {avaliacao.descricaoSituacao}
+                            </p>
+                          )}
+                          <div>
+                            <p className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                              Resposta do candidato
+                            </p>
+                            <p className="mt-1 text-sm text-foreground">{avaliacao.resposta || "—"}</p>
+                          </div>
+                          {avaliacao.analise ? (
+                            <details className="rounded-md border border-border/50 bg-muted/20 p-2">
+                              <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                                Análise de Conformidade
+                              </summary>
+                              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">
+                                {JSON.stringify(avaliacao.analise, null, 2)}
+                              </pre>
+                            </details>
+                          ) : null}
+                        </>
                       )}
-                      <div>
-                        <p className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-                          Resposta do candidato
-                        </p>
-                        <p className="mt-1 text-sm text-foreground">{avaliacao.resposta || "—"}</p>
-                      </div>
-                      {avaliacao.analise ? (
-                        <details className="rounded-md border border-border/50 bg-muted/20 p-2">
-                          <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-                            Análise de Conformidade
-                          </summary>
-                          <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">
-                            {JSON.stringify(avaliacao.analise, null, 2)}
-                          </pre>
-                        </details>
-                      ) : null}
                     </div>
                   ))
                 )}
@@ -3398,6 +4103,11 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                     placeholder="ABC-1234"
                     maxLength={8}
                   />
+                  {rodizioPlacaVeiculo && (
+                    <Badge className="w-fit border border-amber-300 bg-amber-50 text-[10px] font-bold text-amber-800 hover:bg-amber-50">
+                      Final {rodizioPlacaVeiculo.digito} • Rodízio {rodizioPlacaVeiculo.dia} SP
+                    </Badge>
+                  )}
                 </div>
                 <div className="space-y-2">
                   <Label className="text-xs">Tipo de Veículo</Label>
@@ -3409,6 +4119,20 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                     <SelectContent>
                       {Object.entries(TIPO_VEICULO_LABEL).map(([k, l]) => (
                         <SelectItem key={k} value={k}>{l}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2 md:col-span-3 rounded-lg border-2 border-blue-200 bg-blue-50/40 p-3">
+                  <Label className="text-xs font-bold text-blue-800">Tipo de Carroceria</Label>
+                  <Select
+                    value={novoVeiculo.tipoCarroceria || ""}
+                    onValueChange={(val) => setNovoVeiculo(prev => ({ ...prev, tipoCarroceria: val as any }))}
+                  >
+                    <SelectTrigger className="h-10 border-blue-300 bg-white"><SelectValue placeholder="Selecione o tipo de carroceria" /></SelectTrigger>
+                    <SelectContent>
+                      {TIPOS_CARROCERIA_VEICULO.map((t) => (
+                        <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -3559,9 +4283,9 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                   >
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="diesel">Diesel S10</SelectItem>
-                      <SelectItem value="gasolina">Gasolina Comum</SelectItem>
-                      <SelectItem value="etanol">Etanol Hidratado</SelectItem>
+                      {OPCOES_COMBUSTIVEL_VEICULO.map((opcao) => (
+                        <SelectItem key={opcao.value} value={opcao.value}>{opcao.label}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -3576,13 +4300,22 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
                   <Label className="text-xs">Tipo de Carga</Label>
-                  <Select onValueChange={(val) => setNovoVeiculo(prev => ({ ...prev, tipoCarga: val as any }))}>
+                  <Select
+                    value={novoVeiculo.tipoCarga || ""}
+                    onValueChange={(val) => setNovoVeiculo(prev => ({
+                      ...prev,
+                      tipoCarga: val as any,
+                      classificacaoTermica:
+                        val === "refrigerado" || val === "congelado" || val === "termico" || val === "misto"
+                          ? (val as any)
+                          : "seco",
+                    }))}
+                  >
                     <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="seco">Seco</SelectItem>
-                      <SelectItem value="refrigerado">Refrigerado</SelectItem>
-                      <SelectItem value="congelado">Congelado</SelectItem>
-                      <SelectItem value="misto">Misto</SelectItem>
+                      {OPCOES_TIPO_CARGA_VEICULO.map((opcao) => (
+                        <SelectItem key={opcao.value} value={opcao.value}>{opcao.label}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -3726,13 +4459,8 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                 } else if (!ocorrenciaResult || ocorrenciaResult.length === 0) {
                   toast.error("Nenhuma ocorrência foi salva. Verifique permissões e tente novamente.");
                 } else {
-                  // Releitura: buscar ocorrências reais do banco após INSERT confirmado
-                  const { data: refreshed } = await supabase
-                    .from("ocorrencias")
-                    .select("*")
-                    .eq("prestador_id", prestadorId)
-                    .order("created_at", { ascending: false });
-                  setOcorrenciasReais(refreshed || []);
+                  // Releitura: busca unificada em ocorrencias + prestador_ocorrencias
+                  await carregarOcorrenciasCompletas();
                   toast.success("Ocorrência salva com sucesso!");
                 }
               } catch (error) {
@@ -3743,6 +4471,111 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
               setModalOcorrenciaOpen(false);
             }}>
               Salvar Ocorrência
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={modalAvaliacaoRapidaOpen} onOpenChange={setModalAvaliacaoRapidaOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Avaliação Situacional Rápida</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label>Nota Geral (1 a 5)</Label>
+              <div className="flex gap-1.5">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setAvaliacaoRapida((prev) => ({ ...prev, notaGeral: n }))}
+                    className={`h-9 w-10 rounded-md border text-sm font-bold transition-colors ${
+                      Number(avaliacaoRapida.notaGeral) === n
+                        ? "border-amber-500 bg-amber-500 text-white"
+                        : "border-border bg-background text-muted-foreground hover:border-amber-300"
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Pontualidade</Label>
+                <Select
+                  value={String(avaliacaoRapida.pontualidade)}
+                  onValueChange={(v) => setAvaliacaoRapida((prev) => ({ ...prev, pontualidade: Number(v) }))}
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <SelectItem key={n} value={String(n)}>{n} / 5</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Apresentação</Label>
+                <Select
+                  value={String(avaliacaoRapida.apresentacao)}
+                  onValueChange={(v) => setAvaliacaoRapida((prev) => ({ ...prev, apresentacao: Number(v) }))}
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <SelectItem key={n} value={String(n)}>{n} / 5</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Cuidado com Carga</Label>
+                <Select
+                  value={String(avaliacaoRapida.cuidadoCarga)}
+                  onValueChange={(v) => setAvaliacaoRapida((prev) => ({ ...prev, cuidadoCarga: Number(v) }))}
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <SelectItem key={n} value={String(n)}>{n} / 5</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Parecer Operacional</Label>
+              <Textarea
+                value={avaliacaoRapida.parecer}
+                onChange={(e) => setAvaliacaoRapida((prev) => ({ ...prev, parecer: e.target.value }))}
+                placeholder="Descreva o parecer operacional sobre o motorista..."
+                rows={3}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Recomendação</Label>
+              <Select
+                value={avaliacaoRapida.recomendacao}
+                onValueChange={(v) => setAvaliacaoRapida((prev) => ({ ...prev, recomendacao: v }))}
+              >
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Recomendado">Recomendado</SelectItem>
+                  <SelectItem value="Recomendado com Ressalvas">Recomendado com Ressalvas</SelectItem>
+                  <SelectItem value="Não Recomendado">Não Recomendado</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setModalAvaliacaoRapidaOpen(false)} disabled={salvandoAvaliacaoRapida}>
+              Cancelar
+            </Button>
+            <Button onClick={() => void salvarAvaliacaoRapida()} disabled={salvandoAvaliacaoRapida}>
+              {salvandoAvaliacaoRapida ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+              Salvar Avaliação
             </Button>
           </div>
         </DialogContent>
@@ -3828,7 +4661,11 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       />
 
       <AprovarPrestadorModal
-        prestador={p}
+        prestador={{
+          ...p,
+          id: p.id || initial?.id,
+          email: emailAcesso.trim() || p.email,
+        }}
         open={modalAprovarOpen}
         onOpenChange={setModalAprovarOpen}
         onSuccess={() => {
