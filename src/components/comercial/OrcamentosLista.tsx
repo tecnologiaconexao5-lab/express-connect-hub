@@ -21,6 +21,8 @@ import { gerarPdfOrcamento } from "./orcamentoPdf";
 import { toOrcamentoInsert, toOrcamentoDomain } from "@/lib/dbMappers";
 import { formatarDataBR } from "@/lib/formatDates";
 import { clienteVeioDeCotacao } from "@/lib/clienteCotacao";
+import { resolverDestinatariosCliente } from "@/lib/clienteEmails";
+import { processarEventoEmail } from "@/services/email/emailAutomationService";
 import {
   aprovarOrcamento,
   gerarOSDoOrcamento,
@@ -315,7 +317,46 @@ const OrcamentosLista = () => {
         { data: new Date().toLocaleString("pt-BR"), acao: "Orçamento enviado ao cliente", usuario: "Usuário atual" },
       ];
       const res = await saveToSupabase({ ...orc, status: "enviado" as OrcamentoStatus, historico: hist }, false);
-      if (res) toast.success("Orçamento marcado como Enviado!");
+      if (res) {
+        toast.success("Orçamento marcado como Enviado!");
+        // Integração automática Para/CC pelo cadastro do cliente (melhor esforço).
+        try {
+          let cli: Record<string, unknown> | null = null;
+          if (orc.clienteId) {
+            const { data } = await supabase.from("clientes").select("*").eq("id", orc.clienteId).maybeSingle();
+            if (data) cli = data as Record<string, unknown>;
+          }
+          if (!cli && orc.cliente) {
+            const { data } = await supabase
+              .from("clientes")
+              .select("*")
+              .or(`razao_social.ilike.${orc.cliente},nome_fantasia.ilike.${orc.cliente}`)
+              .limit(1)
+              .maybeSingle();
+            if (data) cli = data as Record<string, unknown>;
+          }
+          if (cli) {
+            const dest = resolverDestinatariosCliente(cli, "comercial");
+            if (dest.para[0]) {
+              await processarEventoEmail({
+                evento: "orcamento_enviado",
+                destinatario: dest.para[0],
+                cliente: cli,
+                contexto: "comercial",
+                dados: {
+                  numero: orc.numero,
+                  valor: orc.valores?.valorFinal,
+                  cliente: orc.cliente,
+                  para: dest.para,
+                  cc: dest.cc,
+                },
+              });
+            }
+          }
+        } catch (emailErr) {
+          console.warn("[OrcamentosLista] Falha ao enviar orçamento por e-mail:", emailErr);
+        }
+      }
     } catch {
       toast.error("Erro ao atualizar status.");
     }

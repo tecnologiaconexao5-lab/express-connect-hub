@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { ArrowLeft, Plus, CheckCircle, Save, Calendar, Copy, MapPin, Trash2, Edit, AlertTriangle, FileText, Download, Eye, Loader2, Upload, Paperclip, Shield } from "lucide-react";
+import { ArrowLeft, Plus, CheckCircle, Save, Calendar, Copy, MapPin, Trash2, Edit, AlertTriangle, FileText, Download, Eye, Loader2, Upload, Paperclip, Shield, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -26,6 +26,34 @@ import { useFormExitGuard } from "@/hooks/useFormExitGuard";
 import { useRouterBlocker } from "@/hooks/useRouterBlocker";
 import { lerRascunhoForm, limparRascunhoForm, descartarRascunhoForm, useAutoSaveFormDraft } from "@/lib/formDraft";
 import { validarArquivoAnexo, EXTENSOES_ANEXO_ACEITAS } from "@/lib/anexoDocumento";
+import {
+  emailValido,
+  extrairEmailsDeTexto,
+  normalizarContatosAdicionais,
+  type ContatoAdicionalCliente,
+  type TipoDestinatarioContato,
+} from "@/lib/clienteEmails";
+
+const SETORES_CONTATO_CLIENTE = [
+  { value: "Operacional", label: "Operacional" },
+  { value: "Financeiro / Faturamento", label: "Financeiro / Faturamento" },
+  { value: "Comercial", label: "Comercial" },
+  { value: "Expedição / Logística", label: "Expedição / Logística" },
+  { value: "Fiscal / NFS-e", label: "Fiscal / NFS-e" },
+  { value: "Diretoria", label: "Diretoria" },
+  { value: "Outro", label: "Outro" },
+] as const;
+
+const NOTIFICACOES_CONTATO_CLIENTE = [
+  { value: "faturamento", label: "Faturamento / NFS-e" },
+  { value: "operacional", label: "Operacional / Rastreio" },
+  { value: "comercial", label: "Comercial / Cotações" },
+] as const;
+
+const TIPOS_DESTINATARIO_CONTATO_CLIENTE = [
+  { value: "para", label: "Principal (Para)" },
+  { value: "cc", label: "Em Cópia (CC)" },
+] as const;
 import {
   enviarAnexoContrato,
   resolverUrlAnexoContrato,
@@ -270,6 +298,94 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
     setC(prev => ({ ...prev, [field]: value }));
   };
 
+  const contatosAdicionais = normalizarContatosAdicionais(c.contatosAdicionais);
+
+  const atualizarContatosAdicionais = (lista: ContatoAdicionalCliente[]) => {
+    handleChange("contatosAdicionais", lista);
+  };
+
+  const adicionarContatoAdicional = (base?: Partial<ContatoAdicionalCliente>) => {
+    const novo: ContatoAdicionalCliente = {
+      id:
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `contato-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      nome: base?.nome || "",
+      setor: base?.setor || "Outro",
+      email: base?.email || "",
+      telefone: base?.telefone || "",
+      tipo: base?.tipo || "para",
+      notificacoes: base?.notificacoes || [],
+    };
+    atualizarContatosAdicionais([...contatosAdicionais, novo]);
+  };
+
+  const atualizarContatoAdicional = (idx: number, patch: Partial<ContatoAdicionalCliente>) => {
+    atualizarContatosAdicionais(
+      contatosAdicionais.map((contato, i) => (i === idx ? { ...contato, ...patch } : contato)),
+    );
+  };
+
+  const removerContatoAdicional = (idx: number) => {
+    atualizarContatosAdicionais(contatosAdicionais.filter((_, i) => i !== idx));
+  };
+
+  const emailsDasObservacoes = extrairEmailsDeTexto(c.observacoes).filter((email) => {
+    const chave = email.toLowerCase();
+    const corporativo = String(c.email || "").trim().toLowerCase();
+    if (corporativo && chave === corporativo) return false;
+    return !contatosAdicionais.some((contato) => String(contato.email || "").trim().toLowerCase() === chave);
+  });
+
+  const importarEmailsDasObservacoes = () => {
+    const emails = emailsDasObservacoes;
+    if (emails.length === 0) {
+      toast.info("Nenhum novo e-mail encontrado nas observações.");
+      return;
+    }
+    const novasLinhas: ContatoAdicionalCliente[] = emails.map((email, idx) => ({
+      id:
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `contato-import-${Date.now()}-${idx}`,
+      nome: email.split("@")[0] || "Contato importado",
+      setor: "Outro",
+      email,
+      telefone: "",
+      tipo: "para" as TipoDestinatarioContato,
+      notificacoes: ["faturamento", "operacional", "comercial"],
+    }));
+    atualizarContatosAdicionais([...contatosAdicionais, ...novasLinhas]);
+    toast.success(`${novasLinhas.length} e-mail(s) importado(s) das observações.`);
+  };
+
+  const extrairColunaInexistenteCliente = (mensagem?: string | null): string | null => {
+    const texto = String(mensagem || "");
+    const m =
+      texto.match(/Could not find the '([^']+)' column/i) ||
+      texto.match(/column "?([a-zA-Z0-9_]+)"? of relation/i) ||
+      texto.match(/(?:column|coluna)\s+(?:[a-zA-Z0-9_]+\.)?["']?([a-zA-Z0-9_]+)["']?\s+does not exist/i) ||
+      texto.match(/'([^']+)' column/i);
+    return m ? m[1] : null;
+  };
+
+  const salvarClienteComFallback = async (payload: Record<string, unknown>, isUpdate: boolean, id?: string) => {
+    let atual = { ...payload };
+    for (let tentativa = 0; tentativa < 12; tentativa++) {
+      const result = isUpdate
+        ? await supabase.from("clientes").update(atual).eq("id", id).select()
+        : await supabase.from("clientes").insert([atual]).select();
+      if (!result.error) return result;
+      const coluna = extrairColunaInexistenteCliente(result.error.message);
+      if (!coluna || !(coluna in atual)) return result;
+      console.warn(`[ClienteDetalhe] coluna opcional inexistente removida do payload: ${coluna}`);
+      const copia = { ...atual };
+      delete copia[coluna];
+      atual = copia;
+    }
+    return { data: null, error: { message: "Falha ao salvar cliente após fallback de colunas." } };
+  };
+
   const handleContratoFile = (file: File | null) => {
     if (!file) {
       setContratoFile(null);
@@ -348,17 +464,9 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
         if (tenantData) formData.tenantId = tenantData;
       }
 
-      const TABLE_NAME = "clientes";
       const payload = isUpdate ? toClienteUpdate(formData) : toClienteInsert(formData);
 
-      let result;
-      if (isUpdate) {
-        result = await supabase.from(TABLE_NAME).update(payload).eq("id", c.id).select();
-      } else {
-        result = await supabase.from(TABLE_NAME).insert([payload]).select();
-      }
-
-      const { data, error } = result;
+      const { data, error } = await salvarClienteComFallback(payload, isUpdate, c.id);
       if (error) {
         toast.error(`Falha no banco: ${error.message}`);
         return;
@@ -496,7 +604,177 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
               <div><Label>Resp. Financeiro</Label><Input value={c.responsavelFinanceiro || ""} onChange={e => handleChange("responsavelFinanceiro", e.target.value)} /></div>
               <div><Label>Resp. Comercial</Label><Input value={c.responsavelComercial || ""} onChange={e => handleChange("responsavelComercial", e.target.value)} /></div>
               
-              <div className="md:col-span-3"><Label>Observações Gerais</Label><Textarea value={c.observacoes || ""} onChange={e => handleChange("observacoes", e.target.value)} rows={3} /></div>
+              <div className="md:col-span-3">
+                <Label>Observações Gerais</Label>
+                <Textarea value={c.observacoes || ""} onChange={e => handleChange("observacoes", e.target.value)} rows={3} />
+                {emailsDasObservacoes.length > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1.5 text-xs border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:bg-indigo-100"
+                      onClick={importarEmailsDasObservacoes}
+                    >
+                      <Mail className="h-3.5 w-3.5" /> Importar e-mails das observações
+                    </Button>
+                    <span className="text-[11px] text-muted-foreground">
+                      {emailsDasObservacoes.length} e-mail(s) detectado(s): {emailsDasObservacoes.join(", ")}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="md:col-span-3 rounded-xl border border-indigo-200 bg-indigo-50/30 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold text-slate-800">Outros Responsáveis & E-mails (Para / Cópia)</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Contatos adicionais usados automaticamente nos envios de e-mail do TMS (Para e Em Cópia/CC).
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5 border-indigo-300 bg-white text-indigo-700 hover:bg-indigo-50"
+                    onClick={() => adicionarContatoAdicional()}
+                  >
+                    <Plus className="h-4 w-4" /> + Adicionar Responsável / E-mail
+                  </Button>
+                </div>
+
+                {contatosAdicionais.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-indigo-200 bg-white/70 px-3 py-4 text-center text-xs text-muted-foreground">
+                    Nenhum responsável/e-mail adicional cadastrado.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {contatosAdicionais.map((contato, idx) => {
+                      const emailInvalido = Boolean(String(contato.email || "").trim()) && !emailValido(contato.email);
+                      const notificacoesAtivas = contato.notificacoes || [];
+                      return (
+                        <div key={contato.id || idx} className="rounded-lg border border-slate-200 bg-white p-3 space-y-3 shadow-sm">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-black uppercase tracking-wide text-slate-500">
+                              Responsável / E-mail {idx + 1}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                              onClick={() => removerContatoAdicional(idx)}
+                              title="Remover responsável/e-mail"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                            <div className="space-y-1">
+                              <Label className="text-xs">Nome do Responsável</Label>
+                              <Input
+                                value={contato.nome || ""}
+                                onChange={(e) => atualizarContatoAdicional(idx, { nome: e.target.value })}
+                                placeholder="Ex.: Dennis Cavalcante, Expedição"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">Setor / Área</Label>
+                              <Select
+                                value={contato.setor || "Outro"}
+                                onValueChange={(val) => {
+                                  const patch: Partial<ContatoAdicionalCliente> = { setor: val };
+                                  if (
+                                    /financeiro|faturamento|fiscal/i.test(val) &&
+                                    (contato.notificacoes || []).length === 0
+                                  ) {
+                                    patch.notificacoes = ["faturamento"];
+                                  }
+                                  atualizarContatoAdicional(idx, patch);
+                                }}
+                              >
+                                <SelectTrigger><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  {SETORES_CONTATO_CLIENTE.map((setor) => (
+                                    <SelectItem key={setor.value} value={setor.value}>{setor.label}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">E-mail</Label>
+                              <Input
+                                type="email"
+                                value={contato.email || ""}
+                                onChange={(e) => atualizarContatoAdicional(idx, { email: e.target.value })}
+                                placeholder="responsavel@cliente.com.br"
+                                className={emailInvalido ? "border-rose-400 focus-visible:ring-rose-300" : ""}
+                              />
+                              {emailInvalido && (
+                                <p className="text-[10px] font-semibold text-rose-600">Informe um e-mail com formato válido.</p>
+                              )}
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">Telefone / WhatsApp (opcional)</Label>
+                              <Input
+                                value={contato.telefone || ""}
+                                onChange={(e) => atualizarContatoAdicional(idx, { telefone: e.target.value })}
+                                placeholder="(11) 99999-9999"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs">Tipo de Destinatário</Label>
+                              <Select
+                                value={contato.tipo === "cc" ? "cc" : "para"}
+                                onValueChange={(val) =>
+                                  atualizarContatoAdicional(idx, { tipo: val === "cc" ? "cc" : "para" })
+                                }
+                              >
+                                <SelectTrigger><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  {TIPOS_DESTINATARIO_CONTATO_CLIENTE.map((tipo) => (
+                                    <SelectItem key={tipo.value} value={tipo.value}>{tipo.label}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-1 md:col-span-3">
+                              <Label className="text-xs">Recebe notificações de:</Label>
+                              <div className="flex flex-wrap gap-2">
+                                {NOTIFICACOES_CONTATO_CLIENTE.map((notif) => {
+                                  const ativo = notificacoesAtivas.includes(notif.value);
+                                  return (
+                                    <button
+                                      key={notif.value}
+                                      type="button"
+                                      onClick={() =>
+                                        atualizarContatoAdicional(idx, {
+                                          notificacoes: ativo
+                                            ? notificacoesAtivas.filter((n) => n !== notif.value)
+                                            : [...notificacoesAtivas, notif.value],
+                                        })
+                                      }
+                                      className={
+                                        ativo
+                                          ? "rounded-full border border-indigo-500 bg-indigo-600 px-3 py-1 text-[11px] font-bold text-white"
+                                          : "rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-600 hover:border-indigo-300"
+                                      }
+                                    >
+                                      {ativo ? "✓ " : ""}{notif.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </CardContent>
           </Card>
 

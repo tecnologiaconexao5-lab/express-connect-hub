@@ -12,6 +12,12 @@ import {
   codigoDeCondicaoRepasse,
   obterOpcaoCondicaoPagamento,
 } from "./condicaoPagamentoPrestador";
+import {
+  emailValido,
+  normalizarContatosAdicionais,
+  separarEmails,
+  type ContatoAdicionalCliente,
+} from "./clienteEmails";
 
 // ---------------- UTILITÁRIOS ----------------
 const safeString = (value: unknown, defaultValue = ""): string => {
@@ -649,6 +655,7 @@ export interface ClienteForm {
   responsavelOperacional?: string;
   responsavelFinanceiro?: string;
   responsavelComercial?: string;
+  contatosAdicionais?: ContatoAdicionalCliente[];
   observacoes?: string;
   origemComercial?: string;
   dataCadastro?: string | null;
@@ -657,6 +664,7 @@ export interface ClienteForm {
   exigePortal?: boolean;
   aceitaApi?: boolean;
   tenantId?: string;
+  metadata?: Record<string, unknown>;
 
   // Comercial
   tipoCobranca?: string;
@@ -708,6 +716,10 @@ export interface ClienteRow {
   responsavel_operacional?: string;
   responsavel_financeiro?: string;
   responsavel_comercial?: string;
+  contatos_adicionais?: unknown;
+  email_financeiro?: string | null;
+  emails_copia?: unknown;
+  metadata?: Record<string, unknown> | null;
   observacoes?: string;
   origem_comercial?: string;
   data_cadastro?: string | null;
@@ -746,6 +758,70 @@ export interface ClienteRow {
 
   created_at?: string;
   updated_at?: string;
+}
+
+function aplicarContatosAdicionaisCliente(
+  d: Record<string, unknown>,
+  form: Partial<ClienteForm>,
+): void {
+  if (form.contatosAdicionais === undefined) return;
+  const contatos = normalizarContatosAdicionais(form.contatosAdicionais);
+  const emailsCopia = contatos
+    .filter((c) => c.tipo === "cc")
+    .map((c) => String(c.email || "").trim())
+    .filter((e) => emailValido(e));
+  const emailsFinanceiros = contatos
+    .filter((c) => {
+      const setor = String(c.setor || "").toLowerCase();
+      const notifs = (c.notificacoes || []).join(" ").toLowerCase();
+      return /financeiro|faturamento|fiscal|nfs/.test(`${setor} ${notifs}`);
+    })
+    .map((c) => String(c.email || "").trim())
+    .filter((e) => emailValido(e));
+
+  const metaBase =
+    form.metadata && typeof form.metadata === "object" ? { ...form.metadata } : {};
+  d.contatos_adicionais = contatos;
+  d.metadata = {
+    ...metaBase,
+    contatos_adicionais: contatos,
+    emails_financeiros: emailsFinanceiros,
+    emails_copia: emailsCopia,
+  };
+  if (emailsFinanceiros[0]) d.email_financeiro = emailsFinanceiros[0];
+  d.emails_copia = emailsCopia;
+}
+
+function contatosAdicionaisDaLinha(item: ClienteRow): ContatoAdicionalCliente[] {
+  const direto = normalizarContatosAdicionais(
+    item.contatos_adicionais ?? item.metadata?.contatos_adicionais,
+  );
+  if (direto.length > 0) return direto;
+  const legado: ContatoAdicionalCliente[] = [];
+  const emailFinanceiro = String(item.email_financeiro || "").trim();
+  if (emailFinanceiro && emailValido(emailFinanceiro)) {
+    legado.push({
+      nome: "Financeiro",
+      setor: "Financeiro / Faturamento",
+      email: emailFinanceiro,
+      tipo: "para",
+      notificacoes: ["faturamento"],
+    });
+  }
+  const copias = separarEmails(
+    Array.isArray(item.emails_copia) ? item.emails_copia.join(",") : item.emails_copia,
+  );
+  for (const email of copias) {
+    if (legado.some((c) => String(c.email || "").toLowerCase() === email.toLowerCase())) continue;
+    legado.push({
+      nome: "Cópia",
+      setor: "Outro",
+      email,
+      tipo: "cc",
+      notificacoes: ["faturamento", "operacional", "comercial"],
+    });
+  }
+  return legado;
 }
 
 export const toClienteInsert = (form: Partial<ClienteForm>): Record<string, unknown> => {
@@ -809,6 +885,8 @@ export const toClienteInsert = (form: Partial<ClienteForm>): Record<string, unkn
   if (has(form.regimeTributario)) d.regime_tributario = form.regimeTributario;
   if (form.aliquotaIss !== undefined) d.aliquota_iss = form.aliquotaIss;
   if (form.incentivoFiscal !== undefined) d.incentivo_fiscal = form.incentivoFiscal;
+
+  aplicarContatosAdicionaisCliente(d, form);
 
   // Data de cadastro: informada pelo usuário ou data de hoje (cliente novo)
   d.data_cadastro = has(form.dataCadastro) ? form.dataCadastro : hojeISO();
@@ -883,6 +961,8 @@ export const toClienteUpdate = (form: Partial<ClienteForm>): Record<string, unkn
   if (form.aliquotaIss !== undefined) d.aliquota_iss = form.aliquotaIss;
   if (form.incentivoFiscal !== undefined) d.incentivo_fiscal = form.incentivoFiscal;
 
+  aplicarContatosAdicionaisCliente(d, form);
+
   // Data de cadastro: persiste o valor editado (limpar o campo grava NULL)
   if (form.dataCadastro !== undefined) d.data_cadastro = form.dataCadastro || null;
 
@@ -919,6 +999,11 @@ export const fromClienteRow = (item: ClienteRow): ClienteForm => ({
   responsavelOperacional: item.responsavel_operacional || item.responsavelOperacional,
   responsavelFinanceiro: item.responsavel_financeiro || item.responsavelFinanceiro,
   responsavelComercial: item.responsavel_comercial || item.responsavelComercial,
+  contatosAdicionais: contatosAdicionaisDaLinha(item),
+  metadata:
+    item.metadata && typeof item.metadata === "object"
+      ? (item.metadata as Record<string, unknown>)
+      : undefined,
   observacoes: item.observacoes,
   origemComercial: item.origem_comercial || item.origemComercial,
   dataCadastro: item.data_cadastro,

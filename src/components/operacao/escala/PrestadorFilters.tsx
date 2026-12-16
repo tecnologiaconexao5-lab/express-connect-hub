@@ -74,7 +74,7 @@ export function PrestadorFilters({
       <div className="relative mb-3">
         <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
         <Input
-          placeholder="Buscar por placa ou nome..."
+          placeholder="Buscar por placa, motorista ou alocação (ex: 0002)..."
           className="pl-9 text-xs h-9"
           value={filtroNome}
           onChange={(e) => onFiltroNomeChange(e.target.value)}

@@ -11,16 +11,26 @@ import {
   Gauge,
   Image as ImageIcon,
   Loader2,
+  Mail,
   MapPin,
   Package,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Signature,
   Truck,
   Wallet,
 } from "lucide-react";
-import { Dialog, DialogContent, DialogTitle, DialogCloseButton } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle, DialogCloseButton, DialogHeader, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  juntarEmails,
+  resolverDestinatariosCliente,
+  separarEmails,
+} from "@/lib/clienteEmails";
+import { enviarEmailCliente } from "@/services/email/zohoEmailService";
 import { Badge } from "@/components/ui/badge";
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import { toast } from "sonner";
@@ -243,6 +253,10 @@ export default function DossieRotaFechada({
   const [dados, setDados] = useState<DadosDossie | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [gerandoPdf, setGerandoPdf] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [emailPara, setEmailPara] = useState("");
+  const [emailCc, setEmailCc] = useState("");
+  const [enviandoEmail, setEnviandoEmail] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alocacaoRef = useRef(alocacao);
   alocacaoRef.current = alocacao;
@@ -601,6 +615,72 @@ export default function DossieRotaFechada({
     }
   }, [dados, resumo, midias, alocacaoId, checklistVeiculo, codigoAlocacao]);
 
+  const abrirEmailRelatorio = useCallback(async () => {
+    if (!dados) return;
+    const aloc = (dados.aloc || {}) as Record<string, any>;
+    const clienteId = String(aloc.cliente_id || aloc.clienteId || "").trim();
+    const clienteNome = String(resumo.cliente || "").trim();
+    let cli: Record<string, unknown> | null = null;
+    if (clienteId) {
+      const { data } = await supabase.from("clientes").select("*").eq("id", clienteId).maybeSingle();
+      if (data) cli = data as Record<string, unknown>;
+    }
+    if (!cli && clienteNome && clienteNome !== "—") {
+      const { data } = await supabase
+        .from("clientes")
+        .select("*")
+        .or(`razao_social.ilike.${clienteNome},nome_fantasia.ilike.${clienteNome}`)
+        .limit(1)
+        .maybeSingle();
+      if (data) cli = data as Record<string, unknown>;
+    }
+    const dest = resolverDestinatariosCliente(cli || {}, "operacional");
+    setEmailPara(juntarEmails(dest.para));
+    setEmailCc(juntarEmails(dest.cc));
+    setEmailOpen(true);
+  }, [dados, resumo.cliente]);
+
+  const enviarEmailRelatorio = useCallback(async () => {
+    const para = separarEmails(emailPara);
+    if (para.length === 0) {
+      toast.error("Informe ao menos um destinatário em Para.");
+      return;
+    }
+    const cc = separarEmails(emailCc);
+    setEnviandoEmail(true);
+    try {
+      const resposta = await enviarEmailCliente(
+        para[0],
+        resumo.cliente || "Cliente",
+        "geral",
+        {
+          assunto: `Relatório Executivo da Operação — ${resumo.romaneio || codigoAlocacao || "Conexão Express"}`,
+          mensagem: `Segue o Relatório Executivo da Operação ${codigoAlocacao || resumo.romaneio || ""} — cliente ${resumo.cliente || ""} — unidade ${resumo.unidade || ""}.`,
+          cliente: resumo.cliente,
+          unidade: resumo.unidade,
+          romaneio: resumo.romaneio,
+          codigo_alocacao: codigoAlocacao,
+          paradas: resumo.totalParadas,
+          entregues: resumo.entregues,
+          pendentes: resumo.pendentes,
+          devolvidas: resumo.devolvidas,
+        },
+        juntarEmails([...para.slice(1), ...cc]),
+      );
+      if (resposta.success) {
+        toast.success(cc.length > 0 ? `Relatório enviado com ${cc.length} e-mail(s) em cópia.` : "Relatório enviado por e-mail.");
+        setEmailOpen(false);
+      } else {
+        toast.error(resposta.error || resposta.reason || "Não foi possível enviar o e-mail.");
+      }
+    } catch (e) {
+      console.error("[RelatorioExecutivo] Erro ao enviar e-mail:", e);
+      toast.error("Não foi possível enviar o Relatório Executivo por e-mail.");
+    } finally {
+      setEnviandoEmail(false);
+    }
+  }, [emailPara, emailCc, resumo, codigoAlocacao]);
+
   const conteudo = (
     <div className="flex flex-col min-h-0">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
@@ -616,6 +696,9 @@ export default function DossieRotaFechada({
           </div>
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
+          <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => void abrirEmailRelatorio()} disabled={!dados}>
+            <Mail className="h-3.5 w-3.5" /> Enviar por E-mail
+          </Button>
           <Button size="sm" className="h-8 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700" onClick={gerarPdf} disabled={gerandoPdf || !dados}>
             {gerandoPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
             Exportar Relatório PDF
@@ -903,6 +986,44 @@ export default function DossieRotaFechada({
       </div>
 
       <Lightbox open={Boolean(lightboxUrl)} media={midias} currentUrl={lightboxUrl} onUrlChange={setLightboxUrl} />
+
+      <Dialog open={emailOpen} onOpenChange={setEmailOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Mail className="h-5 w-5 text-indigo-600" /> Enviar Relatório Executivo por E-mail
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <p className="text-xs text-muted-foreground">
+              Destinatários preenchidos automaticamente pelo cadastro do cliente (E-mail Corporativo + responsáveis Para / CC).
+            </p>
+            <div className="space-y-1">
+              <Label className="text-xs">Para</Label>
+              <Input
+                value={emailPara}
+                onChange={(e) => setEmailPara(e.target.value)}
+                placeholder="cliente@exemplo.com, financeiro@exemplo.com"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Em Cópia (CC)</Label>
+              <Input
+                value={emailCc}
+                onChange={(e) => setEmailCc(e.target.value)}
+                placeholder="copia@exemplo.com"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEmailOpen(false)} disabled={enviandoEmail}>Cancelar</Button>
+            <Button onClick={() => void enviarEmailRelatorio()} disabled={enviandoEmail} className="gap-1.5">
+              {enviandoEmail ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              {enviandoEmail ? "Enviando..." : "Enviar Relatório"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 

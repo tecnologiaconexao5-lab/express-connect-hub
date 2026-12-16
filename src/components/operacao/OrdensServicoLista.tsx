@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
 import PaginationBar from "@/components/ui/PaginationBar";
 import { supabase } from "@/lib/supabase";
+import { validarSenhaExclusaoAdmin } from "@/lib/adminPassword";
 import { toast } from "sonner";
 import { OrdemServico, obterStatusGlobalOS, statusesOSParaGlobalFiltro } from "./osTypes";
 import { STATUS_GLOBAL_INFO, obterClasseBadgeGlobal, STATUS_FILTRO_OPCOES, type StatusGlobal } from "./statusGlobal";
@@ -175,6 +176,7 @@ const OrdensServicoLista = () => {
   
   // Exclusão
   const [osParaExcluir, setOsParaExcluir] = useState<OrdemServico | null>(null);
+  const [adminPassword, setAdminPassword] = useState("");
   const [vinculosCount, setVinculosCount] = useState({ escalas: 0, financeiro: 0, pagamentos: 0 });
   const [excluindo, setExcluindo] = useState(false);
   // Finalização da OS (modo rápido / detalhado por endereço)
@@ -1095,8 +1097,11 @@ const OrdensServicoLista = () => {
   const handleDelete = async () => {
     if (!osParaExcluir) return;
 
-    // TEMPORÁRIO (limpeza de testes): exclusão liberada sem senha administrativa.
-    // Reativar a validação ao fim da homologação.
+    // Senha administrativa centralizada (padrão oficial: admin123).
+    if (!validarSenhaExclusaoAdmin(adminPassword)) {
+      toast.error("Senha de administrador incorreta!");
+      return;
+    }
 
     try {
       setExcluindo(true);
@@ -2007,7 +2012,13 @@ const OrdensServicoLista = () => {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!osParaExcluir} onOpenChange={() => setOsParaExcluir(null)}>
+      <Dialog
+        open={!!osParaExcluir}
+        onOpenChange={() => {
+          setOsParaExcluir(null);
+          setAdminPassword("");
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-red-600 flex items-center gap-2">
@@ -2028,14 +2039,35 @@ const OrdensServicoLista = () => {
               </div>
             )}
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-              <p className="text-xs font-bold text-amber-800">Exclusão liberada temporariamente</p>
+              <p className="text-xs font-bold text-amber-800">Confirmação por senha administrativa</p>
               <p className="mt-0.5 text-[11px] text-amber-700">
-                A senha administrativa está desativada nesta fase (limpeza das OS de teste).
+                Exclusão liberada temporariamente foi substituída pela senha administrativa padrão (admin123).
               </p>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="os-admin-password" className="text-xs">Senha de Administrador</Label>
+              <Input
+                id="os-admin-password"
+                type="password"
+                value={adminPassword}
+                onChange={(e) => setAdminPassword(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleDelete();
+                }}
+                placeholder="Digite a senha administrativa"
+              />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOsParaExcluir(null)}>Cancelar</Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setOsParaExcluir(null);
+                setAdminPassword("");
+              }}
+            >
+              Cancelar
+            </Button>
             <Button variant="destructive" onClick={handleDelete} disabled={excluindo}>
               {excluindo ? "Excluindo..." : "Confirmar Exclusão"}
             </Button>

@@ -7,6 +7,11 @@ import {
   sendToN8N,
 } from "./zohoEmailService";
 import { generateHTMLTemplate } from "./emailTemplates";
+import {
+  juntarEmails,
+  resolverDestinatariosCliente,
+  type ContextoEmailCliente,
+} from "@/lib/clienteEmails";
 
 export type EventoEmail =
   | "cliente_criado"
@@ -26,12 +31,17 @@ export interface AutomacaoEmailParams {
   evento: EventoEmail;
   destinatario: string;
   dados: Record<string, unknown>;
+  /** Cliente selecionado — resolve automaticamente Para/CC (contatos adicionais). */
+  cliente?: Record<string, unknown> | null;
+  contexto?: ContextoEmailCliente;
+  cc?: string;
 }
 
 const mapEventoToEmailFunction = async (
   evento: EventoEmail,
   destinatario: string,
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<{ success: boolean; reason?: string }> => {
   switch (evento) {
     case "cliente_criado":
@@ -40,43 +50,43 @@ const mapEventoToEmailFunction = async (
         email: dados.email,
         tipo_conta: dados.tipo,
         link_portal: dados.link_portal,
-      });
+      }, cc);
 
     case "os_criada":
-      return enviarEmailOSCriada(destinatario, dados);
+      return enviarEmailOSCriada(destinatario, dados, cc);
 
     case "os_finalizada":
-      return enviarEmailOperacional(destinatario, "entrega", dados);
+      return enviarEmailOperacional(destinatario, "entrega", dados, cc);
 
     case "orcamento_enviado":
-      return enviarEmailOrcamento(destinatario, dados);
+      return enviarEmailOrcamento(destinatario, dados, cc);
 
     case "orcamento_aprovado":
       return enviarEmailComercial(destinatario, "followup", {
         proposta: dados.numero_orcamento,
         status: "aprovado",
-      });
+      }, cc);
 
     case "entrega_concluida":
-      return enviarEmailOperacional(destinatario, "entrega", dados);
+      return enviarEmailOperacional(destinatario, "entrega", dados, cc);
 
     case "comprovante_disponivel":
-      return enviarEmailComprovanteEntrega(destinatario, dados);
+      return enviarEmailComprovanteEntrega(destinatario, dados, cc);
 
     case "boleto_disponivel":
-      return enviarEmailFinanceiro(destinatario, "boleto", dados);
+      return enviarEmailFinanceiro(destinatario, "boleto", dados, cc);
 
     case "xml_recebido":
       return { success: true };
 
     case "followup_comercial":
-      return enviarEmailComercial(destinatario, "followup", dados);
+      return enviarEmailComercial(destinatario, "followup", dados, cc);
 
     case "pesquisa_satisfacao":
-      return enviarEmailPesquisaSatisfacao(destinatario, dados);
+      return enviarEmailPesquisaSatisfacao(destinatario, dados, cc);
 
     case "pagamento_prestador":
-      return enviarEmailFinanceiro(destinatario, "pagamento_prestador", dados);
+      return enviarEmailFinanceiro(destinatario, "pagamento_prestador", dados, cc);
 
     default:
       return { success: false, reason: "Evento desconhecido" };
@@ -86,7 +96,18 @@ const mapEventoToEmailFunction = async (
 export const processarEventoEmail = async (
   params: AutomacaoEmailParams
 ): Promise<{ success: boolean; reason?: string }> => {
-  const { evento, destinatario, dados } = params;
+  const { evento, dados } = params;
+  const contextoPadrao: ContextoEmailCliente =
+    evento === "boleto_disponivel" || evento === "pagamento_prestador"
+      ? "fiscal"
+      : evento === "orcamento_enviado" || evento === "orcamento_aprovado" || evento === "followup_comercial"
+        ? "comercial"
+        : "operacional";
+  const resolvidos = params.cliente
+    ? resolverDestinatariosCliente(params.cliente, params.contexto || contextoPadrao)
+    : null;
+  const destinatario = resolvidos?.para[0] || params.destinatario;
+  const cc = params.cc || (resolvidos ? juntarEmails(resolvidos.cc) : "");
 
   if (!destinatario) {
     console.warn("[EmailAutomation] Destinatário vazio. Pulando.");
@@ -100,13 +121,13 @@ export const processarEventoEmail = async (
     evento,
     destinatario,
     assunto: getAssuntoFromEvento(evento, dados),
-    dados,
+    dados: { ...dados, ...(cc ? { cc } : {}) },
     origem: "tms_conexao_express",
   };
 
   await sendToN8N(emailEvent);
 
-  return mapEventoToEmailFunction(evento, destinatario, dados);
+  return mapEventoToEmailFunction(evento, destinatario, dados, cc || undefined);
 };
 
 const getSetorFromEvento = (

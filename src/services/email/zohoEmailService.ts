@@ -218,7 +218,8 @@ export const enviarEmailCliente = async (
   to: string,
   nomeCliente: string,
   tipo: "boas_vindas" | "atualizacao" | "cobranca" | "geral",
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const templates: Record<string, { subject: string; body: string }> = {
     boas_vindas: {
@@ -251,7 +252,7 @@ export const enviarEmailCliente = async (
     evento: `cliente_email_${tipo}`,
     destinatario: to,
     assunto: template.subject,
-    dados,
+    dados: { ...dados, ...(cc ? { cc } : {}) },
     origem: "tms_conexao_express",
   };
 
@@ -259,6 +260,7 @@ export const enviarEmailCliente = async (
 
   return sendEmail({
     to,
+    cc,
     subject: template.subject,
     body: template.body,
     html: true,
@@ -268,7 +270,8 @@ export const enviarEmailCliente = async (
 export const enviarEmailOperacional = async (
   to: string,
   tipo: "os_criada" | "os_atualizada" | "ocorrencia" | "entrega",
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const templates: Record<string, { subject: string; body: string }> = {
     os_criada: {
@@ -299,7 +302,7 @@ export const enviarEmailOperacional = async (
     evento: `operacional_${tipo}`,
     destinatario: to,
     assunto: template.subject,
-    dados,
+    dados: { ...dados, ...(cc ? { cc } : {}) },
     origem: "tms_conexao_express",
   };
 
@@ -307,6 +310,7 @@ export const enviarEmailOperacional = async (
 
   return sendEmail({
     to,
+    cc,
     subject: template.subject,
     body: template.body,
     html: true,
@@ -316,7 +320,8 @@ export const enviarEmailOperacional = async (
 export const enviarEmailComercial = async (
   to: string,
   tipo: "orcamento" | "proposta" | "followup" | "revisao",
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const templates: Record<string, { subject: string; body: string }> = {
     orcamento: {
@@ -347,7 +352,7 @@ export const enviarEmailComercial = async (
     evento: `comercial_${tipo}`,
     destinatario: to,
     assunto: template.subject,
-    dados,
+    dados: { ...dados, ...(cc ? { cc } : {}) },
     origem: "tms_conexao_express",
   };
 
@@ -355,6 +360,7 @@ export const enviarEmailComercial = async (
 
   return sendEmail({
     to,
+    cc,
     subject: template.subject,
     body: template.body,
     html: true,
@@ -364,7 +370,8 @@ export const enviarEmailComercial = async (
 export const enviarEmailFinanceiro = async (
   to: string,
   tipo: "boleto" | "recibo" | "cobranca" | "pagamento_prestador",
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const templates: Record<string, { subject: string; body: string }> = {
     boleto: {
@@ -395,7 +402,7 @@ export const enviarEmailFinanceiro = async (
     evento: `financeiro_${tipo}`,
     destinatario: to,
     assunto: template.subject,
-    dados,
+    dados: { ...dados, ...(cc ? { cc } : {}) },
     origem: "tms_conexao_express",
   };
 
@@ -403,6 +410,7 @@ export const enviarEmailFinanceiro = async (
 
   return sendEmail({
     to,
+    cc,
     subject: template.subject,
     body: template.body,
     html: true,
@@ -411,7 +419,8 @@ export const enviarEmailFinanceiro = async (
 
 export const enviarEmailComprovanteEntrega = async (
   to: string,
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const evento: EmailEvent = {
     setor: "cliente",
@@ -428,6 +437,7 @@ export const enviarEmailComprovanteEntrega = async (
 
   return sendEmail({
     to,
+    cc,
     subject: "Comprovante de entrega disponível",
     body: `Seu comprovante de entrega está disponível. OS: ${dados.numero_os}`,
     html: true,
@@ -436,7 +446,8 @@ export const enviarEmailComprovanteEntrega = async (
 
 export const enviarEmailOrcamento = async (
   to: string,
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const evento: EmailEvent = {
     setor: "comercial",
@@ -453,6 +464,7 @@ export const enviarEmailOrcamento = async (
 
   return sendEmail({
     to,
+    cc,
     subject: "Orçamento TMS Conexão Express",
     body: `Segue orçamento ${dados.numero}. Valor: R$ ${dados.valor}`,
     html: true,
@@ -461,7 +473,8 @@ export const enviarEmailOrcamento = async (
 
 export const enviarEmailOSCriada = async (
   to: string,
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const evento: EmailEvent = {
     setor: "operacional",
@@ -478,6 +491,7 @@ export const enviarEmailOSCriada = async (
 
   return sendEmail({
     to,
+    cc,
     subject: `OS ${dados.numero_os} criada`,
     body: `Ordem de serviço ${dados.numero_os} foi criada. Cliente: ${dados.cliente}`,
     html: true,
@@ -486,7 +500,8 @@ export const enviarEmailOSCriada = async (
 
 export const enviarEmailPesquisaSatisfacao = async (
   to: string,
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  cc?: string
 ): Promise<EmailResponse> => {
   const evento: EmailEvent = {
     setor: "cliente",
@@ -503,6 +518,7 @@ export const enviarEmailPesquisaSatisfacao = async (
 
   return sendEmail({
     to,
+    cc,
     subject: "Pesquisa de satisfação - TMS Conexão Express",
     body: "Sua opinião é importante! Responda nossa pesquisa.",
     html: true,

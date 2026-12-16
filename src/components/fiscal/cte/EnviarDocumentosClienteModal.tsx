@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Send, Mail, FileText, CheckCircle2, XCircle, Loader2, AlertTriangle } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { toast } from "sonner";
 import { enviarDocumentosFiscaisCliente } from "@/services/fiscal/focusService";
+import { supabase } from "@/lib/supabase";
+import { juntarEmails, resolverDestinatariosCliente } from "@/lib/clienteEmails";
 
 interface EnviarDocumentosClienteModalProps {
   open: boolean;
@@ -17,22 +19,64 @@ interface EnviarDocumentosClienteModalProps {
   romaneioNumero?: string;
   loteId?: string;
   clienteNome?: string;
+  clienteId?: string | null;
+  cliente?: Record<string, unknown> | null;
 }
 
-export default function EnviarDocumentosClienteModal({ open, onOpenChange, ctes, romaneioNumero, loteId, clienteNome }: EnviarDocumentosClienteModalProps) {
+export default function EnviarDocumentosClienteModal({ open, onOpenChange, ctes, romaneioNumero, loteId, clienteNome, clienteId, cliente }: EnviarDocumentosClienteModalProps) {
   const [destinatarios, setDestinatarios] = useState("");
   const [cc, setCc] = useState("");
   const [assunto, setAssunto] = useState("");
   const [mensagem, setMensagem] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [resultado, setResultado] = useState<any>(null);
+  const [clienteCarregado, setClienteCarregado] = useState<Record<string, unknown> | null>(null);
+
+  const legadoDestinatarios = ctes[0]?.metadata?.email_cliente?.destinatarios || [];
+  const legadoCc = ctes[0]?.metadata?.email_cliente?.cc || [];
+  const idClienteEfetivo = clienteId || ctes[0]?.cliente_id || null;
+
+  const preencherDestinatarios = (cli: Record<string, unknown> | null | undefined) => {
+    const dest = resolverDestinatariosCliente(cli || {}, "fiscal");
+    const para = dest.para.length ? dest.para : legadoDestinatarios;
+    const copia = dest.cc.length ? dest.cc : legadoCc;
+    setDestinatarios(juntarEmails(para));
+    setCc(juntarEmails(copia));
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    let ativo = true;
+    const carregarCliente = async () => {
+      let cli: Record<string, unknown> | null = cliente && typeof cliente === "object" ? cliente : null;
+      if (!cli && idClienteEfetivo) {
+        const { data } = await supabase.from("clientes").select("*").eq("id", idClienteEfetivo).maybeSingle();
+        if (data) cli = data as Record<string, unknown>;
+      }
+      if (!cli && clienteNome) {
+        const { data } = await supabase
+          .from("clientes")
+          .select("*")
+          .or(`razao_social.ilike.${clienteNome},nome_fantasia.ilike.${clienteNome}`)
+          .limit(1)
+          .maybeSingle();
+        if (data) cli = data as Record<string, unknown>;
+      }
+      if (!ativo) return;
+      setClienteCarregado(cli);
+      if (cli) preencherDestinatarios(cli);
+    };
+    void carregarCliente();
+    return () => {
+      ativo = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, idClienteEfetivo, clienteNome]);
 
   const resetForm = () => {
-    const destDefault = ctes[0]?.metadata?.email_cliente?.destinatarios?.[0] || "";
-    setDestinatarios(destDefault);
+    preencherDestinatarios(clienteCarregado || cliente || null);
     setAssunto(`Documentos fiscais CT-e — ${romaneioNumero ? `Romaneio ${romaneioNumero}` : loteId ? `Lote ${loteId}` : ""} — ${clienteNome || "Cliente"}`);
     setMensagem(`Prezados,\n\nSegue em anexo os documentos fiscais.\n\nRomaneio: ${romaneioNumero || "N/A"}\nQuantidade de CT-es: ${ctes.length}\nCliente: ${clienteNome || "N/A"}\n\nFicamos a disposicao para qualquer duvida.\n\nAtenciosamente,\nConexao Express`);
-    setCc("");
     setResultado(null);
   };
 
@@ -112,12 +156,15 @@ export default function EnviarDocumentosClienteModal({ open, onOpenChange, ctes,
             </div>
           )}
 
+          <p className="text-[11px] text-muted-foreground">
+            Para e Em Cópia (CC) preenchidos automaticamente pelo cadastro do cliente (e-mail corporativo + responsáveis adicionais).
+          </p>
           <div>
-            <Label className="text-xs">Destinatarios * (separados por virgula)</Label>
+            <Label className="text-xs">Para * (separados por vírgula)</Label>
             <Input value={destinatarios} onChange={(e) => setDestinatarios(e.target.value)} placeholder="cliente@exemplo.com" className="text-sm" />
           </div>
           <div>
-            <Label className="text-xs">CC (opcional)</Label>
+            <Label className="text-xs">Em Cópia (CC)</Label>
             <Input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="copia@exemplo.com" className="text-sm" />
           </div>
           <div>

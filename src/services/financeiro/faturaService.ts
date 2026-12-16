@@ -19,6 +19,7 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import { supabase } from "@/lib/supabase";
+import { resolverDestinatariosCliente } from "@/lib/clienteEmails";
 import {
   type Fatura,
   type FaturaItem,
@@ -543,6 +544,10 @@ export interface DadosClienteFatura {
    * complemento, bairro, CEP, cidade/UF) pronto para o PDF.
    */
   enderecoCompleto?: string | null;
+  /** Destinatários resolvidos do cadastro (E-mail Corporativo + contatos Para/CC). */
+  emailsPara?: string[];
+  emailsCopia?: string[];
+  todosEmails?: string[];
 }
 
 /** Endereço estruturado do cliente (tabela enderecos_clientes). */
@@ -751,7 +756,7 @@ export async function buscarClienteParaFatura(clienteId: string): Promise<DadosC
         .from("clientes")
         // FIN-01.1 BUG-2 FIX: coluna "endereco" NÃO existe em clientes.
         // Usar colunas reais: logradouro, numero, complemento, bairro, cidade, uf, cep
-        .select("razao_social, nome_fantasia, cnpj, ie, inscricao_municipal, logradouro, numero, complemento, bairro, cidade, uf, cep, vencimento_padrao, tipo_cobranca, tabela_valores_padrao_id")
+        .select("razao_social, nome_fantasia, cnpj, ie, inscricao_municipal, logradouro, numero, complemento, bairro, cidade, uf, cep, vencimento_padrao, tipo_cobranca, tabela_valores_padrao_id, email, contatos_adicionais, metadata")
         .eq("id", clienteId)
         .maybeSingle(),
       buscarEnderecoPrincipalCliente(clienteId),
@@ -784,6 +789,8 @@ export async function buscarClienteParaFatura(clienteId: string): Promise<DadosC
       ? montarEnderecoCompleto(enderecoPrincipal)
       : (enderecoBase || null);
 
+    const destinatarios = resolverDestinatariosCliente(data as Record<string, unknown>, "fiscal");
+
     return {
       razaoSocial: data.razao_social || data.nome_fantasia || "Cliente",
       nomeFantasia: data.nome_fantasia || null,
@@ -797,6 +804,9 @@ export async function buscarClienteParaFatura(clienteId: string): Promise<DadosC
       tipoCobranca: data.tipo_cobranca || null,
       tabelaValoresPadraoId: data.tabela_valores_padrao_id || null,
       enderecoCompleto: enderecoCompleto || null,
+      emailsPara: destinatarios.para,
+      emailsCopia: destinatarios.cc,
+      todosEmails: destinatarios.todos,
     };
   } catch {
     return null;

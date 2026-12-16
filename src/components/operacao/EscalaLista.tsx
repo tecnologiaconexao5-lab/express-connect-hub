@@ -43,6 +43,11 @@ import { useEscalaRealtime } from "@/hooks/useEscalaRealtime";
 import RoteiroParadasTab from "./RoteiroParadasTab";
 import { salvarRoteiroDaAlocacao, REGRAS_EXECUCAO_APP_PADRAO, type OrigemCliente, type RegrasExecucaoApp, type ModoApuracaoKm } from "@/services/operacao/programacaoOperacionalService";
 import { cabecalhoVazio, type RomaneioCabecalho, type RomaneioParada } from "@/services/operacao/romaneioImportService";
+import {
+  alocacaoCorrespondeBusca,
+  normalizarBusca,
+  prestadorCorrespondeBusca,
+} from "@/lib/escalaBusca";
 import { geocodificarEndereco } from "@/services/roteirizacaoMapbox";
 import { montarResumoRotaWhatsApp, estimarTempoRotaMin } from "@/lib/rotaWhatsApp";
 import { verificarRodizioSP } from "@/lib/rodizioSP";
@@ -1216,15 +1221,17 @@ export default function EscalaLista() {
   }, [alocacoes]);
 
   const alocacoesFiltradas = useMemo(() => {
+    const termoBusca = normalizarBusca(filtroNome);
     return alocacoes.filter(a => {
       const uiStatus = normalizarStatusParaUI(a.status);
       const isCancelada = uiStatus === 'cancelado';
       if (filtroStatus !== 'cancelado' && isCancelada) return false;
       if (filtroStatus === 'cancelado' && !isCancelada) return false;
       if (filtroCliente !== "todos" && a.clienteId !== filtroCliente) return false;
+      if (termoBusca && !alocacaoCorrespondeBusca(a, termoBusca)) return false;
       return true;
     });
-  }, [alocacoes, filtroCliente, filtroStatus]);
+  }, [alocacoes, filtroCliente, filtroStatus, filtroNome]);
 
   // Registros operacionais exibíveis — sem os dados técnicos de teste/homologação.
   const alocacoesOperacionais = useMemo(
@@ -1236,6 +1243,7 @@ export default function EscalaLista() {
   // (cliente/status/veículo). Se a janela analítica ainda não carregou, usa a lista filtrada.
   const alocacoesIndicadores = useMemo(() => {
     const fonte = alocacoesAnaliticas.length > 0 ? alocacoesAnaliticas : alocacoesFiltradas;
+    const termoBusca = normalizarBusca(filtroNome);
     return fonte.filter((a: any) => {
       const uiStatus = normalizarStatusParaUI(a.status);
       const isCancelada = uiStatus === 'cancelado';
@@ -1246,13 +1254,20 @@ export default function EscalaLista() {
         const tipo = String(a.prestadorVeiculo?.tipo_veiculo || '').toLowerCase();
         if (tipo !== filtroVeiculo) return false;
       }
+      if (termoBusca && !alocacaoCorrespondeBusca(a, termoBusca)) return false;
       return true;
     });
-  }, [alocacoesAnaliticas, alocacoesFiltradas, filtroCliente, filtroStatus, filtroVeiculo]);
+  }, [alocacoesAnaliticas, alocacoesFiltradas, filtroCliente, filtroStatus, filtroVeiculo, filtroNome]);
 
-  const prestadoresFiltrados = useMemo(() => {    return prestadores.filter(p => {
-      const matchNome = p.nome.toLowerCase().includes(filtroNome.toLowerCase()) ||
-                        p.placa.toLowerCase().includes(filtroNome.toLowerCase());
+  const prestadoresFiltrados = useMemo(() => {
+    const termoBusca = normalizarBusca(filtroNome);
+    return prestadores.filter(p => {
+      const matchNome = !termoBusca ||
+        prestadorCorrespondeBusca(p, termoBusca) ||
+        alocacoesFiltradas.some((a) =>
+          (a.prestadorId && p.id && a.prestadorId === p.id) ||
+          (normalizarBusca(a.prestadorNome) && normalizarBusca(a.prestadorNome) === normalizarBusca(p.nome))
+        );
       const matchVeiculo = filtroVeiculo === "todos" || p.veiculo === filtroVeiculo;
 
       let matchCliente = true;
@@ -3075,7 +3090,7 @@ export default function EscalaLista() {
           <div className="flex items-center flex-wrap gap-3">
              <div className="relative min-w-[220px]">
                <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400"/>
-               <Input placeholder="Buscar por placa ou nome..." className="pl-9 h-9 text-xs" value={filtroNome} onChange={(e) => setFiltroNome(e.target.value)} />
+               <Input placeholder="Buscar por placa, motorista ou alocação (ex: 0002)..." className="pl-9 h-9 text-xs" value={filtroNome} onChange={(e) => setFiltroNome(e.target.value)} />
              </div>
              <Select value={filtroCliente} onValueChange={setFiltroCliente}>
                 <SelectTrigger className="h-9 w-[180px] text-xs"><SelectValue placeholder="Todos Clientes"/></SelectTrigger>

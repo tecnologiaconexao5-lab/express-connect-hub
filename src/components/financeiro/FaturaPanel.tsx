@@ -42,6 +42,7 @@ import {
   type ModeloFatura,
 } from "@/services/financeiro/faturaService";
 import { baixarPDFFatura, type PdfFaturaInput } from "@/utils/pdfFatura";
+import { resolverDestinatariosCliente } from "@/lib/clienteEmails";
 
 const fmtM = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const fmtData = (iso: string | null | undefined) => {
@@ -318,6 +319,18 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   );
   const totalBase = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + (i.valor_base || 0), 0), [fatura]);
   const totalAdicionais = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + (i.valor_adicionais || 0), 0), [fatura]);
+  const destinatariosFatura = useMemo(() => {
+    if (!dadosCliente) return { para: [] as string[], cc: [] as string[] };
+    const resolvidos = resolverDestinatariosCliente(
+      { email: "", emails_para: dadosCliente.emailsPara, emails_copia: dadosCliente.emailsCopia },
+      "fiscal",
+    );
+    return {
+      para: (dadosCliente.emailsPara && dadosCliente.emailsPara.length ? dadosCliente.emailsPara : resolvidos.para),
+      cc: (dadosCliente.emailsCopia && dadosCliente.emailsCopia.length ? dadosCliente.emailsCopia : resolvidos.cc),
+    };
+  }, [dadosCliente]);
+
   const totalPedagio = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + (i.pedagio_cliente || 0), 0), [fatura]);
 
   const handleSalvarRascunho = async () => {
@@ -531,6 +544,12 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                 </DialogTitle>
                 <DialogDescription className="text-[11px]">
                   {clienteNome || "Sem cliente vinculado"} · {fatura ? `${fatura.itens.length} serviço(s)` : "carregando..."} ·{" "}
+                  {(destinatariosFatura.para.length > 0 || destinatariosFatura.cc.length > 0) && (
+                    <span className="text-[11px] text-slate-500">
+                      Para: {destinatariosFatura.para.join(", ") || "—"}
+                      {destinatariosFatura.cc.length > 0 ? ` · CC: ${destinatariosFatura.cc.join(", ")}` : ""}
+                    </span>
+                  )}
                   {fatura ? fmtM(total) : ""}
                 </DialogDescription>
               </div>

@@ -1,3 +1,5 @@
+import type { ContatoAdicionalCliente } from "@/lib/clienteEmails";
+
 export interface Cliente {
   id: string;
   razaoSocial: string;
@@ -19,6 +21,9 @@ export interface Cliente {
   responsavelOperacional?: string;
   responsavelFinanceiro?: string;
   responsavelComercial?: string;
+  /** Contatos/e-mails adicionais (Para / CC) com setor, notificações etc. */
+  contatosAdicionais?: ContatoAdicionalCliente[];
+  metadata?: Record<string, unknown>;
   observacoes?: string;
   origemComercial?: string;
   dataCadastro?: string | null;

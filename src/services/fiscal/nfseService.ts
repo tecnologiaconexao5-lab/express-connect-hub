@@ -1,4 +1,9 @@
 import { supabase } from "@/lib/supabase";
+import {
+  normalizarContatosAdicionais,
+  resolverDestinatariosCliente,
+  separarEmails,
+} from "@/lib/clienteEmails";
 import { buscarRegraNfse } from "@/services/fiscal/regrasFiscaisNfseService";
 import { buscarCodigoIbge } from "@/services/fiscal/ibgeService";
 import { somenteDigitos } from "@/lib/formatacaoCadastros";
@@ -42,6 +47,9 @@ export interface GerarNfseParams {
   tomador_nome?: string;
   tomador_cnpj?: string;
   tomador_email?: string;
+  /** Emails em cópia (CC) para o envio da NFS-e (não vão para o XML da DPS). */
+  tomador_email_cc?: string;
+  emails_copia?: string[];
   tomador_telefone?: string;
   tomador_logradouro?: string;
   tomador_numero?: string;
@@ -114,6 +122,23 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
       listaEmitentes.find((e) => e.padrao === true) ||
       null;
 
+    const tomadorDoCliente = (cliente: Record<string, unknown> | null | undefined) => {
+      if (!cliente) return null;
+      const dest = resolverDestinatariosCliente(cliente, "fiscal");
+      return {
+        nome: cliente.razao_social || cliente.nome_fantasia,
+        cnpj: cliente.cnpj,
+        ie: cliente.ie,
+        email: dest.para[0] || cliente.email || null,
+        emails_para: dest.para,
+        email_cc: dest.cc,
+        emails_copia: dest.cc,
+        contatos_adicionais: normalizarContatosAdicionais(
+          cliente.contatos_adicionais ?? (cliente.metadata as Record<string, unknown> | undefined)?.contatos_adicionais,
+        ),
+      };
+    };
+
     // Buscar dados de origem (OS ou CT-e)
     let tomador: any = null;
     let valorServico: number | null = null;
@@ -130,7 +155,7 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
           .eq("id", clienteId)
           .maybeSingle();
         if (cliente) {
-          tomador = { nome: cliente.razao_social || cliente.nome_fantasia, cnpj: cliente.cnpj, ie: cliente.ie };
+          tomador = tomadorDoCliente(cliente as Record<string, unknown>);
         }
       }
     } else if (params.origem === "cte") {
@@ -154,7 +179,7 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
           .maybeSingle();
 
         if (cliente) {
-          tomador = { nome: cliente.razao_social || cliente.nome_fantasia, cnpj: cliente.cnpj, ie: cliente.ie };
+          tomador = tomadorDoCliente(cliente as Record<string, unknown>);
         }
       }
     } else {
@@ -175,7 +200,7 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
             .eq("id", os.cliente_id)
             .maybeSingle();
           if (cliente) {
-            tomador = { nome: cliente.razao_social || cliente.nome_fantasia, cnpj: cliente.cnpj, ie: cliente.ie };
+            tomador = tomadorDoCliente(cliente as Record<string, unknown>);
           }
         } else if (os.cliente) {
           tomador = { nome: os.cliente, cnpj: null, ie: null };
@@ -197,11 +222,21 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
 
     if (
       params.tomador_nome || params.tomador_cnpj || params.tomador_cpf ||
-      params.tomador_email || params.tomador_telefone ||
+      params.tomador_email || params.tomador_email_cc || params.tomador_telefone ||
       params.tomador_inscricao_municipal || temEnderecoTomador
     ) {
       const tipoDocumento = params.tomador_tipo_documento ||
         (somenteDigitos(params.tomador_cpf) ? "cpf" : "cnpj");
+      const paraInformado = separarEmails(params.tomador_email);
+      const copiaInformada = separarEmails(
+        params.tomador_email_cc || (params.emails_copia || []).join(", "),
+      );
+      const paraFinal = paraInformado.length
+        ? paraInformado
+        : separarEmails(tomador?.emails_para?.join(", ") || tomador?.email || "");
+      const copiaFinal = copiaInformada.length
+        ? copiaInformada
+        : separarEmails(tomador?.emails_copia?.join(", ") || tomador?.email_cc?.join(", ") || "");
       tomador = {
         ...(tomador || {}),
         nome: params.tomador_nome || tomador?.nome || null,
@@ -211,7 +246,10 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
         cpf: tipoDocumento === "cpf"
           ? (params.tomador_cpf || tomador?.cpf || null)
           : null,
-        email: params.tomador_email || tomador?.email || null,
+        email: paraFinal[0] || tomador?.email || null,
+        emails_para: paraFinal,
+        email_cc: copiaFinal,
+        emails_copia: copiaFinal,
         telefone: params.tomador_telefone || tomador?.telefone || null,
         inscricao_municipal: params.tomador_inscricao_municipal ||
           tomador?.inscricao_municipal || null,
@@ -328,6 +366,8 @@ export async function gerarRascunhoNfse(params: GerarNfseParams) {
         uf: emitente.uf,
       } : null,
       tomador,
+      emails_copia: tomador?.emails_copia || [],
+      emails_para: tomador?.emails_para || [],
       servico: params.descricao_servico?.trim() || regraMunicipal?.descricao_servico || DESCRICAO_SERVICO_PADRAO,
       competencia: dataCompetencia.slice(0, 7),
       data_competencia: dataCompetencia,

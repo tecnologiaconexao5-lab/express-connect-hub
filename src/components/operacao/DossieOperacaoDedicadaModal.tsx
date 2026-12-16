@@ -37,8 +37,11 @@ import {
   ShieldAlert,
   Maximize2,
 } from "lucide-react";
+import { Mail, Send } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import { juntarEmails, resolverDestinatariosCliente } from "@/lib/clienteEmails";
+import { enviarEmailCliente } from "@/services/email/zohoEmailService";
 import { obterLabelStatus } from "./escalaStatus";
 import {
   buscarTemposReaisAlocacao,
@@ -1060,6 +1063,61 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     }
   }, [header, metricas, detalhe, pontos, etapasTimeline, fotosCarga]);
 
+  const [enviandoEmail, setEnviandoEmail] = useState(false);
+
+  const enviarRelatorioEmail = useCallback(async () => {
+    if (!alocacao || enviandoEmail) return;
+    setEnviandoEmail(true);
+    try {
+      const clienteId = String(aloc?.clienteId || aloc?.cliente_id || os?.cliente_id || "").trim();
+      const clienteNome = String(header.cliente || "").trim();
+      let cli: Record<string, unknown> | null = null;
+      if (clienteId) {
+        const { data } = await supabase.from("clientes").select("*").eq("id", clienteId).maybeSingle();
+        if (data) cli = data as Record<string, unknown>;
+      }
+      if (!cli && clienteNome && clienteNome !== "—") {
+        const { data } = await supabase
+          .from("clientes")
+          .select("*")
+          .or(`razao_social.ilike.${clienteNome},nome_fantasia.ilike.${clienteNome}`)
+          .limit(1)
+          .maybeSingle();
+        if (data) cli = data as Record<string, unknown>;
+      }
+      const dest = resolverDestinatariosCliente(cli || {}, "operacional");
+      const para = dest.para[0];
+      if (!para) {
+        toast.error("Cliente sem e-mail cadastrado para envio do relatório.");
+        return;
+      }
+      const resposta = await enviarEmailCliente(
+        para,
+        clienteNome || "Cliente",
+        "geral",
+        {
+          assunto: `Relatório Executivo da Operação — ${header.osNumero || ""}`,
+          mensagem: `Segue o Relatório Executivo da Operação ${header.osNumero || ""} — cliente ${clienteNome || ""} — unidade ${header.unidade || ""}.`,
+          cliente: clienteNome,
+          unidade: header.unidade,
+          os: header.osNumero,
+          paradas: pontos.length,
+        },
+        juntarEmails([...dest.para.slice(1), ...dest.cc]),
+      );
+      if (resposta.success) {
+        toast.success(dest.cc.length > 0 ? `Relatório enviado com ${dest.cc.length} e-mail(s) em cópia.` : "Relatório enviado por e-mail.");
+      } else {
+        toast.error(resposta.error || resposta.reason || "Não foi possível enviar o e-mail.");
+      }
+    } catch (e) {
+      console.error("[RelatorioExecutivo] Erro ao enviar e-mail:", e);
+      toast.error("Não foi possível enviar o Relatório Executivo por e-mail.");
+    } finally {
+      setEnviandoEmail(false);
+    }
+  }, [alocacao, aloc, os, header, pontos.length, enviandoEmail]);
+
   if (!alocacao) return null;
 
   return (
@@ -1090,6 +1148,9 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
               </div>
             </div>
             <div className="flex items-center gap-2.5 shrink-0">
+              <Button size="sm" variant="secondary" className="gap-1.5 h-8 text-xs" onClick={() => void enviarRelatorioEmail()} disabled={enviandoEmail}>
+                {enviandoEmail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />} Enviar por E-mail (Para/CC)
+              </Button>
               <Button size="sm" variant="secondary" className="gap-1.5 h-8 text-xs" onClick={baixarPdf}>
                 <Download className="w-3.5 h-3.5" /> Exportar Relatório PDF
               </Button>

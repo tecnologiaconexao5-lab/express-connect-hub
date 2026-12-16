@@ -30,6 +30,7 @@ import { nomeArquivoNfse, nomeBaseNfse } from "@/services/fiscal/nfseFilename";
 import type { FiscalNfse } from "@/types/fiscal";
 import { carregarConfiguracaoSistema } from "@/services/configuracoesService";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
+import { juntarEmails, resolverDestinatariosCliente } from "@/lib/clienteEmails";
 
 const UFS = ["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"];
 const fmtFin = function(v: number) { return v?.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) || "R$ 0,00"; };
@@ -908,6 +909,7 @@ export default function NfseTab() {
     tomador_tipo_documento: "cnpj" as "cnpj" | "cpf",
     tomador_im: "",
     tomador_email: "",
+    tomador_email_cc: "",
     tomador_telefone: "",
     tomador_logradouro: "",
     tomador_numero: "",
@@ -1102,7 +1104,7 @@ export default function NfseTab() {
       descricao_servico: DESCRICAO_SERVICO_PADRAO, aliquota_iss: "", iss_retido: false,
       tomador_nome: "", tomador_cnpj: "", tomador_cpf: "",
       tomador_tipo_documento: "cnpj", tomador_im: "",
-      tomador_email: "", tomador_telefone: "",
+      tomador_email: "", tomador_email_cc: "", tomador_telefone: "",
       tomador_logradouro: "", tomador_numero: "", tomador_complemento: "",
       tomador_bairro: "", tomador_municipio: "", tomador_uf: "", tomador_cep: "",
       valor_servico: 0, valor_desconto: 0,
@@ -1270,6 +1272,7 @@ export default function NfseTab() {
         tomador_nome: "",
         tomador_cnpj: "",
         tomador_email: "",
+        tomador_email_cc: "",
         tomador_telefone: "",
         tomador_logradouro: "",
         tomador_numero: "",
@@ -1285,12 +1288,14 @@ export default function NfseTab() {
   };
 
   const preencherTomadorComCliente = function(cli: Record<string, unknown>) {
+    const destinatarios = resolverDestinatariosCliente(cli, "fiscal");
     setGerarForm(function(p) {
       return {
         ...p,
         tomador_nome: String(cli.razao_social || cli.nome_fantasia || p.tomador_nome || ""),
         tomador_cnpj: String(cli.cnpj || p.tomador_cnpj || ""),
-        tomador_email: String(cli.email || p.tomador_email || ""),
+        tomador_email: juntarEmails(destinatarios.para) || String(cli.email || p.tomador_email || ""),
+        tomador_email_cc: juntarEmails(destinatarios.cc) || p.tomador_email_cc || "",
         tomador_telefone: String(cli.telefone || cli.whatsapp || p.tomador_telefone || ""),
         tomador_cep: somenteDigitos(String(cli.cep ?? "")) || p.tomador_cep,
         tomador_logradouro: String(cli.logradouro || p.tomador_logradouro || ""),
@@ -1558,6 +1563,7 @@ export default function NfseTab() {
         }
         : undefined,
       tomador_email: gerarForm.tomador_email || undefined,
+      tomador_email_cc: gerarForm.tomador_email_cc || undefined,
       tomador_telefone: gerarForm.tomador_telefone || undefined,
       tomador_logradouro: gerarForm.tomador_logradouro || undefined,
       tomador_numero: gerarForm.tomador_numero || undefined,
@@ -2659,13 +2665,15 @@ export default function NfseTab() {
                           cidade?: string | null;
                           uf?: string | null;
                         } | null;
+                        const destinatarios = resolverDestinatariosCliente(cli || {}, "fiscal");
                         setGerarForm(function(p) {
                           return {
                             ...p,
                             cliente_id: id || "",
                             tomador_nome: cli?.razao_social || cli?.nome_fantasia || "",
                             tomador_cnpj: cli?.cnpj || "",
-                            tomador_email: cli?.email || "",
+                            tomador_email: juntarEmails(destinatarios.para) || cli?.email || "",
+                            tomador_email_cc: juntarEmails(destinatarios.cc) || "",
                             tomador_telefone: cli?.telefone || cli?.whatsapp || "",
                             tomador_cep: somenteDigitos(cli?.cep) || "",
                             tomador_logradouro: cli?.logradouro || "",
@@ -2774,12 +2782,21 @@ export default function NfseTab() {
                 </p>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <Label>E-mail</Label>
+                    <Label>E-mail (Para)</Label>
                     <Input
                       type="email"
                       value={gerarForm.tomador_email}
                       onChange={function(e) { setGerarForm(function(p) { return { ...p, tomador_email: e.target.value }; }); }}
                       placeholder="fiscal@cliente.com.br"
+                    />
+                  </div>
+                  <div>
+                    <Label>Em Cópia (CC)</Label>
+                    <Input
+                      type="email"
+                      value={gerarForm.tomador_email_cc}
+                      onChange={function(e) { setGerarForm(function(p) { return { ...p, tomador_email_cc: e.target.value }; }); }}
+                      placeholder="copia@cliente.com.br"
                     />
                   </div>
                   <div>

@@ -14,7 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Prestador, VeiculoPrestador, TIPO_PARCEIRO_LABEL, TIPO_PARCEIRO_COR, STATUS_LABEL, STATUS_COR, TIPO_VEICULO_LABEL, normalizarStatusPrestador, statusAliases } from "./types";
 import { formatarCpfCnpj, formatarTelefone } from "@/lib/formatacaoCadastros";
 import { supabase } from "@/lib/supabase";
-import { senhaExclusaoValida } from "@/lib/senhaExclusao";
+import { validarSenhaExclusaoAdmin } from "@/lib/adminPassword";
 import { toast } from "sonner";
 import { fromPrestadorRow, PrestadorRow } from "@/lib/dbMappers";
 import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
@@ -427,7 +427,7 @@ const PrestadoresLista = ({ onSelect, onNew, refreshKey }: Props) => {
         .select("valor")
         .eq("chave", "senha_admin")
         .maybeSingle();
-      if (!senhaExclusaoValida(adminPassword, cfgData?.valor as string | undefined)) {
+      if (!validarSenhaExclusaoAdmin(adminPassword, cfgData?.valor as string | undefined)) {
         toast.error("Senha administrativa incorreta");
         return;
       }

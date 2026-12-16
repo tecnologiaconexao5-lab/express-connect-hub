@@ -1,5 +1,23 @@
 ﻿# Summary
 
+## MISSÃO AJUSTES-UNIFICADOS-TMS — Clientes: contatos/e-mails (Para/CC) + senha administrativa padrão "admin123" (2026-12-16)
+
+**Status:** ✅ Concluída. `npx tsc --noEmit` 0 erros · `npm run build` ok · migration `20261216000002_clientes_contatos_adicionais_admin123.sql` aplicada (`scripts/_apply_clientes_contatos_admin123.cjs --apply`).
+
+### Entregas
+1. **Clientes — Outros Responsáveis & E-mails (Para / Cópia)**: bloco dinâmico em `ClienteDetalhe.tsx` (aba Dados Gerais > Contatos e Comunicação) com `+ Adicionar Responsável / E-mail`, campos Nome, Setor/Área (7 opções), E-mail validado, Telefone/WhatsApp, Tipo de Destinatário (`Principal (Para)` / `Em Cópia (CC)`), chips de notificações (`Faturamento / NFS-e`, `Operacional / Rastreio`, `Comercial / Cotações`) e remoção; atalho `Importar e-mails das observações` detecta e-mails em Observações Gerais.
+2. **Persistência segura**: `dbMappers.ts` grava `contatos_adicionais`, `metadata.contatos_adicionais`, `email_financeiro` e `emails_copia`, com leitura/fallback legado; `ClienteDetalhe` usa retry removendo colunas opcionais inexistentes; migration adiciona as colunas em `clientes` (aplicada).
+3. **Helper de e-mails**: NOVO `src/lib/clienteEmails.ts` com `resolverDestinatariosCliente(cliente, contexto?)` → `{ para, cc, todos }`, normalização/validação de contatos, extração de e-mails e helpers `juntarEmails`/`separarEmails`; integrado em NFS-e (`NfseTab`/`nfseService`/Edge `nfse-assinar-transmitir` com CC), envio de documentos fiscais CT-e, Relatório Executivo/Dossiê, orçamentos (status enviado), faturamento (`faturaService`/`FaturaPanel`) e `emailAutomationService`/`zohoEmailService` (suporte a CC).
+4. **Senha admin**: NOVO `src/lib/adminPassword.ts` com `validarSenhaExclusaoAdmin` (trim + `admin123` sempre aceito + customizada explícita opcional via `configuracoes_sistema`/`parametros_sistema`); `senhaExclusao.ts` virou wrapper de compatibilidade; aplicado em Clientes, Prestadores e OS (OS voltou a exigir senha no diálogo de exclusão). Migration atualiza `configuracoes_sistema.senha_admin = admin123`.
+
+### Arquivos
+- `src/lib/{clienteEmails,adminPassword,senhaExclusao}.ts` · `src/components/clientes/{ClienteDetalhe,types}.tsx/ts` · `src/lib/dbMappers.ts`
+- `src/components/{fiscal/NfseTab,fiscal/cte/EnviarDocumentosClienteModal,operacao/DossieRotaFechada,operacao/DossieOperacaoDedicadaModal,operacao/OrdensServicoLista,financeiro/FaturaPanel,comercial/OrcamentosLista}.tsx`
+- `src/components/{clientes/ClientesLista,prestadores/PrestadoresLista}.tsx` · `src/services/fiscal/nfseService.ts` · `src/services/financeiro/faturaService.ts` · `src/services/email/{emailAutomationService,zohoEmailService}.ts` · `supabase/functions/nfse-assinar-transmitir/index.ts`
+- `supabase/migrations/20261216000002_clientes_contatos_adicionais_admin123.sql` (NOVA, APLICADA) · `scripts/_apply_clientes_contatos_admin123.cjs` (NOVO)
+
+---
+
 ## MISSÃO AJUSTES-CIRURGICOS-TMS-2 — Prestadores: A–Z/cache, CNH, veículo, prontuário, permissões auto-save, perfil visual, disponibilidade/rodízio e avaliação situacional (2026-12-16)
 
 **Status:** ✅ Concluída. `npx tsc --noEmit` 0 erros · `npm run build` ok · testes alvo **117/117** · migration `20261216000001_prestadores_cnh_veiculos_carroceria.sql` aplicada via `scripts/_apply_prestadores_cnh_veiculos.cjs --apply`.

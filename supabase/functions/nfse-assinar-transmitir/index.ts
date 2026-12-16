@@ -377,6 +377,27 @@ async function enviarEmailDaNfse(
 ): Promise<ResultadoEnvioEmailNota> {
   const tomador = objeto(meta.tomador) ?? {};
   const destinatario = texto(tomador["email"]);
+  const listaEmails = (valor: unknown): string[] => {
+    if (Array.isArray(valor)) {
+      return valor.map((v) => texto(v)).filter((v) => v.includes("@"));
+    }
+    const bruto = texto(valor);
+    if (!bruto) return [];
+    return bruto.split(/[,;]+/).map((v) => texto(v)).filter((v) => v.includes("@"));
+  };
+  const paraDestinatarios = (() => {
+    const lista = listaEmails(tomador["emails_para"] ?? meta["emails_para"]);
+    if (lista.length > 0) return lista;
+    const unico = listaEmails(destinatario);
+    return unico.length > 0 ? unico : (destinatario ? [destinatario] : []);
+  })();
+  const ccDestinatarios = (() => {
+    const lista = listaEmails(
+      tomador["email_cc"] ?? tomador["emails_copia"] ?? meta["emails_copia"],
+    );
+    const chavesPara = new Set(paraDestinatarios.map((e) => e.toLowerCase()));
+    return lista.filter((e) => !chavesPara.has(e.toLowerCase()));
+  })();
   const numero = texto(rascunho.numero) || "S/N";
   const chave = somenteDigitos(rascunho.chave_acesso);
   const dataEmissao = texto(rascunho.data_emissao) || new Date().toISOString();
@@ -410,7 +431,7 @@ async function enviarEmailDaNfse(
   if (anexoPdf) anexos.push(anexoPdf);
   const anexosInfo = { xml: Boolean(anexoXml), pdf: Boolean(anexoPdf) };
 
-  if (!destinatario) {
+  if (paraDestinatarios.length === 0) {
     return {
       ok: false,
       configurado: true,
@@ -458,12 +479,13 @@ async function enviarEmailDaNfse(
     `</div>`;
 
   const resultado = await enviarEmailNfse({
-    to: [destinatario],
+    to: paraDestinatarios,
+    ...(ccDestinatarios.length > 0 ? { cc: ccDestinatarios } : {}),
     subject: assunto,
     html,
     text,
     anexos,
-    meta: { nfse_id: nfseId, numero, chave_acesso: chave, valor },
+    meta: { nfse_id: nfseId, numero, chave_acesso: chave, valor, cc: ccDestinatarios },
   });
 
   await registrarEvento(
@@ -471,12 +493,14 @@ async function enviarEmailDaNfse(
     nfseId,
     resultado.ok ? "NFSE_EMAIL_ENVIADO" : "NFSE_EMAIL_FALHA",
     resultado.ok
-      ? `E-mail da NFS-e ${numero} enviado para ${destinatario}.`
+      ? `E-mail da NFS-e ${numero} enviado para ${paraDestinatarios.join(", ")}${ccDestinatarios.length ? ` (cópia: ${ccDestinatarios.join(", ")})` : ""}.`
       : `Falha ao enviar e-mail da NFS-e ${numero}: ${
         resultado.erro || "erro"
       }`,
     {
-      destinatario,
+      destinatario: paraDestinatarios[0] || destinatario,
+      destinatarios: paraDestinatarios,
+      cc: ccDestinatarios,
       provider: resultado.provider,
       message_id: resultado.messageId,
       configurado: resultado.configurado,
@@ -493,7 +517,7 @@ async function enviarEmailDaNfse(
     messageId: resultado.messageId,
     erro: resultado.erro,
     secretsFaltando: resultado.secretsFaltando,
-    destinatario,
+    destinatario: paraDestinatarios[0] || destinatario,
     anexos: anexosInfo,
   };
 }

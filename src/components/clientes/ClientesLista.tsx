@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import PaginationBar from "@/components/ui/PaginationBar";
 import { supabase } from "@/lib/supabase";
-import { senhaExclusaoValida } from "@/lib/senhaExclusao";
+import { validarSenhaExclusaoAdmin } from "@/lib/adminPassword";
 import { toast } from "sonner";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
@@ -234,7 +234,7 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
     } catch (cfgErr) {
       console.warn("[DELETE CLIENTE] Nao foi possivel validar senha admin via configuracoes_sistema", cfgErr);
     }
-    if (!senhaExclusaoValida(adminPassword, senhaConfigurada)) {
+    if (!validarSenhaExclusaoAdmin(adminPassword, senhaConfigurada)) {
       toast.error("Senha de administrador incorreta!");
       return;
     }
