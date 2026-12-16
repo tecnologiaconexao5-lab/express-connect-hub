@@ -9,6 +9,8 @@ import { MAPBOX_ACCESS_TOKEN } from "@/lib/mapboxToken";
 export interface MapLocation {
   id: string;
   numero: string;
+  /** Código oficial da operação (ALOC-AAAAMMDD-NNNN). */
+  codigoAlocacao?: string;
   latitude: number;
   longitude: number;
   status: "em_rota" | "aguardando" | "ocorrencia" | "atrasado" | "concluida" | "em_coleta" | "em_entrega" | "parado";
@@ -237,6 +239,7 @@ export default function MapboxMap({
       properties: {
         id: loc.id,
         numero: loc.numero,
+        codigoAlocacao: loc.codigoAlocacao,
         status: loc.status,
         cliente: loc.cliente,
         prestador: loc.prestador,
@@ -633,8 +636,10 @@ export default function MapboxMap({
             maxWidth="300px"
           >
             <div className="p-1.5 min-w-[260px] text-slate-800">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="font-bold text-sm truncate">{selectedLocation.osNumero || selectedLocation.numero}</span>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="font-bold text-sm truncate">
+                  {selectedLocation.codigoAlocacao || selectedLocation.osNumero || selectedLocation.numero}
+                </span>
                 <span
                   className="text-[10px] px-2 py-0.5 rounded-full text-white shrink-0"
                   style={{ backgroundColor: getStatusColor(selectedLocation.status) }}
@@ -642,6 +647,12 @@ export default function MapboxMap({
                   {getStatusLabel(selectedLocation.status)}
                 </span>
               </div>
+              {selectedLocation.codigoAlocacao && selectedLocation.osNumero && selectedLocation.osNumero !== selectedLocation.codigoAlocacao && (
+                <p className="text-[10px] font-semibold text-slate-500 mb-1">OS {selectedLocation.osNumero}</p>
+              )}
+              {!selectedLocation.codigoAlocacao && selectedLocation.osNumero && selectedLocation.numero !== selectedLocation.osNumero && (
+                <p className="text-[10px] font-semibold text-slate-500 mb-1">{selectedLocation.numero}</p>
+              )}
 
               {/* SLA + GPS chips */}
               <div className="flex items-center gap-1.5 flex-wrap mb-2">
@@ -750,7 +761,8 @@ export default function MapboxMap({
                   }}
                   className="w-full mt-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white py-1.5 px-3 rounded-md font-medium transition-colors flex items-center justify-center gap-1.5"
                 >
-                  Abrir Painel Completo
+                  Abrir Operação Completa
+                  <span className="sr-only">Abrir Painel Completo</span>
                 </button>
               )}
             </div>

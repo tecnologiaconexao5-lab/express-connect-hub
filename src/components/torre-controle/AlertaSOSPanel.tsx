@@ -44,7 +44,11 @@ function soDigitos(valor?: string | null): string {
   return String(valor || "").replace(/\D/g, "");
 }
 
-export default function AlertaSOSPanel() {
+interface AlertaSOSPanelProps {
+  onOpenOperation?: (osId: string) => void;
+}
+
+export default function AlertaSOSPanel({ onOpenOperation }: AlertaSOSPanelProps = {}) {
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [ocorrencias, setOcorrencias] = useState<OcorrenciaSegurancaApp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -348,6 +352,21 @@ export default function AlertaSOSPanel() {
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    {onOpenOperation && selecionada.ordem_servico_id && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const osId = selecionada.ordem_servico_id;
+                          if (!osId) return;
+                          setDialogOpen(false);
+                          setSelecionada(null);
+                          onOpenOperation(osId);
+                        }}
+                      >
+                        <ShieldAlert className="w-4 h-4 mr-1.5" /> Abrir Operação Completa
+                      </Button>
+                    )}
                     {selecionada.latitude != null && selecionada.longitude != null && (
                       <Button variant="outline" size="sm" asChild>
                         <a

@@ -44,6 +44,7 @@ import {
   type GeofenceAutorizacao,
 } from "@/services/operacao/geofenceAlertService";
 import { executarWatchdogsGeofence } from "@/services/operacao/geofenceNotificacaoService";
+import { listarOcorrenciasTorreRecentes, type OcorrenciaTorre } from "@/services/operacao/torreOcorridosService";
 import AlertaSOSPanel from "@/components/torre-controle/AlertaSOSPanel";
 import AlertaCriticoOperacaoBanner from "@/components/torre-controle/AlertaCriticoOperacaoBanner";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
@@ -64,6 +65,8 @@ function temPrestadorVinculado(item: OSRow): boolean {
 interface OSRecord {
   id: string;
   numero: string;
+  codigoAlocacao?: string | null;
+  placa?: string | null;
   cliente: string;
   unidade: string;
   prestador: string;
@@ -73,6 +76,7 @@ interface OSRecord {
   updated_at?: string;
   enderecos?: any[];
   localizacaoEntregaJson?: any;
+  alocacaoIds?: string[];
 }
 
 const SEVERIDADE_CRITICA = ["alta", "critica", "crítica", "Altíssima"];
@@ -267,7 +271,7 @@ const TorreControle = () => {
   // UPGRADE-REGRAS: valores financeiros (Valor Operacional) restritos a admin máximo
   const { podeVerMargem: verReceitaMargem } = usePermissaoFinanceira();
   const [osAtivas, setOsAtivas] = useState<OSRecord[]>([]);
-  const [ocorrencias, setOcorrencias] = useState<any[]>([]);
+  const [ocorrencias, setOcorrencias] = useState<OcorrenciaTorre[]>([]);
   const [timelineEvents, setTimelineEvents] = useState<TimelineEvent[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [comprovantesPendentes, setComprovantesPendentes] = useState<ComprovantePendente[]>([]);
@@ -314,7 +318,17 @@ const TorreControle = () => {
 
     const ocChannel = supabase
       .channel("torre-realtime-ocorrencias")
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "ocorrencias" }, () => {
+      .on("postgres_changes", { event: "*", schema: "public", table: "ocorrencias" }, () => {
+        fetchOcorrencias();
+        fetchTimeline();
+      })
+      .subscribe();
+
+    // Canal isolado: parada_ocorrencias pode não existir em todos os ambientes.
+    // Um erro neste canal não derruba os demais assinantes realtime da Torre.
+    const paradaOcorrenciasChannel = supabase
+      .channel("torre-realtime-parada-ocorrencias")
+      .on("postgres_changes", { event: "*", schema: "public", table: "parada_ocorrencias" }, () => {
         fetchOcorrencias();
         fetchTimeline();
       })
@@ -354,7 +368,14 @@ const TorreControle = () => {
       })
       .subscribe();
 
-    channelsRef.current = [osChannel, ocChannel, alocChannel, escChannel, trackingChannel];
+    channelsRef.current = [
+      osChannel,
+      ocChannel,
+      paradaOcorrenciasChannel,
+      alocChannel,
+      escChannel,
+      trackingChannel,
+    ];
 
     // AUTO-REFRESH (sem F5): mesmo com Realtime, garante recarga periódica do
     // painel (contadores/KPIs) a cada 30s. `clearInterval` no unmount evita leak.
@@ -369,7 +390,10 @@ const TorreControle = () => {
     return () => {
       clearInterval(refreshInterval);
       document.removeEventListener("visibilitychange", onVisibility);
-      channelsRef.current.forEach((ch) => ch.unsubscribe());
+      channelsRef.current.forEach((ch) => {
+        ch.unsubscribe();
+        supabase.removeChannel(ch);
+      });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -434,12 +458,12 @@ const TorreControle = () => {
 
   const nomeCliente = (id?: string | null): string => {
     if (!id || id === "—") return "—";
-    return nomeClienteMap[id] || id;
+    return nomeClienteMap[id] || (isUuid(id) ? "—" : id);
   };
 
   const nomePrestador = (id?: string | null): string => {
     if (!id || id === "—") return "—";
-    return nomePrestadorMap[id] || id;
+    return nomePrestadorMap[id] || (isUuid(id) ? "—" : id);
   };
 
   const carregarNomes = async (osLista: OSRecord[]) => {
@@ -472,13 +496,8 @@ const TorreControle = () => {
 
   const fetchOcorrencias = async () => {
     try {
-      const { data, error } = await supabase
-        .from("ocorrencias")
-        .select("*, ordens_servico(id, numero, cliente, prestador)")
-        .order("created_at", { ascending: false })
-        .limit(10);
-      if (error) throw error;
-      setOcorrencias(data || []);
+      const data = await listarOcorrenciasTorreRecentes(20);
+      setOcorrencias(data);
     } catch (e) {
       console.error("Erro ao buscar ocorrências:", e);
       setOcorrencias([]);
@@ -526,10 +545,12 @@ const TorreControle = () => {
       // aceite) e "Em Rota" aparecia 0 mesmo com OS em rota.
       const { data: alocStats } = await supabase
         .from("alocacoes_escala")
-        .select("ordem_servico_id, status, finalizada, data_finalizacao, metadata")
+        .select("id, codigo_alocacao, ordem_servico_id, status, finalizada, data_finalizacao, metadata")
         .not("status", "in", '("cancelada","recusada")');
 
       type AlocStatTorre = {
+        id: string;
+        codigo_alocacao: string | null;
         ordem_servico_id: string | null;
         status: string | null;
         finalizada: boolean | null;
@@ -539,20 +560,27 @@ const TorreControle = () => {
       type OSComAlocacao = (typeof listaBase)[number] & {
         alocStatus?: string;
         etapaApp?: string;
+        codigoAlocacao?: string | null;
+        alocacaoIds?: string[];
       };
 
       const alocStatsTipado = (alocStats || []) as AlocStatTorre[];
-      const alocPorOS: Record<string, { alocStatus?: string; etapaApp?: string }> = {};
+      const alocPorOS: Record<string, { alocStatus?: string; etapaApp?: string; codigoAlocacao?: string | null; alocacaoIds: string[] }> = {};
       for (const a of alocStatsTipado) {
         if (!a.ordem_servico_id) continue;
-        alocPorOS[a.ordem_servico_id] = {
-          alocStatus: a.status || undefined,
-          etapaApp: a.metadata?.app_motorista?.etapa_atual || undefined,
-        };
+        const atual = alocPorOS[a.ordem_servico_id] || { alocacaoIds: [] };
+        if (a.id) atual.alocacaoIds.push(a.id);
+        if (!atual.alocStatus || ["em_rota", "chegou", "carregando", "ocorrencia"].includes(String(a.status))) {
+          atual.alocStatus = a.status || atual.alocStatus;
+          atual.etapaApp = a.metadata?.app_motorista?.etapa_atual || atual.etapaApp;
+        }
+        atual.codigoAlocacao = atual.codigoAlocacao || a.codigo_alocacao || null;
+        alocPorOS[a.ordem_servico_id] = atual;
       }
 
       const listaOS = listaBase.map((item) => ({
         ...item,
+        placa: (item as any).placa || (item as any).placa_alocada || (item as any).veiculoPlaca || null,
         ...(alocPorOS[item.id] || {}),
       })) as OSComAlocacao[];
       setOsAtivas(listaOS as OSRecord[]);
@@ -587,8 +615,8 @@ const TorreControle = () => {
       setComprovantesPendentes(comprovDetalhados);
 
       const hoje = today;
-      const emRotaAloc = alocStatsTipado.filter((a) => a.status === "em_rota").length;
-      const agAceiteAloc = alocStatsTipado.filter((a) => a.status === "aguardando_aceite").length;
+      const emRotaAloc = alocStatsTipado.filter((a) => ["em_rota", "chegou", "carregando"].includes(String(a.status))).length;
+      const agAceiteAloc = alocStatsTipado.filter((a) => ["aguardando_aceite", "confirmada"].includes(String(a.status))).length;
       const ocorrAloc = alocStatsTipado.filter((a) => a.status === "ocorrencia").length;
       const concluidasHojeAloc = alocStatsTipado.filter((a) =>
         a.status === "concluida" && dataSP(a.data_finalizacao) === hoje
@@ -602,7 +630,8 @@ const TorreControle = () => {
         o.status === "aguardando parceiro" || o.alocStatus === "aguardando_aceite"
       ).length;
       const comOcorrenciaOS = listaOS.filter(o =>
-        o.status === "com ocorrencia" || o.alocStatus === "ocorrencia"
+        ["com ocorrencia", "com ocorrência", "ocorrencia"].includes(String(o.status)) ||
+        o.alocStatus === "ocorrencia"
       ).length;
 
       setStats({
@@ -826,10 +855,14 @@ const TorreControle = () => {
     () => osAtivas.map(os => {
       const alocStatus = (os as any).alocStatus || os.status;
       const etapaApp = (os as any).etapaApp || null;
-      const hasOcorrencia = os.status === "com ocorrencia";
+      const hasOcorrencia =
+        ["com ocorrencia", "com ocorrência", "ocorrencia"].includes(String(os.status)) ||
+        alocStatus === "ocorrencia";
       const operationalStatus = computeOperationalStatus(alocStatus, etapaApp, hasOcorrencia);
       return {
         ...os,
+        codigoAlocacao: (os as any).codigoAlocacao || (os as any).codigo_alocacao || null,
+        placa: (os as any).placa || (os as any).veiculoPlaca || null,
         cliente: nomeCliente(os.cliente),
         prestador: nomePrestador(os.prestador),
         statusOperacional: OPERATIONAL_STATUS_CONFIG[operationalStatus]?.label || os.status,
@@ -911,9 +944,11 @@ const TorreControle = () => {
           );
           if (!marcador) return null;
 
-          const hasOcorrencia = os.status === "com ocorrencia";
           const etapaApp = (os as any).etapaApp || null;
           const alocStatus = (os as any).alocStatus || os.status;
+          const hasOcorrencia =
+            ["com ocorrencia", "com ocorrência", "ocorrencia"].includes(String(os.status)) ||
+            alocStatus === "ocorrencia";
 
           const operationalStatus = computeOperationalStatus(alocStatus, etapaApp, hasOcorrencia);
 
@@ -929,9 +964,11 @@ const TorreControle = () => {
           else if (operationalStatus === "finalizado") mapStatus = "concluida";
 
           const rotaPopup = extrairRotaOS(os);
+          const codigoAlocacao = String((os as any).codigoAlocacao || "").trim() || undefined;
           return {
             id: os.id,
-            numero: os.numero || os.id,
+            numero: os.numero || codigoAlocacao || "Operação sem código",
+            codigoAlocacao,
             latitude: marcador.lat,
             longitude: marcador.lng,
             status: mapStatus as MapLocation["status"],
@@ -975,6 +1012,7 @@ const TorreControle = () => {
           if (!marcador) return null;
           return {
             ...(marcador as MapLocation),
+            id: marcador.id || `aloc-${aloc.id}`,
             emRota: estaEmRota(marcador.status, aloc.status, marcador.currentStage || null, null),
           };
         })
@@ -1129,16 +1167,53 @@ const TorreControle = () => {
   );
 
   const selectedOSOcorrencia = useMemo(
-    () => selectedActionItem
-      ? ocorrencias.find((oc: any) => oc.ordens_servico?.numero === selectedActionItem.os) ?? null
-      : null,
-    [ocorrencias, selectedActionItem]
+    () => {
+      if (!selectedActionOsId) return null;
+      const osSelecionada = osAtivasResolvidas.find((o) => o.id === selectedActionOsId);
+      return (
+        ocorrencias.find((oc) =>
+          oc.os_id === selectedActionOsId ||
+          oc.alocacao_id === selectedActionOsId ||
+          (!!selectedActionItem?.os && oc.ordens_servico?.numero === selectedActionItem.os) ||
+          (!!osSelecionada?.numero && oc.os_numero === osSelecionada.numero),
+        ) ?? null
+      );
+    },
+    [ocorrencias, selectedActionItem, selectedActionOsId, osAtivasResolvidas]
   );
 
   const selectedOSComprovante = useMemo(
     () => comprovantesPendentesResolvidos.find(c => c.osId === selectedActionOsId) ?? null,
     [comprovantesPendentesResolvidos, selectedActionOsId]
   );
+
+  const operacoesSemMapa = useMemo(() => {
+    const marcados = new Set(markers.map((m) => m.id));
+    const osAlocIds = new Set(
+      osAtivasResolvidas.flatMap((o) => ((o as any).alocacaoIds || []) as string[]).filter(Boolean),
+    );
+    const semOs = osAtivasResolvidas
+      .filter((os) => !marcados.has(os.id))
+      .map((os) => ({
+        id: os.id,
+        numero: os.numero || (os as any).codigoAlocacao || "Operação sem código",
+        cliente: os.cliente,
+        prestador: os.prestador,
+        status: os.statusOperacional || os.status,
+        placa: (os as any).placa || "",
+      }));
+    const semAloc = alocacoesSemOS
+      .filter((aloc) => !osAlocIds.has(aloc.id) && !marcados.has(`aloc-${aloc.id}`))
+      .map((aloc) => ({
+        id: `aloc-${aloc.id}`,
+        numero: aloc.codigo_alocacao || aloc.numero_os || aloc.romaneio || "Alocação sem código",
+        cliente: String(aloc.metadata?.app_motorista?.cliente_nome || aloc.metadata?.cliente || "—"),
+        prestador: aloc.prestador_nome || "—",
+        status: OPERATIONAL_STATUS_CONFIG[computeOperationalStatus(aloc.status, aloc.etapa_app, aloc.status === "ocorrencia")]?.label || aloc.status,
+        placa: aloc.placa || "",
+      }));
+    return [...semOs, ...semAloc];
+  }, [markers, osAtivasResolvidas, alocacoesSemOS]);
 
   const handleTimelineClick = (event: TimelineEvent) => {
     if (!event.os || event.os === "—") return;
@@ -1151,8 +1226,9 @@ const TorreControle = () => {
 
   const handleOcorrenciaClick = (oc: any) => {
     const osRef = oc?.ordens_servico;
-    if (!osRef?.id) return;
-    setSelectedActionOsId(osRef.id);
+    const osId = osRef?.id || oc?.os_id || (oc?.alocacao_id ? `aloc-${oc.alocacao_id}` : null);
+    if (!osId) return;
+    setSelectedActionOsId(osId);
     setSheetOpen(true);
   };
 
@@ -1207,9 +1283,24 @@ const TorreControle = () => {
       <ExecutiveKpis items={executiveKpis} />
 
       {/* ALERTA CRÍTICO — SOS e divergência de bipagem (prioridade máxima) */}
-      <AlertaCriticoOperacaoBanner />
+      <AlertaCriticoOperacaoBanner
+        onOpenOperation={(alocacaoId) => {
+          if (!alocacaoId) return;
+          const osVinculada = osAtivas.find((o) =>
+            ((o as any).alocacaoIds || []).includes(alocacaoId) || o.id === alocacaoId,
+          );
+          setSelectedActionOsId(osVinculada?.id || `aloc-${alocacaoId}`);
+          setSheetOpen(true);
+        }}
+      />
 
-      <AlertaSOSPanel />
+      <AlertaSOSPanel
+        onOpenOperation={(osId) => {
+          if (!osId) return;
+          setSelectedActionOsId(osId);
+          setSheetOpen(true);
+        }}
+      />
 
       {/* ETAPA 2 — LEDGER DE GEOFENCING (exceções + alertas da Torre) */}
       <GeofenceAlertasPanel
@@ -1248,7 +1339,7 @@ const TorreControle = () => {
                         className="flex w-full flex-col gap-0.5 border-b px-3 py-2 text-left last:border-0 hover:bg-muted/40"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold">{os.numero || os.id.slice(0, 8)}</span>
+                          <span className="text-xs font-bold">{os.numero || (os as any).codigoAlocacao || "Operação sem código"}</span>
                           <Badge variant="outline" className="text-[9px]">
                             {os.statusOperacional || os.status}
                           </Badge>
@@ -1304,6 +1395,42 @@ const TorreControle = () => {
               Rastreamento em tempo real ativado quando o prestador aceitar uma OS vinculada no App Conexão Express.
             </span>
           </div>
+
+          {operacoesSemMapa.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 dark:bg-amber-950/20 p-2">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <p className="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                  Operações ativas sem GPS no mapa ({operacoesSemMapa.length})
+                </p>
+                <span className="text-[9px] text-amber-700 dark:text-amber-400">
+                  Visíveis imediatamente • clique para abrir
+                </span>
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {operacoesSemMapa.map((op) => (
+                  <button
+                    key={op.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedActionOsId(op.id);
+                      setSheetOpen(true);
+                    }}
+                    title="Abrir Operação Completa"
+                    className="min-w-[190px] shrink-0 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-left shadow-sm transition hover:border-indigo-300 hover:shadow"
+                  >
+                    <span className="block truncate font-mono text-[11px] font-black text-indigo-700">{op.numero}</span>
+                    <span className="block truncate text-[10px] font-semibold text-slate-700">{op.cliente}</span>
+                    <span className="block truncate text-[9px] text-slate-500">
+                      {op.prestador}{op.placa ? ` • ${op.placa}` : ""}
+                    </span>
+                    <span className="mt-0.5 inline-flex rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-800">
+                      {op.status}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <Card className="flex-1 flex flex-col overflow-hidden relative shadow-lg border-muted bg-card">
             <div className="absolute top-4 left-4 right-4 z-10 flex justify-between items-start pointer-events-none">
@@ -1457,7 +1584,10 @@ const TorreControle = () => {
                 <AlertTriangle className="w-5 h-5 text-orange-500" />
               </div>
               <div>
-                <CardTitle className="text-lg">Painel de Ocorrências e Alertas</CardTitle>
+                <div className="flex items-center gap-2">
+                  <CardTitle className="text-lg">Painel de Ocorrências e Alertas</CardTitle>
+                  <Badge variant="outline" className="text-[9px] font-bold uppercase tracking-wider">Ocorridos</Badge>
+                </div>
                 <CardDescription>Resolução prioritária necessária</CardDescription>
               </div>
               {ocorrenciasCriticas > 0 && (
@@ -1483,9 +1613,9 @@ const TorreControle = () => {
             <TableBody>
                {ocorrencias.map((oc, i) => {
                  const osRef = oc.ordens_servico;
-                 const osNumero = osRef?.numero || "—";
-                 const cliente = osRef?.cliente ? nomeCliente(osRef.cliente) : "—";
-                 const prestador = osRef?.prestador ? nomePrestador(osRef.prestador) : "—";
+                 const osNumero = osRef?.numero || oc.codigo_alocacao || oc.os_numero || "—";
+                 const cliente = oc.cliente_nome || (osRef?.cliente ? nomeCliente(osRef.cliente) : "—");
+                 const prestador = oc.prestador_nome || (osRef?.prestador ? nomePrestador(osRef.prestador) : "—");
                  const critica = isOcorrenciaCritica(oc.severidade);
                  const tempoDecorrido = oc.created_at
                    ? (() => {

@@ -3,10 +3,13 @@ import { obterInfoGlobal, obterClasseBadgeGlobal as obterBadgeGlobal, type Statu
 // Mapeamento dos status do Supabase (banco) para formato usado na UI
 const STATUS_BANCO_PARA_UI: Record<string, string> = {
   planejada: 'confirmado',
+  confirmada: 'confirmado',
   aguardando_aceite: 'aguardando',
   aceita: 'confirmado',
   recusada: 'cancelado',
   em_rota: 'operacao',
+  chegou: 'operacao',
+  carregando: 'operacao',
   concluida: 'finalizado',
   cancelada: 'cancelado',
   ocorrencia: 'operacao',
@@ -24,7 +27,7 @@ const STATUS_UI_PARA_BANCO: Record<string, string> = {
 const VARIANTES_CANCELADO = new Set(['cancelado', 'cancelada', 'recusada']);
 
 // Conjunto de variantes de "ativo/em rota" para detecção segura
-const VARIANTES_ATIVO = new Set(['confirmado', 'planejada', 'operacao', 'em_rota', 'aceita', 'aguardando', 'aguardando_aceite', 'concluida', 'ocorrencia']);
+const VARIANTES_ATIVO = new Set(['confirmado', 'confirmada', 'planejada', 'operacao', 'em_rota', 'chegou', 'carregando', 'aceita', 'aguardando', 'aguardando_aceite', 'concluida', 'ocorrencia']);
 
 /**
  * Normaliza qualquer formato de status para o formato usado na UI.
@@ -107,10 +110,13 @@ export function obterClasseBadgeConfirmacao(status: string | null | undefined): 
 
 const MAPA_ESCALA_PARA_GLOBAL: Record<string, StatusGlobal> = {
   planejada: "alocado",
+  confirmada: "alocado",
   aguardando_aceite: "pendente",
   aceita: "alocado",
   recusada: "pendente",
   em_rota: "em_rota",
+  chegou: "em_rota",
+  carregando: "em_rota",
   concluida: "finalizado",
   cancelada: "pendente",
   ocorrencia: "em_rota",

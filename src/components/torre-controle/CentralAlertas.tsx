@@ -121,6 +121,8 @@ export function CentralAlertas({ itens, resumo, selectedOsId, onSelect }: Centra
                   key={item.id}
                   disabled={!clicavel}
                   onClick={() => item.osId && onSelect(item.osId)}
+                  title={clicavel ? "Abrir Operação Completa" : undefined}
+                  aria-label={clicavel ? `Abrir Operação Completa: ${item.motivo}` : item.motivo}
                   className={`w-full flex items-start gap-2.5 rounded-lg border text-left transition-all p-2 ${
                     clicavel ? "hover:ring-2 hover:ring-indigo-400 cursor-pointer" : "opacity-70 cursor-default"
                   } ${config.border} ${config.bg} ${
@@ -153,6 +155,11 @@ export function CentralAlertas({ itens, resumo, selectedOsId, onSelect }: Centra
                     {item.acaoSugerida && (
                       <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700 whitespace-nowrap">
                         {item.acaoSugerida}
+                      </span>
+                    )}
+                    {clicavel && (
+                      <span className="text-[8px] font-bold uppercase tracking-wide text-indigo-500">
+                        Abrir Operação Completa
                       </span>
                     )}
                   </div>

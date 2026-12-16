@@ -22,10 +22,13 @@ import {
 
 const STATUS_LABEL: Record<string, string> = {
   planejada: "Planejada",
+  confirmada: "Confirmada",
   aguardando_aceite: "Aguardando Aceite",
   aceita: "Aceita",
   recusada: "Recusada",
   em_rota: "Em Rota",
+  chegou: "Chegou",
+  carregando: "Carregando",
   concluida: "Concluída",
   cancelada: "Cancelada",
   ocorrencia: "Ocorrência",

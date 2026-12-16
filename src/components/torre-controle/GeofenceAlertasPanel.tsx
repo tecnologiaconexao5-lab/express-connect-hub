@@ -272,7 +272,7 @@ export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: Geofen
                               {TIPO_EVENTO_LABEL[a.tipoEvento] || a.tipoEvento}
                             </Badge>
                             <span className="text-[11px] font-bold truncate">
-                              {a.osNumero || (a.osId ? `OS-${a.osId.slice(0, 8)}` : "Sem OS")}
+                              {a.osNumero || (a.osId ? "Operação sem código" : "Sem OS")}
                             </span>
                             {onOpenOS && a.osId && (
                               <button
@@ -280,7 +280,7 @@ export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: Geofen
                                 onClick={() => onOpenOS(a.osId!)}
                                 className="text-[10px] font-semibold text-indigo-600 hover:underline"
                               >
-                                Abrir OS
+                                Abrir Operação Completa
                               </button>
                             )}
                           </div>

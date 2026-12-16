@@ -3,15 +3,18 @@ import {
   Package, Truck, MapPin, Clock, AlertTriangle, CheckCircle,
   DollarSign, FileText, Camera, PenTool, ClipboardList,
   Navigation, Calendar, Hash, User, Phone, Mail, Building,
-  ArrowRight, Receipt, Gauge, History, XCircle, Loader2, Percent, AlertCircle,
-  MessageSquare, Send, ShieldAlert,
+  ArrowRight, ArrowLeft, Receipt, Gauge, History, XCircle, Loader2, Percent, AlertCircle,
+  MessageSquare, Send, ShieldAlert, Plus, RefreshCw,
 } from "lucide-react";
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { fromOSRow, OSRow } from "@/lib/dbMappers";
@@ -42,6 +45,13 @@ import { ChatOperacaoPanel } from "./ChatOperacaoPanel";
 import { GeofenceAlertasPanel } from "./GeofenceAlertasPanel";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 import { formatarDataBR, formatarDataHoraBR } from "@/lib/formatDates";
+import {
+  TIPOS_OCORRENCIA_TORRE,
+  atualizarStatusOcorrenciaTorre,
+  criarOcorrenciaTorre,
+  listarOcorrenciasOperacao,
+  type OcorrenciaTorre,
+} from "@/services/operacao/torreOcorridosService";
 
 const fmtFin = (v: number | null | undefined) =>
   v != null ? v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "Não informado";
@@ -100,8 +110,10 @@ const dataHoraCurta = (valor?: string | null): string => {
 
 interface AlocacaoRow {
   id: string;
+  codigo_alocacao: string | null;
   status: string;
   prestador_id: string | null;
+  cliente_id?: string | null;
   tipo_veiculo: string | null;
   placa: string | null;
   origem: string | null;
@@ -297,6 +309,16 @@ export function DetalhesOperacaoSheet({
   const [enviandoRastreio, setEnviandoRastreio] = useState(false);
   const [resultadoRastreio, setResultadoRastreio] = useState<ResultadoEnvioRastreio | null>(null);
   const [ultimoRastreio, setUltimoRastreio] = useState<UltimoEnvioRastreio | null>(null);
+  const [ocorridosOperacao, setOcorridosOperacao] = useState<OcorrenciaTorre[]>([]);
+  const [ocorridosLoading, setOcorridosLoading] = useState(false);
+  const [informarProblemaOpen, setInformarProblemaOpen] = useState(false);
+  const [novaOcorrencia, setNovaOcorrencia] = useState({
+    tipo: "",
+    descricao: "",
+    severidade: "alta" as "baixa" | "media" | "alta" | "critica",
+  });
+  const [salvandoOcorrencia, setSalvandoOcorrencia] = useState(false);
+  const [atualizandoOcorrenciaId, setAtualizandoOcorrenciaId] = useState<string | null>(null);
 
   const alocacaoAtiva = useMemo(
     () => alocacoes.find(a => a.status !== "cancelada" && a.status !== "recusada") || alocacoes[0] || null,
@@ -372,6 +394,20 @@ export function DetalhesOperacaoSheet({
       .eq("os_id", osId)
       .maybeSingle();
     if (data) setComposicao(data as ComposicaoFinanceiraRow);
+  }
+
+  async function fetchOcorridosOperacao() {
+    if (!osId) return;
+    setOcorridosLoading(true);
+    try {
+      const lista = await listarOcorrenciasOperacao({
+        osId: alocSemOSId ? null : osId,
+        alocacaoId: alocacaoAtiva?.id || alocSemOSId,
+      });
+      setOcorridosOperacao(lista);
+    } finally {
+      setOcorridosLoading(false);
+    }
   }
 
   // Marcos de comprovação do App (delivery_proofs + volume_movimentacoes).
@@ -467,6 +503,7 @@ export function DetalhesOperacaoSheet({
     if (!open || !osId) return;
     void fetchEvidencias();
     void fetchComprovanteOS();
+    void fetchOcorridosOperacao();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, osId, alocacaoAtiva?.id]);
 
@@ -477,6 +514,9 @@ export function DetalhesOperacaoSheet({
     const recarregar = () => {
       void fetchEvidencias();
       void fetchComprovanteOS();
+    };
+    const recarregarOcorridos = () => {
+      void fetchOcorridosOperacao();
     };
     const canais = [
       supabase
@@ -492,14 +532,25 @@ export function DetalhesOperacaoSheet({
         .channel(`detalhes-evidencias-osev-${osId}`)
         .on("postgres_changes", { event: "*", schema: "public", table: "os_evidencias" }, recarregar)
         .subscribe(),
+      supabase
+        .channel(`detalhes-ocorridos-${osId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "ocorrencias" }, recarregarOcorridos)
+        .subscribe(),
+      // Tabela opcional do App: canal separado para não derrubar os demais.
+      supabase
+        .channel(`detalhes-parada-ocorridas-${osId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "parada_ocorrencias" }, recarregarOcorridos)
+        .subscribe(),
     ];
     const interval = setInterval(recarregar, 5000);
+    const intervalOcorridos = setInterval(recarregarOcorridos, 30000);
     return () => {
       clearInterval(interval);
+      clearInterval(intervalOcorridos);
       canais.forEach((c) => supabase.removeChannel(c));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, osId]);
+  }, [open, osId, alocacaoAtiva?.id]);
 
   const liveTracking = useMemo(() => {
     if (!osId) return null;
@@ -533,6 +584,13 @@ export function DetalhesOperacaoSheet({
     const meta = alocacaoAtiva?.metadata as any;
     return meta?.app_motorista?.etapa_atual || null;
   }, [alocacaoAtiva]);
+
+  const ocorrenciaAtiva = useMemo(() => {
+    const aberta = ocorridosOperacao.find((o) =>
+      ["aberta", "pendente", "em_analise", "em_tratativa"].includes(String(o.status || "").toLowerCase()),
+    );
+    return aberta || ocorridosOperacao[0] || selectedOSOcorrencia || null;
+  }, [ocorridosOperacao, selectedOSOcorrencia]);
 
   const pendenciaFields = useMemo(() => {
     const pendencias: { label: string; ok: boolean; severity: "alta" | "media" | "baixa" }[] = [];
@@ -569,9 +627,9 @@ export function DetalhesOperacaoSheet({
     if (alocacaoAtiva && !alocacaoAtiva.km_realizados && alocacaoAtiva.finalizada) {
       pendencias.push({ label: "KM realizado", ok: false, severity: "media" });
     }
-    const ocorrResolvida = selectedOSOcorrencia &&
-      ((selectedOSOcorrencia as any).status === "resolvida" || (selectedOSOcorrencia as any).status === "concluida" || (selectedOSOcorrencia as any).status === "fechada");
-    if (selectedOSOcorrencia && !ocorrResolvida) {
+    const ocorrResolvida = ocorrenciaAtiva &&
+      ["resolvida", "concluida", "fechada", "encerrada"].includes(String((ocorrenciaAtiva as any).status || "").toLowerCase());
+    if (ocorrenciaAtiva && !ocorrResolvida) {
       pendencias.push({ label: "Ocorrência aberta", ok: false, severity: "alta" });
     }
     if (alocacaoAtiva && alocacaoAtiva.status === "em_rota") {
@@ -590,7 +648,7 @@ export function DetalhesOperacaoSheet({
       }
     }
     return pendencias;
-  }, [alocacaoAtiva, pod, selectedOSOcorrencia, liveTracking, osForm]);
+  }, [alocacaoAtiva, pod, ocorrenciaAtiva, liveTracking, osForm]);
 
   const pendenciasCount = pendenciaFields.filter(p => !p.ok).length;
   const pendenciasResolvidas = pendenciaFields.length - pendenciasCount;
@@ -848,56 +906,177 @@ export function DetalhesOperacaoSheet({
     [coletaPontoUnificado],
   );
 
+  const tituloOperacao =
+    alocacaoAtiva?.codigo_alocacao ||
+    selectedActionItem?.os ||
+    osForm?.numero ||
+    (osFull as Record<string, unknown> | null)?.["numero"] ||
+    "Operação sem código";
+
+  const numeroOsVinculada =
+    osForm?.numero ||
+    (osFull as Record<string, unknown> | null)?.["numero"] ||
+    selectedActionItem?.os ||
+    null;
+
+  const abrirInformarProblema = () => {
+    setNovaOcorrencia({ tipo: "", descricao: "", severidade: "alta" });
+    setInformarProblemaOpen(true);
+  };
+
+  const salvarProblema = async () => {
+    if (!novaOcorrencia.tipo || !novaOcorrencia.descricao.trim()) {
+      toast.error("Informe o tipo e a descrição do problema.");
+      return;
+    }
+    setSalvandoOcorrencia(true);
+    try {
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const clienteRaw = String(
+        (osFull as Record<string, unknown> | null)?.["cliente_id"] ||
+        (osFull as Record<string, unknown> | null)?.["cliente"] ||
+        (osForm as Record<string, unknown> | null)?.["clienteId"] ||
+        alocacaoAtiva?.cliente_id ||
+        "",
+      ).trim();
+      const prestadorIdRaw = String(alocacaoAtiva?.prestador_id || "").trim();
+      const prestadorNome =
+        selectedActionItem?.prestador && selectedActionItem.prestador !== "—"
+          ? selectedActionItem.prestador
+          : resolverPrestador?.(alocacaoAtiva?.prestador_id);
+      const res = await criarOcorrenciaTorre({
+        osId: alocSemOSId ? null : osId,
+        alocacaoId: alocacaoAtiva?.id || alocSemOSId,
+        prestadorId: uuidRe.test(prestadorIdRaw) ? prestadorIdRaw : null,
+        prestadorNome: prestadorNome && prestadorNome !== "—" ? prestadorNome : null,
+        clienteId: uuidRe.test(clienteRaw) ? clienteRaw : null,
+        codigoAlocacao: alocacaoAtiva?.codigo_alocacao || null,
+        osNumero: numeroOsVinculada ? String(numeroOsVinculada) : null,
+        tipo: novaOcorrencia.tipo,
+        descricao: novaOcorrencia.descricao.trim(),
+        severidade: novaOcorrencia.severidade,
+        prioridade: novaOcorrencia.severidade,
+      });
+      if (!res.sucesso) {
+        toast.error(res.erro || "Não foi possível registrar o problema.");
+        return;
+      }
+      toast.success("Problema registrado e enviado para a Torre.");
+      setInformarProblemaOpen(false);
+      setNovaOcorrencia({ tipo: "", descricao: "", severidade: "alta" });
+      await fetchOcorridosOperacao();
+    } finally {
+      setSalvandoOcorrencia(false);
+    }
+  };
+
+  const resolverOcorrido = async (id: string) => {
+    setAtualizandoOcorrenciaId(id);
+    try {
+      const res = await atualizarStatusOcorrenciaTorre(id, "resolvida");
+      if (!res.sucesso) {
+        toast.error(res.erro || "Não foi possível resolver o ocorrido.");
+        return;
+      }
+      toast.success("Ocorrido resolvido.");
+      await fetchOcorridosOperacao();
+    } finally {
+      setAtualizandoOcorrenciaId(null);
+    }
+  };
+
   if (!osId) return null;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" className="w-full sm:max-w-xl lg:max-w-2xl overflow-hidden p-0">
+    <>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          showCloseButton={false}
+          className="w-[98vw] max-w-[1720px] h-[95vh] overflow-hidden p-0 gap-0 rounded-2xl border-slate-200 bg-slate-50 shadow-2xl flex flex-col"
+        >
           <div className="flex flex-col h-full">
-          <SheetHeader className="sticky top-0 z-20 px-5 pt-5 pb-2 border-b bg-background shrink-0">
-            <div className="flex items-center gap-2 mb-1">
-              <Package className="w-5 h-5 text-indigo-500" />
-              <SheetTitle className="text-base">
-                {selectedActionItem?.os || osForm?.numero || (alocSemOSId ? `Alocação ${alocSemOSId.slice(0, 8)}` : `OS-${osId.slice(0, 8)}`)}
-              </SheetTitle>
-              <Badge className={`${statusExibicao.cls} text-[10px]`}>
-                {statusExibicao.label}
-              </Badge>
-              {selectedActionItem && (
-                <Badge
-                  className={`text-[10px] ${
-                    selectedActionItem.prioridade === "critica" ? "bg-red-600 text-white"
-                    : selectedActionItem.prioridade === "alta" ? "bg-orange-500 text-white"
-                    : selectedActionItem.prioridade === "media" ? "bg-yellow-500 text-white"
-                    : "bg-slate-400 text-white"
-                  }`}
+          <DialogHeader className="sticky top-0 z-20 px-5 pt-4 pb-2 border-b bg-white/95 backdrop-blur shrink-0">
+            <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 mb-1 flex-wrap">
+                  <Package className="w-5 h-5 text-indigo-500 shrink-0" />
+                  <DialogTitle className="text-base font-black tracking-tight truncate">
+                    {tituloOperacao}
+                  </DialogTitle>
+                  <Badge className={`${statusExibicao.cls} text-[10px]`}>
+                    {statusExibicao.label}
+                  </Badge>
+                  {selectedActionItem && (
+                    <Badge
+                      className={`text-[10px] ${
+                        selectedActionItem.prioridade === "critica" ? "bg-red-600 text-white"
+                        : selectedActionItem.prioridade === "alta" ? "bg-orange-500 text-white"
+                        : selectedActionItem.prioridade === "media" ? "bg-yellow-500 text-white"
+                        : "bg-slate-400 text-white"
+                      }`}
+                    >
+                      {selectedActionItem.prioridade}
+                    </Badge>
+                  )}
+                  {alocacaoAtiva?.codigo_alocacao && numeroOsVinculada && String(numeroOsVinculada) !== alocacaoAtiva.codigo_alocacao && (
+                    <Badge variant="outline" className="text-[10px] font-mono">
+                      OS {numeroOsVinculada}
+                    </Badge>
+                  )}
+                </div>
+                <DialogDescription className="text-xs flex items-center gap-2 flex-wrap">
+                  <span>
+                    {selectedActionItem?.cliente ||
+                      osForm?.cliente ||
+                      (alocacaoAtiva?.metadata as any)?.app_motorista?.cliente_nome ||
+                      "—"}
+                  </span>
+                  {(() => {
+                    const prestadorNome = selectedActionItem?.prestador && selectedActionItem.prestador !== "—"
+                      ? selectedActionItem.prestador
+                      : resolverPrestador?.(alocacaoAtiva?.prestador_id);
+                    if (!prestadorNome || prestadorNome === "—") return null;
+                    return (
+                      <>
+                        <span className="text-muted-foreground/40">•</span>
+                        <span>{prestadorNome}</span>
+                      </>
+                    );
+                  })()}
+                  {alocacaoAtiva?.placa && (
+                    <>
+                      <span className="text-muted-foreground/40">•</span>
+                      <span className="font-mono">{alocacaoAtiva.placa}</span>
+                    </>
+                  )}
+                  {alocacaoAtiva?.tipo_veiculo && (
+                    <>
+                      <span className="text-muted-foreground/40">•</span>
+                      <span>{alocacaoAtiva.tipo_veiculo}</span>
+                    </>
+                  )}
+                </DialogDescription>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1.5 border-rose-200 bg-rose-50 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                  onClick={abrirInformarProblema}
                 >
-                  {selectedActionItem.prioridade}
-                </Badge>
-              )}
+                  <Plus className="w-3.5 h-3.5" /> Informar problema
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1.5 text-[11px] font-bold"
+                  onClick={() => onOpenChange(false)}
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Voltar ao Mapa
+                </Button>
+              </div>
             </div>
-            <SheetDescription className="text-xs flex items-center gap-2 flex-wrap">
-              <span>{selectedActionItem?.cliente || osForm?.cliente || "—"}</span>
-              {(() => {
-                const prestadorNome = selectedActionItem?.prestador && selectedActionItem.prestador !== "—"
-                  ? selectedActionItem.prestador
-                  : resolverPrestador?.(alocacaoAtiva?.prestador_id);
-                if (!prestadorNome || prestadorNome === "—") return null;
-                return (
-                  <>
-                    <span className="text-muted-foreground/40">•</span>
-                    <span>{prestadorNome}</span>
-                  </>
-                );
-              })()}
-              {alocacaoAtiva?.placa && (
-                <>
-                  <span className="text-muted-foreground/40">•</span>
-                  <span className="font-mono">{alocacaoAtiva.placa}</span>
-                </>
-              )}
-            </SheetDescription>
-          </SheetHeader>
+          </DialogHeader>
 
           {!loading && (
               <div className="px-5 py-2 border-b bg-muted/20 flex items-center gap-1.5 flex-wrap shrink-0">
@@ -937,7 +1116,7 @@ export function DetalhesOperacaoSheet({
                   { value: "alocacao", label: "Programação", icon: Truck },
                   { value: "rastreamento", label: "GPS", icon: Navigation },
                   { value: "evidencias", label: "Evidências", icon: Camera },
-                  { value: "ocorrencias", label: "Ocorrências", icon: AlertTriangle },
+                  { value: "ocorridos", label: "Ocorridos", icon: AlertTriangle },
                   { value: "geofencing", label: "Geofencing", icon: ShieldAlert },
                   { value: "financeiro", label: "Financeiro", icon: DollarSign },
                   { value: "timeline", label: "Timeline", icon: History },
@@ -990,7 +1169,7 @@ export function DetalhesOperacaoSheet({
 
                   <div>
                     <SectionDivider title="Status da Operação" />
-                    <InfoRow icon={<Package className="w-4 h-4" />} label="OS" value={selectedActionItem?.os || osForm?.numero || `OS-${osId.slice(0, 8)}`} />
+                    <InfoRow icon={<Package className="w-4 h-4" />} label="OS" value={tituloOperacao} />
                     <InfoRow icon={<Gauge className="w-4 h-4" />} label="Status Operacional" value={statusExibicao.label} />
                     {alocacaoAtiva && (
                       <InfoRow icon={<CheckCircle className="w-4 h-4" />} label="Status Programação" value={obterLabelStatus(alocacaoAtiva.status)} />
@@ -1159,7 +1338,7 @@ export function DetalhesOperacaoSheet({
                       <Card key={a.id} className="bg-muted/10 border-border/30">
                         <CardContent className="p-4 space-y-3">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-mono text-muted-foreground">{a.id.slice(0, 8)}</span>
+                            <span className="text-xs font-mono text-muted-foreground">{a.codigo_alocacao || "Alocação sem código"}</span>
                             <Badge className={`text-[10px] ${obterClasseBadgeStatus(a.status)}`}>
                               {obterLabelStatus(a.status)}
                             </Badge>
@@ -1365,7 +1544,7 @@ export function DetalhesOperacaoSheet({
                   {/* 4. Ocorrências / Devolução (se houver) */}
                   {(ocorrenciasEvidencia.movs.length > 0 ||
                     ocorrenciasEvidencia.proofs.length > 0 ||
-                    !!selectedOSOcorrencia) && (
+                    !!ocorrenciaAtiva) && (
                     <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
                       <div className="flex items-center gap-2">
                         <span className="h-6 w-6 rounded-full flex items-center justify-center text-[11px] font-bold bg-rose-500 text-white">4</span>
@@ -1386,10 +1565,10 @@ export function DetalhesOperacaoSheet({
                             {p.observation ? ` — ${p.observation}` : ""}
                           </p>
                         ))}
-                        {selectedOSOcorrencia && (
+                        {ocorrenciaAtiva && (
                           <p className="text-[11px] text-rose-800">
-                            <span className="font-semibold uppercase">{(selectedOSOcorrencia as any).tipo || "Ocorrência"}</span>
-                            {(selectedOSOcorrencia as any).descricao ? ` — ${(selectedOSOcorrencia as any).descricao}` : ""}
+                            <span className="font-semibold uppercase">{(ocorrenciaAtiva as any).tipo || "Ocorrência"}</span>
+                            {(ocorrenciaAtiva as any).descricao ? ` — ${(ocorrenciaAtiva as any).descricao}` : ""}
                           </p>
                         )}
                       </div>
@@ -1397,9 +1576,98 @@ export function DetalhesOperacaoSheet({
                   )}
                 </TabsContent>
 
-                {/* TAB 6 — OCORRÊNCIAS */}
-                <TabsContent value="ocorrencias" className="mt-0 space-y-5">
-                  {selectedOSOcorrencia ? (
+                {/* TAB 6 — OCORRIDOS */}
+                <TabsContent value="ocorridos" className="mt-0 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-black tracking-tight">Ocorridos da Operação</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Registros de ocorrências da OS/alocação e problemas reportados pelo App.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1.5 text-[11px] font-bold"
+                        onClick={() => void fetchOcorridosOperacao()}
+                        disabled={ocorridosLoading}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${ocorridosLoading ? "animate-spin" : ""}`} />
+                        Atualizar
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="h-8 gap-1.5 bg-rose-600 text-[11px] font-bold text-white hover:bg-rose-700"
+                        onClick={abrirInformarProblema}
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Informar problema
+                      </Button>
+                    </div>
+                  </div>
+
+                  {ocorridosLoading && ocorridosOperacao.length === 0 ? (
+                    <div className="flex items-center justify-center py-10 text-sm text-muted-foreground">
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Carregando ocorridos...
+                    </div>
+                  ) : ocorridosOperacao.length > 0 ? (
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                      {ocorridosOperacao.map((oc) => {
+                        const resolvida = ["resolvida", "concluida", "fechada", "encerrada"].includes(
+                          String(oc.status || "").toLowerCase(),
+                        );
+                        const critica = ["critica", "crítica", "alta"].includes(
+                          String(oc.severidade || "").toLowerCase(),
+                        );
+                        return (
+                          <Card
+                            key={oc.id}
+                            className={`${resolvida ? "border-emerald-200 bg-emerald-50/40" : critica ? "border-rose-200 bg-rose-50/50" : "border-amber-200 bg-amber-50/40"}`}
+                          >
+                            <CardContent className="p-4 space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <AlertTriangle className={`w-4 h-4 shrink-0 ${resolvida ? "text-emerald-500" : critica ? "text-rose-600" : "text-amber-500"}`} />
+                                  <span className="truncate text-sm font-bold">{oc.tipo || "Ocorrência"}</span>
+                                  {oc.parada && (
+                                    <Badge variant="outline" className="text-[9px] shrink-0">{oc.parada}</Badge>
+                                  )}
+                                </div>
+                                <Badge className={`text-[10px] shrink-0 ${resolvida ? "bg-emerald-600 text-white" : critica ? "bg-red-600 text-white" : "bg-amber-500 text-white"}`}>
+                                  {oc.severidade || oc.prioridade || "media"}
+                                </Badge>
+                              </div>
+                              <p className="text-xs text-slate-700 whitespace-pre-wrap">{oc.descricao}</p>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                                <span>Aberta em {fmtData(oc.created_at)}</span>
+                                <Badge variant="outline" className={`text-[9px] ${resolvida ? "border-emerald-300 text-emerald-700" : "border-rose-300 text-rose-700"}`}>
+                                  {oc.status || "aberta"}
+                                </Badge>
+                              </div>
+                              {!resolvida && (
+                                <div className="flex justify-end">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 gap-1 text-[10px] font-bold border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                                    disabled={atualizandoOcorrenciaId === oc.id}
+                                    onClick={() => void resolverOcorrido(oc.id)}
+                                  >
+                                    {atualizandoOcorrenciaId === oc.id ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <CheckCircle className="w-3 h-3" />
+                                    )}
+                                    Resolver
+                                  </Button>
+                                </div>
+                              )}
+                            </CardContent>
+                          </Card>
+                        );
+                      })}
+                    </div>
+                  ) : selectedOSOcorrencia ? (
                     <Card className="border-rose-200 bg-rose-50/50">
                       <CardContent className="p-4 space-y-3">
                         <div className="flex items-center gap-2">
@@ -1432,7 +1700,7 @@ export function DetalhesOperacaoSheet({
                       </CardContent>
                     </Card>
                   ) : (
-                    <EmptyState message="Nenhuma ocorrência vinculada a esta OS" />
+                    <EmptyState message="Nenhum ocorrido registrado para esta operação" />
                   )}
                 </TabsContent>
 
@@ -1530,6 +1798,7 @@ export function DetalhesOperacaoSheet({
                         "Motorista"
                       }
                       osNumero={
+                        alocacaoAtiva?.codigo_alocacao ||
                         selectedActionItem?.os ||
                         osForm?.numero ||
                         (osFull as any)?.numero ||
@@ -1544,7 +1813,88 @@ export function DetalhesOperacaoSheet({
             </Tabs>
           )}
         </div>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog open={informarProblemaOpen} onOpenChange={setInformarProblemaOpen}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-rose-700">
+            <AlertTriangle className="w-5 h-5" /> Informar problema
+          </DialogTitle>
+          <DialogDescription>
+            Registre um ocorrido operacional vinculado à operação {tituloOperacao}.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="torre-problema-tipo">Tipo de problema *</Label>
+            <Select
+              value={novaOcorrencia.tipo}
+              onValueChange={(value) => setNovaOcorrencia((prev) => ({ ...prev, tipo: value }))}
+            >
+              <SelectTrigger id="torre-problema-tipo">
+                <SelectValue placeholder="Selecione o tipo" />
+              </SelectTrigger>
+              <SelectContent>
+                {TIPOS_OCORRENCIA_TORRE.map((tipo) => (
+                  <SelectItem key={tipo.value} value={tipo.value}>{tipo.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="torre-problema-severidade">Gravidade</Label>
+            <Select
+              value={novaOcorrencia.severidade}
+              onValueChange={(value) =>
+                setNovaOcorrencia((prev) => ({
+                  ...prev,
+                  severidade: value as "baixa" | "media" | "alta" | "critica",
+                }))
+              }
+            >
+              <SelectTrigger id="torre-problema-severidade">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="baixa">Baixa</SelectItem>
+                <SelectItem value="media">Média</SelectItem>
+                <SelectItem value="alta">Alta</SelectItem>
+                <SelectItem value="critica">Crítica</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="torre-problema-descricao">Descrição *</Label>
+            <Textarea
+              id="torre-problema-descricao"
+              value={novaOcorrencia.descricao}
+              onChange={(e) => setNovaOcorrencia((prev) => ({ ...prev, descricao: e.target.value }))}
+              placeholder="Descreva o problema identificado na operação..."
+              className="min-h-[96px]"
+            />
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button
+            variant="outline"
+            onClick={() => setInformarProblemaOpen(false)}
+            disabled={salvandoOcorrencia}
+          >
+            Cancelar
+          </Button>
+          <Button
+            className="bg-rose-600 text-white hover:bg-rose-700"
+            onClick={() => void salvarProblema()}
+            disabled={salvandoOcorrencia}
+          >
+            {salvandoOcorrencia ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
+            Registrar problema
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+    </>
   );
 }

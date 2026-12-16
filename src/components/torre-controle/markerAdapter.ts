@@ -125,7 +125,11 @@ export function computeGpsState(
   tracking: TrackingPosition | null | undefined,
   alocStatus: string | null
 ): GpsState {
-  if (!tracking) return alocStatus === "em_rota" ? "indisponivel" : "sem_rastreamento";
+  if (!tracking) {
+    return ["em_rota", "chegou", "carregando"].includes(String(alocStatus || ""))
+      ? "indisponivel"
+      : "sem_rastreamento";
+  }
   const lastUpdate = tracking.captured_at || tracking.created_at;
   if (!lastUpdate) return "sem_rastreamento";
   const minSince = Math.floor((Date.now() - new Date(lastUpdate).getTime()) / 60000);
@@ -144,7 +148,8 @@ export function computeOperationalStatus(
 ): MarkerOperationalStatus {
   if (hasOcorrencia) return "com_ocorrencia";
   if (alocStatus === "concluida" || alocStatus === "cancelada" || alocStatus === "recusada") return "finalizado";
-  if (alocStatus === "aguardando_aceite") return "aguardando_aceite";
+  if (alocStatus === "aguardando_aceite" || alocStatus === "confirmada") return "aguardando_aceite";
+  if (alocStatus === "chegou" || alocStatus === "carregando") return "em_coleta";
 
   if (etapaApp) {
     const etapa = etapaApp.toLowerCase();
@@ -307,6 +312,7 @@ export function posicaoRecente(
 
 export interface AlocacaoSemOS {
   id: string;
+  codigo_alocacao?: string | null;
   status: string;
   prestador_id: string | null;
   prestador_nome?: string | null;
@@ -320,9 +326,23 @@ export interface AlocacaoSemOS {
   metadata?: Record<string, any>;
 }
 
+/**
+ * Número oficial da operação para exibição na Torre: ALOC-AAAAMMDD-NNNN,
+ * com fallback para OS/romaneio. Nunca expõe o UUID técnico da alocação.
+ */
+export function obterNumeroOficialAlocacao(
+  aloc: Pick<AlocacaoSemOS, "codigo_alocacao" | "numero_os" | "romaneio">
+): string {
+  const codigo = String(aloc.codigo_alocacao || "").trim();
+  const numeroOs = String(aloc.numero_os || "").trim();
+  const romaneio = String(aloc.romaneio || "").trim();
+  return codigo || numeroOs || romaneio || "Alocação sem código";
+}
+
 export interface MarcadorAlocacaoSemOS {
   id: string;
   numero: string;
+  codigoAlocacao?: string;
   latitude: number;
   longitude: number;
   status: "em_rota" | "aguardando" | "ocorrencia" | "atrasado" | "concluida" | "em_coleta" | "em_entrega" | "parado";
@@ -375,11 +395,12 @@ export function montarMarcadorAlocacaoSemOS(
   else if (operationalStatus === "aguardando_aceite") mapStatus = "aguardando";
   else if (operationalStatus === "finalizado") mapStatus = "concluida";
 
-  const numero = aloc.numero_os || aloc.romaneio || `Alocação ${aloc.id.slice(0, 8)}`;
+  const numero = obterNumeroOficialAlocacao(aloc);
 
   return {
     id: marcadorIdAlocacaoSemOS(aloc.id),
     numero,
+    codigoAlocacao: aloc.codigo_alocacao || undefined,
     latitude: posicao!.latitude!,
     longitude: posicao!.longitude!,
     status: mapStatus,

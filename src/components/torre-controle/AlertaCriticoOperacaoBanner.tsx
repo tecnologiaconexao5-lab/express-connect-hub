@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, MapPin, Siren } from "lucide-react";
+import { AlertTriangle, ArrowRight, Loader2, MapPin, Siren } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
@@ -45,11 +45,15 @@ function beepSos() {
   }
 }
 
+interface AlertaCriticoOperacaoBannerProps {
+  onOpenOperation?: (alocacaoId?: string | null) => void;
+}
+
 /**
  * Banner de prioridade máxima da Torre de Controle: SOS emergência e
  * divergência de bipagem vindos de public.operacao_alertas em tempo real.
  */
-export default function AlertaCriticoOperacaoBanner() {
+export default function AlertaCriticoOperacaoBanner({ onOpenOperation }: AlertaCriticoOperacaoBannerProps = {}) {
   const [alertas, setAlertas] = useState<AlertaCritico[]>([]);
   const [tratando, setTratando] = useState<string | null>(null);
   const idsConhecidos = useRef<Set<string>>(new Set());
@@ -202,6 +206,16 @@ export default function AlertaCriticoOperacaoBanner() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onOpenOperation && a.alocacao_id && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1 text-xs"
+                  onClick={() => onOpenOperation(a.alocacao_id)}
+                >
+                  <ArrowRight className="h-3.5 w-3.5" /> Abrir Operação Completa
+                </Button>
+              )}
               <Button size="sm" variant="outline" className="h-8 gap-1 text-xs" onClick={() => abrirMapa(a)}>
                 <MapPin className="h-3.5 w-3.5" /> Abrir Localização no Mapa
               </Button>

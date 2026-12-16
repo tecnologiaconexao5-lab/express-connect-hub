@@ -1,6 +1,7 @@
 export interface OSData {
   id: string;
   numero: string;
+  codigoAlocacao?: string | null;
   cliente: string;
   prestador: string;
   status: string;
@@ -121,40 +122,41 @@ export function gerarAcoesPrioritarias(
     const emRisco = calcularRiscoOperacional(os.previsaoTermino, os.status);
     const semPrevisao = !os.previsaoTermino && !isOSConcluida(os.status);
     const semCoord = !extrairCoordenadasOS(os);
-    const comOcorrencia = os.status === "com ocorrencia";
+    const comOcorrencia = ["com ocorrencia", "com ocorrência", "ocorrencia"].includes(String(os.status || "").toLowerCase());
+    const numeroOficial = os.numero || os.codigoAlocacao || "Operação sem código";
 
     if (atrasada) {
       push({
         prioridade: "critica", motivo: "OS atrasada — prazo vencido",
-        os: os.numero || os.id, cliente: os.cliente || "—", prestador: os.prestador || "—",
+        os: numeroOficial, cliente: os.cliente || "—", prestador: os.prestador || "—",
         acaoSugerida: "Acionar prestador", osId: os.id, tipo: "atraso",
       });
     }
     if (comOcorrencia) {
       push({
         prioridade: "critica", motivo: "OS com ocorrência registrada",
-        os: os.numero || os.id, cliente: os.cliente || "—", prestador: os.prestador || "—",
+        os: numeroOficial, cliente: os.cliente || "—", prestador: os.prestador || "—",
         acaoSugerida: "Verificar ocorrência", osId: os.id, tipo: "ocorrencia",
       });
     }
     if (emRisco) {
       push({
         prioridade: "alta", motivo: "OS em risco operacional — prazo próximo",
-        os: os.numero || os.id, cliente: os.cliente || "—", prestador: os.prestador || "—",
+        os: numeroOficial, cliente: os.cliente || "—", prestador: os.prestador || "—",
         acaoSugerida: "Acionar prestador", osId: os.id, tipo: "risco",
       });
     }
     if (semPrevisao) {
       push({
         prioridade: "alta", motivo: "OS sem previsão de conclusão",
-        os: os.numero || os.id, cliente: os.cliente || "—", prestador: os.prestador || "—",
+        os: numeroOficial, cliente: os.cliente || "—", prestador: os.prestador || "—",
         acaoSugerida: "Atualizar previsão", osId: os.id, tipo: "sem_previsao",
       });
     }
     if (semCoord) {
       push({
         prioridade: "baixa", motivo: "OS sem coordenadas de entrega",
-        os: os.numero || os.id, cliente: os.cliente || "—", prestador: os.prestador || "—",
+        os: numeroOficial, cliente: os.cliente || "—", prestador: os.prestador || "—",
         acaoSugerida: "Contatar cliente", osId: os.id, tipo: "sem_coordenada",
       });
     }

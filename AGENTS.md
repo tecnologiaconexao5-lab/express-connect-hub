@@ -1,5 +1,30 @@
 ﻿# Summary
 
+## MISSÃO TORRE-PREMIUM-PARTE2 — ALOC/status/markers, visão full-screen, alertas clicáveis, Ocorridos, realtime seguro e Informar problema (2026-12-16)
+
+**Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (`built in 1m 1s`) · testes alvo **155/155** (10 arquivos de regressão da Torre/OS/POD/geofencing) · sem migration.
+
+### Entregas
+1. **ALOC/status/markers**: `trackingService.ts` passou a exportar `STATUS_ALOCACAO_ATIVA` (`confirmada`, `em_rota`, `chegou`, `carregando`, `aguardando_aceite`, `aceita`, `ocorrencia`) e a usar essa lista em `listarAlocacoesAtivasPorCliente` e `buscarAlocacoesSemOS`, incluindo `codigo_alocacao` no select/retorno e `limit` 100. `markerAdapter.ts` ganhou `obterNumeroOficialAlocacao` (`codigo_alocacao` → OS/romaneio → "Alocação sem código", nunca UUID), mapeamento de `confirmada`/`chegou`/`carregando` e `codigoAlocacao` no marcador. `MapboxMap` exibe `codigoAlocacao` no popup e o botão **Abrir Operação Completa** (mantendo `Abrir Painel Completo` em sr-only para compatibilidade E2E). `TorreControle` carrega `codigo_alocacao` das alocações, evita UUID em números/nomes e mostra **Operações ativas sem GPS no mapa** clicáveis para que toda operação ativa apareça imediatamente.
+2. **Visão full-screen premium**: `DetalhesOperacaoSheet` migrou de Sheet lateral para `Dialog` full-screen (`w-[98vw] max-w-[1720px] h-[95vh] overflow-hidden p-0`), cabeçalho fixo com código oficial, status, prioridade/OS, ações **Informar problema** e **Voltar ao Mapa**, mantendo abas, scroll interno, evidências, geofencing, financeiro, timeline e chat. `tituloOperacao` usa `codigo_alocacao` como número principal.
+3. **Alertas clicáveis**: Central de Alertas com `title`/`aria-label` e rótulo visível **Abrir Operação Completa**; banners de SOS/divergência e alertas de geofencing abrem a operação na visão completa (`onOpenOperation`/`onOpenOS`); `AlertaSOSPanel` recebeu `onOpenOperation`.
+4. **Aba Ocorridos + Informar problema**: novo `torreOcorridosService.ts` (`listarOcorrenciasOperacao`, `listarOcorrenciasTorreRecentes`, `criarOcorrenciaTorre`, `atualizarStatusOcorrenciaTorre`, `TIPOS_OCORRENCIA_TORRE`) integra `ocorrencias` + `parada_ocorrencias` (opcional, leitura resiliente) e grava problemas em `ocorrencias` com vínculos de OS/alocação/prestador/cliente, metadata e atualização best-effort da alocação para `ocorrencia`. A aba **Ocorridos** lista, resolve e registra novos problemas; o painel inferior da Torre usa o serviço com nomes resolvidos e código oficial.
+5. **Realtime seguro**: canais isolados `torre-realtime-parada-ocorrencias`, `detalhes-ocorridos-*` e `detalhes-parada-ocorridas-*` para `parada_ocorrencias` (tabela opcional) sem derrubar os demais assinantes; `ocorrencias` com `event: "*"`; fluxo de `operacoesSemMapa` e polling permanecem ativos.
+
+### Arquivos
+- `src/services/operacao/torreOcorridosService.ts` (NOVO)
+- `src/services/rastreamento/trackingService.ts` · `src/components/torre-controle/markerAdapter.ts` · `src/components/MapboxMap.tsx` · `src/lib/acoesPrioritarias.ts`
+- `src/pages/TorreControle.tsx` · `src/components/torre-controle/DetalhesOperacaoSheet.tsx` · `src/components/torre-controle/CentralAlertas.tsx`
+- `src/components/torre-controle/AlertaCriticoOperacaoBanner.tsx` · `AlertaSOSPanel.tsx` · `GeofenceAlertasPanel.tsx` · `ChatTorrePanel.tsx`
+- `src/components/operacao/escalaStatus.ts` · `AGENTS.md`
+
+### Pendências
+1. (QA) Abrir `/torre-controle`: conferir mapa com `ALOC-AAAAMMDD-NNNN`, cartões de operações sem GPS, botão **Abrir Operação Completa**, **Voltar ao Mapa**, aba **Ocorridos** e modal **Informar problema** (gravação em `ocorrencias` + status da alocação).
+2. (QA) Validar canais realtime com e sem a tabela `parada_ocorrencias`; confirmar ausência de erros de subscription e atualização de Ocorridos.
+3. (deploy) `git push` (Vercel); sem alteração de banco/migration.
+
+---
+
 ## MISSÃO AJUSTES-UNIFICADOS-TMS — Clientes: contatos/e-mails (Para/CC) + senha administrativa padrão "admin123" (2026-12-16)
 
 **Status:** ✅ Concluída. `npx tsc --noEmit` 0 erros · `npm run build` ok · migration `20261216000002_clientes_contatos_adicionais_admin123.sql` aplicada (`scripts/_apply_clientes_contatos_admin123.cjs --apply`).

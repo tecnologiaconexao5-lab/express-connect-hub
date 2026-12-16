@@ -1,6 +1,20 @@
 import { supabase } from "@/lib/supabase";
 import { criarLinkPublico, obterOSPorToken } from "@/services/communicationHubService";
 
+/**
+ * Status operacionais ativos de uma alocação/programação.
+ * Inclui os status novos do ciclo operacional premium e os legados do App.
+ */
+export const STATUS_ALOCACAO_ATIVA = [
+  "confirmada",
+  "em_rota",
+  "chegou",
+  "carregando",
+  "aguardando_aceite",
+  "aceita",
+  "ocorrencia",
+] as const;
+
 export interface TrackingPosition {
   latitude: number;
   longitude: number;
@@ -55,7 +69,7 @@ export { obterOSPorToken };
  * Validações feitas pelo RPC no banco:
  *   - Autenticação (auth.uid())
  *   - Coordenadas válidas (não 0,0, latitude -90..90, longitude -180..180)
- *   - Alocação ativa do motorista (status: aceita, em_rota, ocorrencia)
+ *   - Alocação ativa do motorista (status: confirmada, aceita, em_rota, chegou, carregando, aguardando_aceite, ocorrencia)
  *   - Deduplicação (mesma coordenada nos últimos 5s)
  */
 export async function registrarPosicaoViaRPC(
@@ -246,6 +260,7 @@ export async function listarAlocacoesAtivasPorCliente(clienteId: string) {
     .from("alocacoes_escala")
     .select(`
       id,
+      codigo_alocacao,
       status,
       origem,
       destino,
@@ -260,7 +275,7 @@ export async function listarAlocacoesAtivasPorCliente(clienteId: string) {
       ordens_servico!alocacoes_escala_ordem_servico_id_fkey (id, numero, status)
     `)
     .eq("cliente_id", clienteId)
-    .in("status", ["aceita", "em_rota", "ocorrencia", "aguardando_aceite"])
+    .in("status", [...STATUS_ALOCACAO_ATIVA])
     .order("data_escala", { ascending: false });
 
   if (error) return [];
@@ -305,12 +320,13 @@ export function inscreverPosicaoPorPrestador(
 
 /* ============================================================
  * MISSÃO A25-D — ALOCAÇÕES ATIVAS SEM OS (Grupo 2 do mapa da Torre)
- * Retorna alocações ativas (aceita/em_rota/ocorrencia) sem ordem_servico_id,
- * enriquecidas com prestador/veículo/metadata, para representação no mapa.
+ * Retorna alocações ativas sem ordem_servico_id, enriquecidas com
+ * prestador/veículo/metadata/código oficial, para representação no mapa.
  * ============================================================ */
 
 export interface AlocacaoOperacionalSemOS {
   id: string;
+  codigo_alocacao: string | null;
   status: string;
   prestador_id: string | null;
   prestador_nome: string | null;
@@ -324,12 +340,13 @@ export interface AlocacaoOperacionalSemOS {
   metadata: Record<string, any> | null;
 }
 
-export async function buscarAlocacoesSemOS(limit: number = 50): Promise<AlocacaoOperacionalSemOS[]> {
+export async function buscarAlocacoesSemOS(limit: number = 100): Promise<AlocacaoOperacionalSemOS[]> {
   try {
     const { data, error } = await supabase
       .from("alocacoes_escala")
       .select(`
         id,
+        codigo_alocacao,
         status,
         prestador_id,
         placa,
@@ -339,8 +356,9 @@ export async function buscarAlocacoesSemOS(limit: number = 50): Promise<Alocacao
         metadata,
         prestadores:prestador_id(id, nome_completo)
       `)
-      .in("status", ["aceita", "em_rota", "ocorrencia"])
+      .in("status", [...STATUS_ALOCACAO_ATIVA])
       .is("ordem_servico_id", null)
+      .order("data_escala", { ascending: false })
       .limit(limit);
 
     if (error) {
@@ -353,6 +371,7 @@ export async function buscarAlocacoesSemOS(limit: number = 50): Promise<Alocacao
       const app = meta.app_motorista || {};
       return {
         id: a.id,
+        codigo_alocacao: a.codigo_alocacao || null,
         status: a.status,
         prestador_id: a.prestador_id || null,
         prestador_nome: a.prestadores?.nome_completo || null,
