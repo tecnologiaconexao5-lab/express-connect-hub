@@ -1190,6 +1190,78 @@ const TorreControle = () => {
     criticas: ocorrencias.filter(o => isOcorrenciaCritica(o.severidade)).length,
   }), [stats, ocorrencias]);
 
+  const operacoesSemMapa = useMemo(() => {
+    const marcados = new Set(markers.map((m) => m.id));
+    const osAlocIds = new Set(
+      osAtivasResolvidas.flatMap((o) => ((o as any).alocacaoIds || []) as string[]).filter(Boolean),
+    );
+    const semOs = osAtivasResolvidas
+      .filter((os) => !marcados.has(os.id))
+      .filter((os) => operacaoDentroJanelaAtiva(os as unknown as Record<string, unknown>, incluirAntigas))
+      .map((os) => ({
+        id: os.id,
+        numero: os.numero || (os as any).codigoAlocacao || "Operação sem código",
+        cliente: os.cliente,
+        prestador: os.prestador,
+        status: os.statusOperacional || os.status,
+        placa: (os as any).placa || "",
+      }));
+    const semAloc = alocacoesSemOSTorre
+      .filter((aloc) => !osAlocIds.has(aloc.id) && !marcados.has(`aloc-${aloc.id}`))
+      .map((aloc) => ({
+        id: `aloc-${aloc.id}`,
+        numero: aloc.codigo_alocacao || aloc.numero_os || aloc.romaneio || "Alocação sem código",
+        cliente: String(aloc.metadata?.app_motorista?.cliente_nome || aloc.metadata?.cliente || "—"),
+        prestador: aloc.prestador_nome || "—",
+        status: OPERATIONAL_STATUS_CONFIG[computeOperationalStatus(aloc.status, aloc.etapa_app, aloc.status === "ocorrencia")]?.label || aloc.status,
+        placa: aloc.placa || "",
+      }));
+    return [...semOs, ...semAloc];
+  }, [markers, osAtivasResolvidas, alocacoesSemOSTorre, incluirAntigas]);
+
+  const operacoesAtivasLista = useMemo(() => {
+    const mapa = new Map<string, {
+      id: string;
+      numero: string;
+      cliente: string;
+      prestador: string;
+      status: string;
+      placa: string;
+      gps: "atualizado" | "antigo" | "muito_antigo" | "indisponivel";
+      gpsLabel: string;
+    }>();
+    for (const m of markers) {
+      mapa.set(m.id, {
+        id: m.id,
+        numero: m.codigoAlocacao || m.numero || "Operação sem código",
+        cliente: m.cliente || "—",
+        prestador: m.prestador || m.driverName || "—",
+        status: OPERATIONAL_STATUS_CONFIG[computeOperationalStatus(m.status, m.currentStage || null, m.status === "ocorrencia")]?.label || m.status,
+        placa: m.plate || m.placa || "",
+        gps: (m.gpsState || "indisponivel") as "atualizado" | "antigo" | "muito_antigo" | "indisponivel",
+        gpsLabel:
+          m.gpsState === "atualizado" ? "GPS ativo"
+          : m.gpsState === "antigo" ? "GPS antigo"
+          : m.gpsState === "muito_antigo" ? "GPS muito antigo"
+          : "Sem GPS",
+      });
+    }
+    for (const op of operacoesSemMapa) {
+      if (mapa.has(op.id)) continue;
+      mapa.set(op.id, {
+        id: op.id,
+        numero: op.numero,
+        cliente: op.cliente,
+        prestador: op.prestador,
+        status: op.status,
+        placa: op.placa,
+        gps: "indisponivel",
+        gpsLabel: "Sem GPS",
+      });
+    }
+    return Array.from(mapa.values());
+  }, [markers, operacoesSemMapa]);
+
   const executiveKpis = useMemo<KpiItem[]>(() => {
     const ativas = Math.max(
       osAtivas.filter(o => !isOSConcluida(o.status)).length,
@@ -1281,78 +1353,6 @@ const TorreControle = () => {
     () => comprovantesPendentesResolvidos.find(c => c.osId === selectedActionOsId) ?? null,
     [comprovantesPendentesResolvidos, selectedActionOsId]
   );
-
-  const operacoesSemMapa = useMemo(() => {
-    const marcados = new Set(markers.map((m) => m.id));
-    const osAlocIds = new Set(
-      osAtivasResolvidas.flatMap((o) => ((o as any).alocacaoIds || []) as string[]).filter(Boolean),
-    );
-    const semOs = osAtivasResolvidas
-      .filter((os) => !marcados.has(os.id))
-      .filter((os) => operacaoDentroJanelaAtiva(os as unknown as Record<string, unknown>, incluirAntigas))
-      .map((os) => ({
-        id: os.id,
-        numero: os.numero || (os as any).codigoAlocacao || "Operação sem código",
-        cliente: os.cliente,
-        prestador: os.prestador,
-        status: os.statusOperacional || os.status,
-        placa: (os as any).placa || "",
-      }));
-    const semAloc = alocacoesSemOSTorre
-      .filter((aloc) => !osAlocIds.has(aloc.id) && !marcados.has(`aloc-${aloc.id}`))
-      .map((aloc) => ({
-        id: `aloc-${aloc.id}`,
-        numero: aloc.codigo_alocacao || aloc.numero_os || aloc.romaneio || "Alocação sem código",
-        cliente: String(aloc.metadata?.app_motorista?.cliente_nome || aloc.metadata?.cliente || "—"),
-        prestador: aloc.prestador_nome || "—",
-        status: OPERATIONAL_STATUS_CONFIG[computeOperationalStatus(aloc.status, aloc.etapa_app, aloc.status === "ocorrencia")]?.label || aloc.status,
-        placa: aloc.placa || "",
-      }));
-    return [...semOs, ...semAloc];
-  }, [markers, osAtivasResolvidas, alocacoesSemOSTorre, incluirAntigas]);
-
-  const operacoesAtivasLista = useMemo(() => {
-    const mapa = new Map<string, {
-      id: string;
-      numero: string;
-      cliente: string;
-      prestador: string;
-      status: string;
-      placa: string;
-      gps: "atualizado" | "antigo" | "muito_antigo" | "indisponivel";
-      gpsLabel: string;
-    }>();
-    for (const m of markers) {
-      mapa.set(m.id, {
-        id: m.id,
-        numero: m.codigoAlocacao || m.numero || "Operação sem código",
-        cliente: m.cliente || "—",
-        prestador: m.prestador || m.driverName || "—",
-        status: OPERATIONAL_STATUS_CONFIG[computeOperationalStatus(m.status, m.currentStage || null, m.status === "ocorrencia")]?.label || m.status,
-        placa: m.plate || m.placa || "",
-        gps: (m.gpsState || "indisponivel") as "atualizado" | "antigo" | "muito_antigo" | "indisponivel",
-        gpsLabel:
-          m.gpsState === "atualizado" ? "GPS ativo"
-          : m.gpsState === "antigo" ? "GPS antigo"
-          : m.gpsState === "muito_antigo" ? "GPS muito antigo"
-          : "Sem GPS",
-      });
-    }
-    for (const op of operacoesSemMapa) {
-      if (mapa.has(op.id)) continue;
-      mapa.set(op.id, {
-        id: op.id,
-        numero: op.numero,
-        cliente: op.cliente,
-        prestador: op.prestador,
-        status: op.status,
-        placa: op.placa,
-        gps: "indisponivel",
-        gpsLabel: "Sem GPS",
-      });
-    }
-    return Array.from(mapa.values());
-  }, [markers, operacoesSemMapa]);
 
   const handleTimelineClick = (event: TimelineEvent) => {
     if (!event.os || event.os === "—") return;
