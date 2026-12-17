@@ -78,6 +78,10 @@ export interface PrestadorForm {
   status?: string;
   liberadoApp?: boolean;
   authUserId?: string;
+  acessoEmail?: string;
+  acessoSenhaDefinidaEm?: string | null;
+  acessoSenhaTipo?: string | null;
+  acessoSenhaDefinidaPor?: string | null;
   osAvulsa?: boolean;
   programacaoDedicada?: boolean;
   roteiroEcommerce?: boolean;
@@ -181,6 +185,10 @@ export interface PrestadorRow {
   status?: string;
   liberado_app?: boolean;
   auth_user_id?: string | null;
+  acesso_email?: string | null;
+  acesso_senha_definida_em?: string | null;
+  acesso_senha_tipo?: string | null;
+  acesso_senha_definida_por?: string | null;
   os_avulsa?: boolean;
   programacao_dedicada?: boolean;
   roteiro_ecommerce?: boolean;
@@ -550,6 +558,10 @@ export const fromPrestadorRow = (item: PrestadorRow): PrestadorForm => {
     status: item.status || "analise",
     liberadoApp: item.liberado_app ?? false,
     authUserId: item.auth_user_id || undefined,
+    acessoEmail: item.acesso_email || undefined,
+    acessoSenhaDefinidaEm: item.acesso_senha_definida_em ?? null,
+    acessoSenhaTipo: item.acesso_senha_tipo ?? null,
+    acessoSenhaDefinidaPor: item.acesso_senha_definida_por ?? null,
     osAvulsa: item.os_avulsa ?? false,
     programacaoDedicada: item.programacao_dedicada ?? false,
     roteiroEcommerce: item.roteiro_ecommerce ?? false,

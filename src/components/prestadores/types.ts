@@ -111,6 +111,10 @@ export interface Prestador {
   status: StatusPrestador;
   liberadoApp?: boolean;
   authUserId?: string;
+  acessoEmail?: string;
+  acessoSenhaDefinidaEm?: string | null;
+  acessoSenhaTipo?: string | null;
+  acessoSenhaDefinidaPor?: string | null;
   osAvulsa?: boolean;
   programacaoDedicada?: boolean;
   roteiroEcommerce?: boolean;

@@ -6,12 +6,15 @@ export type AcaoGestaoAcessoPrestador =
   | "ativar_e_gerar_credenciais"
   | "bloquear"
   | "desbloquear"
-  | "reenviar_credenciais";
+  | "reenviar_credenciais"
+  | "definir_senha_manual"
+  | "revelar_senha";
 
 interface GestaoAcessoPrestadorInput {
   acao: AcaoGestaoAcessoPrestador;
   prestadorId: string;
   email?: string;
+  senha?: string;
 }
 
 interface GestaoAcessoPrestadorResult {
@@ -20,8 +23,16 @@ interface GestaoAcessoPrestadorResult {
   email: string | null;
   contaExiste: boolean;
   senhaTemporaria?: string;
+  senha?: string | null;
   status?: string;
   liberadoApp?: boolean;
+  acessoEmail?: string | null;
+  acessoSenhaDefinidaEm?: string | null;
+  acessoSenhaTipo?: string | null;
+  acessoSenhaDefinidaPor?: string | null;
+  cofreDisponivel?: boolean;
+  cofreChaveConfigurada?: boolean;
+  avisoCofre?: string | null;
 }
 
 interface GestaoAcessoPrestadorError {
@@ -53,6 +64,7 @@ function invocarEdge<T>(input: GestaoAcessoPrestadorInput, accessToken: string |
       acao: input.acao,
       prestador_id: input.prestadorId,
       email: input.email,
+      senha: input.senha,
     },
     ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
   });

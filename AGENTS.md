@@ -2,6 +2,22 @@
 
 > **PROTEÇÃO FISCAL PERMANENTE:** as tabelas `public.certificados_fiscais`, `public.configuracoes_fiscais`, `public.regras_fiscais_nfse` (e a view `public.regras_nfse`) e o bucket privado `certificados-fiscais` (Storage) **NUNCA devem ser limpos, truncados ou incluídos em scripts de higienização/reset**. Certificados ativos também não podem ser excluídos por trigger; a FK de `certificados_fiscais` para `configuracoes_fiscais` usa `ON DELETE RESTRICT`.
 
+## SETOR 5 — Persistência da conta e cofre de senha do prestador (2026-12-17)
+
+**Status:** ✅ Código + migration aplicada (sem push/deploy). `npx tsc --noEmit` 0 erros · `npm run build` ok · `deno check` da Edge ok · teste alvo 11/11 + regressão da suíte sem novas falhas introduzidas · migration `20261217000000_prestador_acesso_cofre_metadados.sql` aplicada via `scripts/_apply_prestador_acesso_cofre.cjs --apply`.
+
+### Entregas
+1. **Metadados persistentes em `prestadores`**: `acesso_email`, `acesso_senha_definida_em`, `acesso_senha_tipo`, `acesso_senha_definida_por`, `acesso_senha_definida_por_id` (backfill para contas ativas vinculadas ao Auth). `dbMappers`/`types` mapeiam para leitura; o save normal do cadastro não sobrescreve.
+2. **Cofre criptografado**: tabela `prestador_acesso_credenciais` (RLS habilitado, sem policies; `anon`/`authenticated` sem grants; somente `service_role`). PIN de 6 dígitos guardado como `aes-gcm:<iv>:<ciphertext>` via Edge administrativa `gestao-acesso-prestador` (novas ações `definir_senha_manual` e `revelar_senha`). O hash continua em `auth.users.encrypted_password`.
+3. **Invalidação**: `reenviar_credenciais` limpa o cofre e marca `Link de redefinição`; trigger `trg_prestador_invalidar_cofre_senha` em `auth.users` (AFTER UPDATE OF encrypted_password) limpa o cofre em qualquer troca de senha (inclusive reset pelo motorista).
+4. **UI**: resumo persistente **“Acesso ativo — E-mail: … — Senha definida em DD/MM/AAAA às HH:mm por <admin>”**, botão **Mostrar / Ocultar** e **Copiar Acesso para WhatsApp** recuperando o PIN do cofre; aviso quando o cofre/Secret não está configurado.
+5. **Secret obrigatório**: configurar **`PRESTADOR_ACESSO_CRYPTO_KEY`** nos Supabase Secrets (Edge `gestao-acesso-prestador`), ideal 32 bytes aleatórios em base64 ou string ≥16 chars. Sem ele, o PIN não é guardado no cofre e a UI exibe aviso.
+
+### Pendências
+1. (deploy) `supabase functions deploy gestao-acesso-prestador` (Edge ainda não deployada nesta missão).
+2. (deploy) `git push` (Vercel) do frontend.
+3. (ops) configurar o Secret `PRESTADOR_ACESSO_CRYPTO_KEY` no Supabase.
+
 ## MISSÃO BLINDAGEM-FISCAL-CERTIFICADO-A1 — Upload/deploy do certificado A1, status real na NFS-e e proteção das tabelas fiscais (2026-12-16)
 
 **Status:** ✅ Concluída. `npx tsc --noEmit` 0 erros · `npm run build` ok · `deno check` das duas Edge Functions ok · migration `20261216000005_blindagem_fiscal_certificado_a1.sql` aplicada (14/14) · Edge Functions `nfse-upload-certificado` e `nfse-assinar-transmitir` **deployadas** no projeto `uwrvzsjtpgaifkktpepn`.

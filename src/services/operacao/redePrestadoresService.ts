@@ -1,8 +1,19 @@
 import { supabase } from "@/lib/supabase";
 import { sincronizarComEscala } from "@/services/ordemServicoService";
 import { gerarLinkRastreio } from "@/services/rastreamento/trackingService";
-import { veiculoCompativel, tiposVeiculoDoPrestador } from "@/services/operacao/redeVeiculoFiltro";
+import {
+  veiculoCompativelRede,
+  tiposVeiculoDoPrestador,
+  normalizarTipoVeiculo,
+  categoriaVeiculoValida,
+} from "@/services/operacao/redeVeiculoFiltro";
 import { bairroComSigla, type EnderecoResumoRota } from "@/lib/resumoRotaOS";
+import { calcularDistancia } from "@/services/maps";
+import {
+  FATOR_VIARIO_KM,
+  haversineKm,
+  normalizarCoordenada,
+} from "@/lib/geoDistancia";
 import {
   codigoDeCondicaoRepasse,
   obterOpcaoCondicaoPagamento,
@@ -85,8 +96,168 @@ export interface CriarOportunidadeInput {
 }
 
 // ============================================================
-// 1. Publicar Oportunidade
+// 1. Publicar Oportunidade — validação + distância persistida
 // ============================================================
+export interface EnderecoRede {
+  tipo?: string | null;
+  logradouro?: string | null;
+  numero?: string | null;
+  endereco?: string | null;
+  bairro?: string | null;
+  cidade?: string | null;
+  municipio?: string | null;
+  uf?: string | null;
+  estado?: string | null;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
+}
+
+const textoLimpo = (valor: unknown): string =>
+  typeof valor === "string" ? valor.trim() : valor == null ? "" : String(valor).trim();
+
+const ehPontoColeta = (endereco: EnderecoRede): boolean => {
+  const tipo = textoLimpo(endereco.tipo).toLowerCase();
+  return tipo.includes("coleta") || tipo.includes("origem");
+};
+
+const ehPontoEntrega = (endereco: EnderecoRede): boolean => {
+  const tipo = textoLimpo(endereco.tipo).toLowerCase();
+  return tipo.includes("entrega") || tipo.includes("destino") || tipo.includes("delivery");
+};
+
+/** Ponto com endereço utilizável: bairro + município e/ou coordenadas válidas. */
+export function enderecoRedeValido(endereco: EnderecoRede | null | undefined): boolean {
+  if (!endereco) return false;
+  const bairro = textoLimpo(endereco.bairro);
+  const cidade = textoLimpo(endereco.cidade) || textoLimpo(endereco.municipio);
+  if (bairro && cidade) return true;
+  return normalizarCoordenada(endereco.latitude, endereco.longitude) !== null;
+}
+
+function listaEnderecosOS(os: Record<string, any>): EnderecoRede[] {
+  const raw = os?.enderecos;
+  let lista: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      lista = JSON.parse(raw);
+    } catch {
+      lista = [];
+    }
+  }
+  return Array.isArray(lista)
+    ? lista.filter((e): e is EnderecoRede => Boolean(e) && typeof e === "object")
+    : [];
+}
+
+export interface ValidacaoPublicacaoRede {
+  ok: boolean;
+  erro?: string;
+  categoria?: string;
+  coleta?: EnderecoRede;
+  entrega?: EnderecoRede;
+}
+
+/**
+ * Regra pura e obrigatória antes de publicar na Rede:
+ * - categoria de veículo canônica (nunca string vazia);
+ * - pelo menos 1 coleta + 1 entrega com bairro/município ou coordenadas.
+ */
+export function validarPublicacaoOportunidade(
+  os: Record<string, any>,
+  input?: Pick<CriarOportunidadeInput, "veiculo_necessario">,
+): ValidacaoPublicacaoRede {
+  const inputTipo = textoLimpo(input?.veiculo_necessario?.tipo);
+  const tipoBruto =
+    inputTipo ||
+    textoLimpo(os?.veiculo_tipo) ||
+    textoLimpo(os?.tipo_veiculo) ||
+    textoLimpo((os as any)?.veiculo);
+  if (!tipoBruto) {
+    return { ok: false, erro: "Informe o tipo de veículo da OS antes de publicar na Rede." };
+  }
+  if (!categoriaVeiculoValida(tipoBruto)) {
+    return {
+      ok: false,
+      erro: `Categoria de veículo inválida para a Rede: "${tipoBruto}".`,
+    };
+  }
+  const categoria = normalizarTipoVeiculo(tipoBruto);
+
+  const enderecos = listaEnderecosOS(os);
+  const coletas = enderecos.filter(ehPontoColeta);
+  const entregas = enderecos.filter(ehPontoEntrega);
+  const coleta = coletas.find(enderecoRedeValido) || null;
+  const entrega = [...entregas].reverse().find(enderecoRedeValido) || null;
+  if (!coleta) {
+    return {
+      ok: false,
+      erro: "Inclua ao menos uma coleta com bairro/município ou coordenadas antes de publicar na Rede.",
+    };
+  }
+  if (!entrega) {
+    return {
+      ok: false,
+      erro: "Inclua ao menos uma entrega (destino) com bairro/município ou coordenadas antes de publicar na Rede.",
+    };
+  }
+  return { ok: true, categoria, coleta, entrega };
+}
+
+/** Formata distância estimada (Haversine × 1,3) como `~X km`. */
+export function formatarDistanciaEstimadaRede(km: number): string {
+  if (!Number.isFinite(km) || km <= 0) return "~0 km";
+  if (km < 1) return `~${Math.max(1, Math.round(km * 1000))} m`;
+  if (km < 10) return `~${km.toFixed(1).replace(".", ",")} km`;
+  return `~${Math.round(km)} km`;
+}
+
+async function calcularDistanciaPublicacaoRede(
+  coleta: EnderecoRede,
+  entrega: EnderecoRede,
+): Promise<{ km: number; estimativa: boolean; provider: string; texto: string; duracaoMin?: number } | null> {
+  const ponto = (e: EnderecoRede) => {
+    const coord = normalizarCoordenada(e.latitude, e.longitude);
+    return {
+      latitude: coord?.lat ?? null,
+      longitude: coord?.lng ?? null,
+      logradouro: textoLimpo(e.logradouro) || null,
+      numero: textoLimpo(e.numero) || null,
+      bairro: textoLimpo(e.bairro) || null,
+      cidade: textoLimpo(e.cidade) || textoLimpo(e.municipio) || null,
+      uf: textoLimpo(e.uf) || textoLimpo(e.estado) || null,
+      endereco: textoLimpo(e.endereco) || null,
+    };
+  };
+
+  try {
+    const rota = await calcularDistancia(ponto(coleta), ponto(entrega));
+    const km = Number(rota?.distanciaKm);
+    if (Number.isFinite(km) && km > 0) {
+      return {
+        km: Math.round(km * 100) / 100,
+        estimativa: false,
+        provider: (rota as any)?.provider || "mapbox",
+        texto: rota?.distanciaTexto || `${Math.round(km)} km`,
+        duracaoMin: Number(rota?.duracaoMin) || undefined,
+      };
+    }
+  } catch {
+    /* provedor indisponível → fallback Haversine × 1,3 */
+  }
+
+  const a = normalizarCoordenada(coleta.latitude, coleta.longitude);
+  const b = normalizarCoordenada(entrega.latitude, entrega.longitude);
+  if (!a || !b) return null;
+  const km = Math.round(haversineKm(a, b) * FATOR_VIARIO_KM * 100) / 100;
+  if (!Number.isFinite(km) || km <= 0) return null;
+  return {
+    km,
+    estimativa: true,
+    provider: "haversine_1.3",
+    texto: formatarDistanciaEstimadaRede(km),
+  };
+}
+
 export async function publicarOportunidade(
   input: CriarOportunidadeInput
 ): Promise<{ sucesso: boolean; oportunidade?: RedeOportunidade; erro?: string }> {
@@ -103,36 +274,94 @@ export async function publicarOportunidade(
       return { sucesso: false, erro: MSG_REDE_JA_EXISTE };
     }
 
-    // Buscar dados da OS para preencher automaticamente
-    const { data: os } = await supabase
+    // Buscar a OS real: `tipo_veiculo` é a coluna preenchida por OS legadas e
+    // pelo formulário; `veiculo_tipo` pode ser NULL. Nunca publicar sem saber.
+    const { data: os, error: osError } = await supabase
       .from("ordens_servico")
-      .select("veiculo_tipo, veiculo_carroceria, veiculo_termica, carga_refrigerada, distancia_km, peso, condicao_repasse_prestador, periodo_repasse, data_previsao_repasse")
+      .select(
+        "id, numero, veiculo_tipo, tipo_veiculo, veiculo_carroceria, veiculo_termica, carga_refrigerada, distancia_km, distancia_rota, peso, condicao_repasse_prestador, periodo_repasse, data_previsao_repasse, enderecos, origem, destino, carga",
+      )
       .eq("id", input.os_id)
       .single();
 
-    const veiculo = input.veiculo_necessario || {};
-    if (os && Object.keys(veiculo).length === 0) {
-      veiculo.tipo = os.veiculo_tipo || "";
-      veiculo.carroceria = os.veiculo_carroceria || "";
-      veiculo.termica = os.carga_refrigerada ? "refrigerado" : (os.veiculo_termica || "seco");
-      veiculo.capacidade_kg = os.peso || 0;
+    if (osError || !os) {
+      return { sucesso: false, erro: "OS não encontrada para publicar na Rede." };
     }
 
-    // Buscar região da OS (primeiro endereco de coleta)
-    let regiao = input.regiao || "";
-    if (!regiao && os) {
-      const { data: enderecos } = await supabase
-        .from("ordens_servico")
-        .select("enderecos")
-        .eq("id", input.os_id)
-        .single();
+    const validacao = validarPublicacaoOportunidade(os, input);
+    if (!validacao.ok || !validacao.categoria || !validacao.coleta || !validacao.entrega) {
+      return { sucesso: false, erro: validacao.erro || "OS inválida para publicar na Rede." };
+    }
 
-      if (enderecos?.enderecos?.length > 0) {
-        const coleta = enderecos.enderecos.find((e: any) => e.tipo === "coleta");
-        if (coleta?.cidade) regiao = coleta.cidade;
+    const categoria = validacao.categoria;
+    const inputVeiculo = input.veiculo_necessario || {};
+    const veiculo = {
+      ...inputVeiculo,
+      tipo: categoria,
+      carroceria: textoLimpo(inputVeiculo.carroceria) || textoLimpo(os.veiculo_carroceria),
+      termica:
+        textoLimpo(inputVeiculo.termica) ||
+        (os.carga_refrigerada ? "refrigerado" : textoLimpo(os.veiculo_termica) || "seco"),
+      capacidade_kg:
+        Number(inputVeiculo.capacidade_kg) > 0
+          ? Number(inputVeiculo.capacidade_kg)
+          : Number(os.peso) > 0
+            ? Number(os.peso)
+            : 0,
+    };
+
+    // Distância: persiste na OS se ainda não existir (provedor de rota ou
+    // Haversine × 1,3 sinalizado como estimativa `~X km`).
+    const kmAtual = Number(os.distancia_km);
+    const kmRota = Number((os.distancia_rota as Record<string, any> | null)?.distancia_km);
+    let distanciaKm = Number.isFinite(kmAtual) && kmAtual > 0
+      ? kmAtual
+      : Number.isFinite(kmRota) && kmRota > 0
+        ? kmRota
+        : 0;
+    let distanciaRota: Record<string, any> = (os.distancia_rota as Record<string, any> | null) || {};
+    let persistirDistancia = false;
+
+    if (!(distanciaKm > 0)) {
+      const calculada = await calcularDistanciaPublicacaoRede(validacao.coleta, validacao.entrega);
+      if (!calculada) {
+        return {
+          sucesso: false,
+          erro: "Não foi possível calcular a distância da rota (informe coordenadas ou endereço válido).",
+        };
       }
+      distanciaKm = calculada.km;
+      distanciaRota = {
+        ...distanciaRota,
+        distancia_km: calculada.km,
+        distancia_texto: calculada.texto,
+        estimativa: calculada.estimativa,
+        provider: calculada.provider,
+        ...(calculada.duracaoMin ? { duracao_min: calculada.duracaoMin } : {}),
+      };
+      persistirDistancia = true;
+    } else if (!(Number.isFinite(kmAtual) && kmAtual > 0)) {
+      persistirDistancia = true;
     }
 
+    if (persistirDistancia) {
+      const distResult: any = await supabase
+        .from("ordens_servico")
+        .update({
+          distancia_km: distanciaKm,
+          distancia_rota: distanciaRota,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", input.os_id);
+      if (distResult?.error) throw distResult.error;
+    }
+
+    const coleta = validacao.coleta;
+    const regiao =
+      textoLimpo(input.regiao) ||
+      textoLimpo(coleta.cidade) ||
+      textoLimpo(coleta.municipio) ||
+      "";
     const prazo = input.prazo_expiracao || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
     const { data, error } = await supabase
@@ -141,6 +370,7 @@ export async function publicarOportunidade(
         os_id: input.os_id,
         valor_prestador: input.valor_prestador,
         veiculo_necessario: veiculo,
+        tipo_veiculo: categoria,
         regiao: regiao || null,
         requisitos: input.requisitos || [],
         prazo_expiracao: prazo,
@@ -264,13 +494,13 @@ async function compativeisDaOportunidade(
     .select(
       "id, nome_completo, status, veiculo_tipo, liberado_app, regiao_principal, score_interno, telefone, whatsapp, aceita_refrigerada, veiculos(tipo_veiculo, placa, status)",
     )
-    .eq("status", "ativo");
+    .in("status", ["ativo", "aprovado", "homologado"]);
   const rows = (data || []) as unknown as PrestadorFallbackRow[];
   return rows
     .filter(
       (p) =>
         p.liberado_app !== false &&
-        veiculoCompativel(tipoNecessario, tiposVeiculoDoPrestador(p)),
+        veiculoCompativelRede(tipoNecessario, tiposVeiculoDoPrestador(p)),
     )
     .map((p) => {
       const veiculos = Array.isArray(p.veiculos) ? p.veiculos : [];
@@ -750,9 +980,9 @@ export async function buscarPrestadoresCompativeis(
     // ETAPA-2: filtro RIGOROSO por tipo de veículo (defesa em profundidade
     // sobre o resultado da RPC). OS de moto só lista prestador de moto.
     const lista = (data || []) as PrestadorCompativel[];
-    const filtrados = tipoNecessario
-      ? lista.filter((p) => veiculoCompativel(tipoNecessario, [p.tipo_veiculo || ""]))
-      : lista;
+    const filtrados = lista.filter((p) =>
+      veiculoCompativelRede(tipoNecessario, [p.tipo_veiculo || ""]),
+    );
 
     return { sucesso: true, prestadores: filtrados };
   } catch (err: any) {
@@ -1065,7 +1295,7 @@ export async function listarOportunidadesParaPrestador(
       // OS de moto aparece APENAS para prestadores com moto, e assim por diante.
       // Prestador sem veículo declarado não recebe a oportunidade.
       const tiposPrestador = tiposVeiculoDoPrestador(prestador);
-      if (!veiculoCompativel(veiculo.tipo, tiposPrestador)) return false;
+      if (!veiculoCompativelRede(veiculo.tipo, tiposPrestador)) return false;
 
       return true;
     });

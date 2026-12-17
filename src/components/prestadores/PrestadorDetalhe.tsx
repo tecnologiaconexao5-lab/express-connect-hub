@@ -538,7 +538,21 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
 
   const [p, setP] = useState<Partial<Prestador>>(getInitialState);
   const [isLoading, setIsLoading] = useState(false);
-  const [emailAcesso, setEmailAcesso] = useState((initial?.email || "").trim());
+  const [emailAcesso, setEmailAcesso] = useState((initial?.acessoEmail || initial?.email || "").trim());
+  const [acessoSenhaDefinidaEm, setAcessoSenhaDefinidaEm] = useState<string | null>(
+    initial?.acessoSenhaDefinidaEm ?? null,
+  );
+  const [acessoSenhaTipo, setAcessoSenhaTipo] = useState<string | null>(
+    initial?.acessoSenhaTipo ?? null,
+  );
+  const [acessoSenhaDefinidaPor, setAcessoSenhaDefinidaPor] = useState<string | null>(
+    initial?.acessoSenhaDefinidaPor ?? null,
+  );
+  const [cofreDisponivel, setCofreDisponivel] = useState(false);
+  const [cofreChaveConfigurada, setCofreChaveConfigurada] = useState(true);
+  const [senhaRevelada, setSenhaRevelada] = useState<string | null>(null);
+  const [senhaVisivel, setSenhaVisivel] = useState(false);
+  const [revelandoSenha, setRevelandoSenha] = useState(false);
   const [contaAcessoExiste, setContaAcessoExiste] = useState<boolean | null>(null);
   const [consultandoContaAcesso, setConsultandoContaAcesso] = useState(false);
   const [acaoAcessoEmCurso, setAcaoAcessoEmCurso] = useState<AcaoGestaoAcessoPrestador | null>(null);
@@ -589,16 +603,51 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   const [documentosPendentes, setDocumentosPendentes] = useState<Array<{tipo: string, file: File}>>([]);
   const [docLightboxUrl, setDocLightboxUrl] = useState<string | null>(null);
 
+  const aplicarMetadadosAcesso = (resultado: {
+    email?: string | null;
+    acessoEmail?: string | null;
+    acessoSenhaDefinidaEm?: string | null;
+    acessoSenhaTipo?: string | null;
+    acessoSenhaDefinidaPor?: string | null;
+    cofreDisponivel?: boolean;
+    cofreChaveConfigurada?: boolean;
+    avisoCofre?: string | null;
+  }) => {
+    const emailResolvido = resultado.email || resultado.acessoEmail;
+    if (emailResolvido) setEmailAcesso(emailResolvido);
+    if (resultado.acessoSenhaDefinidaEm !== undefined) {
+      setAcessoSenhaDefinidaEm(resultado.acessoSenhaDefinidaEm ?? null);
+    }
+    if (resultado.acessoSenhaTipo !== undefined) {
+      setAcessoSenhaTipo(resultado.acessoSenhaTipo ?? null);
+    }
+    if (resultado.acessoSenhaDefinidaPor !== undefined) {
+      setAcessoSenhaDefinidaPor(resultado.acessoSenhaDefinidaPor ?? null);
+    }
+    if (resultado.cofreDisponivel !== undefined) {
+      setCofreDisponivel(Boolean(resultado.cofreDisponivel));
+    }
+    if (resultado.cofreChaveConfigurada !== undefined) {
+      setCofreChaveConfigurada(Boolean(resultado.cofreChaveConfigurada));
+    }
+    if (resultado.avisoCofre) {
+      toast.warning(resultado.avisoCofre);
+    }
+  };
+
   useEffect(() => {
     if (!p.id) return;
     let ativo = true;
     setConsultandoContaAcesso(true);
     setContaAcessoExiste(null);
+    setSenhaRevelada(null);
+    setSenhaVisivel(false);
     void gerirAcessoPrestador({ acao: "consultar", prestadorId: p.id })
       .then((resultado) => {
         if (!ativo) return;
-        setEmailAcesso((prev) => resultado.email || prev || "");
+        setEmailAcesso((prev) => resultado.email || resultado.acessoEmail || prev || "");
         setContaAcessoExiste(resultado.contaExiste);
+        aplicarMetadadosAcesso(resultado);
         if (resultado.status) {
           setP((prev) => ({
             ...prev,
@@ -619,7 +668,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   }, [p.id]);
 
   const executarAcaoAcesso = async (
-    acao: Exclude<AcaoGestaoAcessoPrestador, "consultar">,
+    acao: Exclude<AcaoGestaoAcessoPrestador, "consultar" | "definir_senha_manual" | "revelar_senha">,
     prestadorIdOverride?: string,
   ) => {
     const prestadorIdAlvo = prestadorIdOverride || p.id;
@@ -638,14 +687,17 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     }
     setAcaoAcessoEmCurso(acao);
     setSenhaTemporaria(null);
+    setSenhaRevelada(null);
+    setSenhaVisivel(false);
     try {
       const resultado = await gerirAcessoPrestador({
         acao,
         prestadorId: prestadorIdAlvo,
         email: emailAcesso.trim(),
       });
-      setEmailAcesso(resultado.email || emailAcesso.trim());
+      setEmailAcesso(resultado.email || resultado.acessoEmail || emailAcesso.trim());
       setContaAcessoExiste(resultado.contaExiste);
+      aplicarMetadadosAcesso(resultado);
       if (resultado.status) {
         setP((prev) => ({
           ...prev,
@@ -667,9 +719,10 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   };
 
   const copiarSenhaTemporaria = async () => {
-    if (!senhaTemporaria) return;
+    const senha = senhaRevelada || senhaTemporaria;
+    if (!senha) return;
     try {
-      await navigator.clipboard.writeText(senhaTemporaria);
+      await navigator.clipboard.writeText(senha);
       toast.success("Senha numérica copiada.");
     } catch (error: unknown) {
       console.error("Erro ao copiar senha numérica:", error);
@@ -678,9 +731,10 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
   };
 
   const copiarCredenciaisAcesso = async () => {
+    const senha = senhaRevelada || senhaTemporaria;
     const texto = [
       emailAcesso ? `E-mail de login: ${emailAcesso}` : "",
-      senhaTemporaria ? `Senha numérica: ${senhaTemporaria}` : "",
+      senha ? `Senha numérica: ${senha}` : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -725,12 +779,22 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
       toast.error("Informe o e-mail de acesso do aplicativo.");
       return;
     }
+    if (!p.id) {
+      toast.error("Salve o prestador antes de enviar o link de redefinição.");
+      return;
+    }
     setEnviandoLinkSenha(true);
     try {
-      const redirectTo = `${window.location.origin}/reset-password`;
-      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
-      if (error) throw error;
-      toast.success(`Link de redefinição enviado para ${email}.`);
+      const resultado = await gerirAcessoPrestador({
+        acao: "reenviar_credenciais",
+        prestadorId: p.id,
+        email,
+      });
+      aplicarMetadadosAcesso(resultado);
+      setSenhaTemporaria(null);
+      setSenhaRevelada(null);
+      setSenhaVisivel(false);
+      toast.success(resultado.mensagem || `Link de redefinição enviado para ${email}.`);
     } catch (error: unknown) {
       const mensagem = error instanceof Error ? error.message : "Falha ao enviar o link de redefinição.";
       toast.error(mensagem);
@@ -751,12 +815,16 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     }
     setSalvandoSenhaManual(true);
     try {
-      const { error } = await supabase.rpc("f_definir_senha_prestador", {
-        p_prestador_id: p.id,
-        p_nova_senha: senha,
+      const resultado = await gerirAcessoPrestador({
+        acao: "definir_senha_manual",
+        prestadorId: p.id,
+        email: emailAcesso.trim() || undefined,
+        senha,
       });
-      if (error) throw error;
+      aplicarMetadadosAcesso(resultado);
       setSenhaTemporaria(senha);
+      setSenhaRevelada(null);
+      setSenhaVisivel(false);
       setNovaSenhaManual("");
       toast.success("Nova senha definida. Use “Copiar Acesso para WhatsApp” para enviar.");
     } catch (error: unknown) {
@@ -767,13 +835,53 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
     }
   };
 
+  const obterSenhaDoCofre = async (): Promise<string | null> => {
+    if (senhaRevelada) return senhaRevelada;
+    if (senhaTemporaria) {
+      setSenhaRevelada(senhaTemporaria);
+      return senhaTemporaria;
+    }
+    if (!p.id) return null;
+    setRevelandoSenha(true);
+    try {
+      const resultado = await gerirAcessoPrestador({
+        acao: "revelar_senha",
+        prestadorId: p.id,
+      });
+      aplicarMetadadosAcesso(resultado);
+      if (resultado.senha) {
+        setSenhaRevelada(resultado.senha);
+        return resultado.senha;
+      }
+      return null;
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Não foi possível recuperar a senha criptografada.",
+      );
+      return null;
+    } finally {
+      setRevelandoSenha(false);
+    }
+  };
+
+  const alternarVisibilidadeSenha = async () => {
+    if (senhaVisivel) {
+      setSenhaVisivel(false);
+      return;
+    }
+    const senha = await obterSenhaDoCofre();
+    if (senha) setSenhaVisivel(true);
+  };
+
   const copiarAcessoWhatsApp = async () => {
     const email = emailAcesso.trim();
     if (!email) {
       toast.error("Informe o e-mail de acesso do aplicativo.");
       return;
     }
-    const senha = novaSenhaManual.trim() || senhaTemporaria || "";
+    const senha = senhaRevelada || senhaTemporaria || (await obterSenhaDoCofre()) || novaSenhaManual.trim() || "";
     const texto = [
       "*Conexão Express* 🟠",
       "*Acesso ao App do Motorista*",
@@ -2210,6 +2318,10 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
 
   const statusAcesso = normalizarStatusPrestador(p.status);
   const motoristaAtivo = statusAcesso === "ativo" && p.liberadoApp === true && contaAcessoExiste === true;
+  const senhaExibida = senhaVisivel ? (senhaRevelada || senhaTemporaria || "") : "";
+  const podeRevelarSenha =
+    acessoSenhaTipo === "PIN 6 dígitos" &&
+    (cofreDisponivel || Boolean(senhaRevelada) || Boolean(senhaTemporaria));
   const modalidadesEscolhidas = perfilTalento.modalidadePreferencial
     .map((modalidade) => MODALIDADE_LABEL[modalidade] || modalidade)
     .filter(Boolean);
@@ -3275,6 +3387,52 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       Envie o link oficial por e-mail ou defina uma nova senha manualmente.
                     </p>
                   </div>
+                  {(motoristaAtivo || acessoSenhaDefinidaEm || emailAcesso) && (
+                    <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/80 p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                        {motoristaAtivo ? "Acesso ativo" : "Resumo do acesso"}
+                      </p>
+                      <p className="break-all text-xs font-semibold text-emerald-950">
+                        {motoristaAtivo ? "Acesso ativo" : "Acesso"} — E-mail: {emailAcesso || "—"} — Senha definida em{" "}
+                        {acessoSenhaDefinidaEm ? formatarDataBR(acessoSenhaDefinidaEm) : "—"} às{" "}
+                        {acessoSenhaDefinidaEm ? formatarHoraBR(acessoSenhaDefinidaEm) : "—"} por{" "}
+                        {acessoSenhaDefinidaPor || "Administrador"}
+                      </p>
+                      {acessoSenhaTipo && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          {acessoSenhaTipo}
+                        </Badge>
+                      )}
+                      {acessoSenhaTipo === "PIN 6 dígitos" && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-200 bg-white/80 p-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                            Senha numérica (6 dígitos)
+                          </span>
+                          <code className="break-all text-base font-black tracking-[0.2em] text-amber-900">
+                            {senhaVisivel ? (senhaExibida || "••••••") : "••••••"}
+                          </code>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1.5"
+                            onClick={() => void alternarVisibilidadeSenha()}
+                            disabled={revelandoSenha || !podeRevelarSenha}
+                            title="Mostrar / Ocultar senha"
+                            aria-label="Mostrar / Ocultar senha"
+                          >
+                            {revelandoSenha ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                            {senhaVisivel ? "Ocultar" : "Mostrar"}
+                          </Button>
+                        </div>
+                      )}
+                      {(!cofreChaveConfigurada || (acessoSenhaTipo === "PIN 6 dígitos" && !cofreDisponivel && !senhaTemporaria && !senhaRevelada)) && (
+                        <p className="text-[11px] leading-snug text-amber-800">
+                          Senha criptografada ativa — gere nova senha apenas se precisar substituir
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
@@ -3337,7 +3495,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                     </Button>
                   </div>
                   <p className="text-[11px] text-muted-foreground">
-                    A senha numérica de 6 dígitos é aplicada diretamente na conta do app (RPC administrativa para staff).
+                    A senha numérica de 6 dígitos é aplicada na conta do app e guardada criptografada (AES-GCM) no cofre administrativo; o login continua usando o hash do Auth.
                   </p>
                 </div>
                 <p className="text-xs text-muted-foreground">
@@ -3360,7 +3518,7 @@ const PrestadorDetalhe = ({ prestador: initial, onBack }: Props) => {
                       </div>
                     </div>
                     <p className="text-[11px] text-emerald-800">
-                      Senha gerada agora. Use “Copiar Acesso para WhatsApp” para enviar ao motorista; recomende a troca no primeiro acesso.
+                      Senha gerada agora. Ela fica disponível em “Mostrar / Ocultar” enquanto não for substituída; use “Copiar Acesso para WhatsApp” para enviar ao motorista e recomende a troca no primeiro acesso.
                     </p>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <Button

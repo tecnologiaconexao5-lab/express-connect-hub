@@ -30,6 +30,8 @@ interface ResultadoAprovacao {
   senhaTemporaria?: string;
   contaExiste?: boolean;
   status?: string;
+  cofreDisponivel?: boolean;
+  avisoCofre?: string | null;
 }
 
 interface Props {
@@ -116,6 +118,8 @@ export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess
         senhaTemporaria: resposta.senhaTemporaria,
         contaExiste: resposta.contaExiste,
         status: resposta.status,
+        cofreDisponivel: resposta.cofreDisponivel,
+        avisoCofre: resposta.avisoCofre,
       });
       toast.success(resposta.mensagem || "Prestador aprovado e acesso liberado.");
       await onSuccess?.();
@@ -239,8 +243,11 @@ export function AprovarPrestadorModal({ prestador, open, onOpenChange, onSuccess
                       {resultado.senhaTemporaria}
                     </code>
                     <p className="mt-1 text-xs text-amber-800">
-                      Senha numérica: <strong>{resultado.senhaTemporaria}</strong> · exibida somente nesta tela. Solicite a troca no primeiro acesso.
+                      Senha numérica: <strong>{resultado.senhaTemporaria}</strong> — disponível também em “Mostrar / Ocultar” no cadastro enquanto não for substituída. Solicite a troca no primeiro acesso.
                     </p>
+                    {resultado.avisoCofre && (
+                      <p className="mt-1 text-xs text-amber-700">{resultado.avisoCofre}</p>
+                    )}
                   </>
                 ) : (
                   <Badge variant="secondary" className="text-xs">

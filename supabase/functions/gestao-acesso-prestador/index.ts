@@ -1,9 +1,18 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import {
+  criptografarPin,
+  descriptografarPin,
+  NOME_SECRET,
+  secretCofreConfigurado,
+} from "../_shared/prestadorAcessoCrypto.ts";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PAPEIS_GESTAO_ACESSO = new Set(["super_admin", "admin_tenant", "gestor", "operacional"]);
+const TABELA_COFRE = "prestador_acesso_credenciais";
+const TIPO_PIN = "PIN 6 dígitos";
+const TIPO_LINK = "Link de redefinição";
 
 interface Input {
   acao:
@@ -12,10 +21,26 @@ interface Input {
     | "ativar_e_gerar_credenciais"
     | "bloquear"
     | "desbloquear"
-    | "reenviar_credenciais";
+    | "reenviar_credenciais"
+    | "definir_senha_manual"
+    | "revelar_senha";
   prestador_id: string;
   email?: string;
+  senha?: string;
 }
+
+interface OperadorInfo {
+  id: string;
+  nome: string;
+  email: string | null;
+}
+
+type AuthUser = {
+  id: string;
+  email?: string;
+  app_metadata?: Record<string, unknown>;
+  user_metadata?: Record<string, unknown>;
+};
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -73,6 +98,112 @@ function habilitarPermissoesApp(metadata: unknown): Record<string, unknown> {
   };
 }
 
+function nomeDoOperador(user: AuthUser): string {
+  const meta = user.user_metadata ?? {};
+  const candidatos = [meta.full_name, meta.name, meta.nome, user.email];
+  for (const valor of candidatos) {
+    if (typeof valor === "string" && valor.trim()) return valor.trim();
+  }
+  return "Administrador";
+}
+
+function metadadosAcesso(
+  prestador: Record<string, unknown>,
+  emailFallback: string | null,
+): Record<string, unknown> {
+  return {
+    acessoEmail: (typeof prestador.acesso_email === "string" && prestador.acesso_email) ||
+      emailFallback || null,
+    acessoSenhaDefinidaEm: prestador.acesso_senha_definida_em ?? null,
+    acessoSenhaTipo: prestador.acesso_senha_tipo ?? null,
+    acessoSenhaDefinidaPor: prestador.acesso_senha_definida_por ?? null,
+  };
+}
+
+async function registrarAcessoPrestador(
+  admin: SupabaseClient,
+  params: {
+    prestadorId: string;
+    email: string;
+    tipo: string;
+    senha?: string;
+    operador: OperadorInfo;
+  },
+): Promise<{ cofreDisponivel: boolean; avisoCofre: string | null; definidaEm: string }> {
+  const definidaEm = new Date().toISOString();
+  let cofreDisponivel = false;
+  let avisoCofre: string | null = null;
+
+  if (params.tipo === TIPO_PIN && params.senha) {
+    if (!secretCofreConfigurado()) {
+      avisoCofre =
+        `Secret ${NOME_SECRET} não configurado no Supabase: a senha não foi guardada no cofre criptografado.`;
+    } else {
+      try {
+        const senhaCifrada = await criptografarPin(params.senha);
+        const { error: cofreError } = await admin
+          .from(TABELA_COFRE)
+          .upsert(
+            {
+              prestador_id: params.prestadorId,
+              senha_cifrada: senhaCifrada,
+              senha_tipo: TIPO_PIN,
+              definida_em: definidaEm,
+              definida_por: params.operador.nome,
+              definida_por_id: params.operador.id,
+              updated_at: definidaEm,
+            },
+            { onConflict: "prestador_id" },
+          );
+        if (cofreError) throw cofreError;
+        cofreDisponivel = true;
+      } catch (error) {
+        console.error("Falha ao gravar senha do prestador no cofre criptografado:", error);
+        avisoCofre = "Não foi possível guardar a senha no cofre criptografado.";
+      }
+    }
+  }
+
+  const { error: metaError } = await admin
+    .from("prestadores")
+    .update({
+      acesso_email: params.email,
+      acesso_senha_definida_em: definidaEm,
+      acesso_senha_tipo: params.tipo,
+      acesso_senha_definida_por: params.operador.nome,
+      acesso_senha_definida_por_id: params.operador.id,
+    })
+    .eq("id", params.prestadorId);
+  if (metaError) {
+    throw new HttpError(500, "Não foi possível registrar os metadados de acesso do prestador.");
+  }
+
+  return { cofreDisponivel, avisoCofre, definidaEm };
+}
+
+async function limparCofreERegistrarLink(
+  admin: SupabaseClient,
+  params: {
+    prestadorId: string;
+    email: string;
+    operador: OperadorInfo;
+  },
+): Promise<{ cofreDisponivel: boolean; avisoCofre: string | null; definidaEm: string }> {
+  const { error: deleteError } = await admin
+    .from(TABELA_COFRE)
+    .delete()
+    .eq("prestador_id", params.prestadorId);
+  if (deleteError) {
+    throw new HttpError(500, "Não foi possível invalidar a senha guardada no cofre.");
+  }
+  return registrarAcessoPrestador(admin, {
+    prestadorId: params.prestadorId,
+    email: params.email,
+    tipo: TIPO_LINK,
+    operador: params.operador,
+  });
+}
+
 async function obterPrestador(
   admin: SupabaseClient,
   prestadorId: string,
@@ -94,7 +225,7 @@ async function autorizarOperador(
   url: string,
   anonKey: string,
   admin: SupabaseClient,
-): Promise<{ tenantIds: string[]; superAdmin: boolean }> {
+): Promise<{ tenantIds: string[]; superAdmin: boolean; operador: OperadorInfo }> {
   const authorization = req.headers.get("Authorization");
   if (!authorization?.startsWith("Bearer ")) throw new HttpError(401, "Sessão não autenticada.");
   const token = authorization.slice("Bearer ".length).trim();
@@ -103,11 +234,6 @@ async function autorizarOperador(
   // Valida o JWT de forma autoritativa com o service role. Isto evita falsos
   // 401 "Sessão inválida ou expirada" quando o cliente do usuário não repassa
   // o header corretamente. Fallback: validação via cliente anon com o token.
-  type AuthUser = {
-    id: string;
-    app_metadata?: Record<string, unknown>;
-    user_metadata?: Record<string, unknown>;
-  };
   let user: AuthUser | null = null;
   try {
     const { data, error } = await admin.auth.getUser(token);
@@ -139,10 +265,16 @@ async function autorizarOperador(
   const permitted = (memberships || []).filter((row) =>
     PAPEIS_GESTAO_ACESSO.has(String(row.papel))
   );
+  const operadorInfo: OperadorInfo = {
+    id: user.id,
+    nome: nomeDoOperador(user),
+    email: user.email ?? null,
+  };
   if (permitted.length > 0) {
     return {
       tenantIds: permitted.map((row) => String(row.tenant_id)),
       superAdmin: permitted.some((row) => String(row.papel) === "super_admin"),
+      operador: operadorInfo,
     };
   }
 
@@ -153,7 +285,7 @@ async function autorizarOperador(
     (user.app_metadata?.papel ?? user.app_metadata?.role ?? "") as unknown,
   ).toLowerCase();
   if (papelMeta === "super_admin" || papelMeta === "admin_master") {
-    return { tenantIds: [], superAdmin: true };
+    return { tenantIds: [], superAdmin: true, operador: operadorInfo };
   }
 
   throw new HttpError(403, "Seu perfil não pode gerenciar acessos de prestadores.");
@@ -177,6 +309,8 @@ function validarInput(value: unknown): Input {
     "bloquear",
     "desbloquear",
     "reenviar_credenciais",
+    "definir_senha_manual",
+    "revelar_senha",
   ];
   if (typeof input.prestador_id !== "string" || !UUID_REGEX.test(input.prestador_id)) {
     throw new HttpError(400, "Identificador do prestador inválido.");
@@ -186,6 +320,9 @@ function validarInput(value: unknown): Input {
   }
   if (input.email !== undefined && typeof input.email !== "string") {
     throw new HttpError(400, "E-mail de acesso inválido.");
+  }
+  if (input.senha !== undefined && typeof input.senha !== "string") {
+    throw new HttpError(400, "Senha inválida.");
   }
   return input as unknown as Input;
 }
@@ -209,6 +346,7 @@ serve(async (req) => {
     const authUserId = typeof prestador.auth_user_id === "string" ? prestador.auth_user_id : null;
 
     if (input.acao === "consultar") {
+      const metaAcesso = metadadosAcesso(prestador, null);
       if (!authUserId) {
         return json(200, {
           ok: true,
@@ -217,17 +355,35 @@ serve(async (req) => {
           contaExiste: false,
           status: String(prestador.status || "em_analise"),
           liberadoApp: prestador.liberado_app === true,
+          ...metaAcesso,
+          cofreDisponivel: false,
+          cofreChaveConfigurada: secretCofreConfigurado(),
         });
       }
       const { data, error } = await admin.auth.admin.getUserById(authUserId);
       if (error) throw new HttpError(500, "Não foi possível consultar a conta do aplicativo.");
+      const emailAuth = data.user.email || null;
+      let cofreExiste = false;
+      try {
+        const { data: cofre } = await admin
+          .from(TABELA_COFRE)
+          .select("prestador_id")
+          .eq("prestador_id", input.prestador_id)
+          .maybeSingle();
+        cofreExiste = Boolean(cofre);
+      } catch {
+        cofreExiste = false;
+      }
       return json(200, {
         ok: true,
         mensagem: "Acesso consultado.",
-        email: data.user.email || null,
+        email: emailAuth,
         contaExiste: true,
         status: String(prestador.status || "em_analise"),
         liberadoApp: prestador.liberado_app === true,
+        ...metadadosAcesso(prestador, emailAuth),
+        cofreDisponivel: cofreExiste && secretCofreConfigurado(),
+        cofreChaveConfigurada: secretCofreConfigurado(),
       });
     }
 
@@ -275,6 +431,98 @@ serve(async (req) => {
         mensagem: "Acesso desbloqueado.",
         email: null,
         contaExiste: true,
+      });
+    }
+
+    if (input.acao === "revelar_senha") {
+      if (!authUserId) throw new HttpError(409, "Este prestador ainda não possui uma conta vinculada.");
+      if (!secretCofreConfigurado()) {
+        return json(200, {
+          ok: true,
+          mensagem: "Cofre criptografado não configurado.",
+          senha: null,
+          email: (prestador.acesso_email as string | null) || null,
+          contaExiste: true,
+          ...metadadosAcesso(prestador, null),
+          cofreDisponivel: false,
+          cofreChaveConfigurada: false,
+          avisoCofre:
+            `Configure o Secret ${NOME_SECRET} no Supabase para recuperar a senha em outro dia.`,
+        });
+      }
+      const { data: cofre, error: cofreError } = await admin
+        .from(TABELA_COFRE)
+        .select("senha_cifrada, senha_tipo, definida_em")
+        .eq("prestador_id", input.prestador_id)
+        .maybeSingle();
+      if (cofreError) throw new HttpError(500, "Não foi possível consultar o cofre de senha.");
+      if (!cofre) {
+        throw new HttpError(404, "Nenhuma senha recuperável no cofre. Gere uma nova senha.");
+      }
+      let senha: string;
+      try {
+        senha = await descriptografarPin(String(cofre.senha_cifrada));
+      } catch {
+        throw new HttpError(500, "Não foi possível abrir a senha criptografada. Gere uma nova senha.");
+      }
+      return json(200, {
+        ok: true,
+        mensagem: "Senha recuperada do cofre criptografado.",
+        senha,
+        email: (prestador.acesso_email as string | null) || null,
+        contaExiste: true,
+        status: String(prestador.status || "em_analise"),
+        liberadoApp: prestador.liberado_app === true,
+        ...metadadosAcesso(prestador, null),
+        cofreDisponivel: true,
+        cofreChaveConfigurada: true,
+      });
+    }
+
+    if (input.acao === "definir_senha_manual") {
+      if (!authUserId) throw new HttpError(409, "Gere o login antes de definir a senha.");
+      const senha = String(input.senha || "").trim();
+      if (!/^[0-9]{6}$/.test(senha)) {
+        throw new HttpError(400, "A senha deve ter exatamente 6 dígitos numéricos.");
+      }
+      let email = typeof input.email === "string" && input.email.trim()
+        ? normalizarEmail(input.email)
+        : "";
+      if (!email) {
+        const { data: authAtual, error: authAtualError } = await admin.auth.admin.getUserById(authUserId);
+        if (authAtualError) throw new HttpError(500, "Não foi possível consultar a conta do aplicativo.");
+        email = normalizarEmail(
+          authAtual.user?.email || (prestador.acesso_email as string | null) || "",
+        );
+      }
+      const { error: senhaError } = await admin.auth.admin.updateUserById(authUserId, {
+        password: senha,
+      });
+      if (senhaError) throw new HttpError(500, "Não foi possível definir a nova senha.");
+      const registro = await registrarAcessoPrestador(admin, {
+        prestadorId: input.prestador_id,
+        email,
+        tipo: TIPO_PIN,
+        senha,
+        operador: operador.operador,
+      });
+      return json(200, {
+        ok: true,
+        mensagem: registro.cofreDisponivel
+          ? "Nova senha definida e guardada no cofre criptografado."
+          : "Nova senha definida.",
+        email,
+        contaExiste: true,
+        senhaTemporaria: senha,
+        status: String(prestador.status || "em_analise"),
+        liberadoApp: prestador.liberado_app === true,
+        acessoEmail: email,
+        acessoSenhaDefinidaEm: registro.definidaEm,
+        acessoSenhaTipo: TIPO_PIN,
+        acessoSenhaDefinidaPor: operador.operador.nome,
+        cofreDisponivel: registro.cofreDisponivel,
+        cofreChaveConfigurada: secretCofreConfigurado(),
+        avisoCofre: registro.avisoCofre,
       });
     }
 
@@ -345,6 +593,14 @@ serve(async (req) => {
         }
       }
 
+      const registro = await registrarAcessoPrestador(admin, {
+        prestadorId: input.prestador_id,
+        email,
+        tipo: TIPO_PIN,
+        senha,
+        operador: operador.operador,
+      });
+
       return json(200, {
         ok: true,
         mensagem: "Motorista ativado e credencial gerada com sucesso.",
@@ -353,6 +609,13 @@ serve(async (req) => {
         senhaTemporaria: senha,
         status: "ativo",
         liberadoApp: true,
+        acessoEmail: email,
+        acessoSenhaDefinidaEm: registro.definidaEm,
+        acessoSenhaTipo: TIPO_PIN,
+        acessoSenhaDefinidaPor: operador.operador.nome,
+        cofreDisponivel: registro.cofreDisponivel,
+        cofreChaveConfigurada: secretCofreConfigurado(),
+        avisoCofre: registro.avisoCofre,
       });
     }
 
@@ -389,12 +652,27 @@ serve(async (req) => {
           throw new HttpError(500, "A conta foi criada, mas não pôde ser vinculada ao prestador.");
         }
       }
+      const registro = await registrarAcessoPrestador(admin, {
+        prestadorId: input.prestador_id,
+        email,
+        tipo: TIPO_PIN,
+        senha,
+        operador: operador.operador,
+      });
+
       return json(200, {
         ok: true,
-        mensagem: "Login atualizado. A senha temporária é exibida somente nesta tela.",
+        mensagem: "Login atualizado. A senha temporária é exibida e fica disponível no cofre criptografado.",
         email,
         contaExiste: true,
         senhaTemporaria: senha,
+        acessoEmail: email,
+        acessoSenhaDefinidaEm: registro.definidaEm,
+        acessoSenhaTipo: TIPO_PIN,
+        acessoSenhaDefinidaPor: operador.operador.nome,
+        cofreDisponivel: registro.cofreDisponivel,
+        cofreChaveConfigurada: secretCofreConfigurado(),
+        avisoCofre: registro.avisoCofre,
       });
     }
 
@@ -408,11 +686,23 @@ serve(async (req) => {
     const emailClient = createClient(url, anonKey, { auth: { persistSession: false } });
     const { error: emailError } = await emailClient.auth.resetPasswordForEmail(email, { redirectTo });
     if (emailError) throw new HttpError(502, "O e-mail foi atualizado, mas não foi possível enviar o link de redefinição.");
+    const registroLink = await limparCofreERegistrarLink(admin, {
+      prestadorId: input.prestador_id,
+      email,
+      operador: operador.operador,
+    });
     return json(200, {
       ok: true,
-      mensagem: "E-mail de redefinição enviado ao endereço de acesso.",
+      mensagem: "E-mail de redefinição enviado ao endereço de acesso. A senha anterior foi invalidada no cofre.",
       email,
       contaExiste: true,
+      acessoEmail: email,
+      acessoSenhaDefinidaEm: registroLink.definidaEm,
+      acessoSenhaTipo: TIPO_LINK,
+      acessoSenhaDefinidaPor: operador.operador.nome,
+      cofreDisponivel: false,
+      cofreChaveConfigurada: secretCofreConfigurado(),
+      avisoCofre: null,
     });
   } catch (error) {
     if (error instanceof HttpError) return json(error.status, { error: error.message });

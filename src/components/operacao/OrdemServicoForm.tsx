@@ -2958,6 +2958,31 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       // (e nunca o número provisório/aleatório da montagem da tela).
       sanitizedPayload.numero = numeroFinal;
 
+      // Distância calculada/estimada também é persistida na coluna dedicada.
+      // Sem isso o card da Rede recebia distancia_km=0 mesmo com rota calculada.
+      if (!(Number(sanitizedPayload.distancia_km) > 0)) {
+        const kmEstimada =
+          distanciaSincronaOS({ ...(data as any), distanciaKm: 0 }) ||
+          Number(data.distanciaKm) ||
+          Number(data.distanciaRota?.distanciaKm) ||
+          0;
+        if (Number.isFinite(kmEstimada) && kmEstimada > 0) {
+          const kmPersistir = Number(kmEstimada.toFixed(2));
+          sanitizedPayload.distancia_km = kmPersistir;
+          const rotaAtual = (sanitizedPayload.distancia_rota || {}) as Record<string, any>;
+          const origemEstimativa = !data.distanciaRota?.distanciaKm && !(Number(data.distanciaKm) > 0);
+          sanitizedPayload.distancia_rota = {
+            ...rotaAtual,
+            distancia_km: kmPersistir,
+            distancia_texto: origemEstimativa
+              ? `~${formatarDistanciaKm(kmPersistir)} km`
+              : rotaAtual.distancia_texto || `${formatarDistanciaKm(kmPersistir)} km`,
+            estimativa: origemEstimativa,
+            provider: origemEstimativa ? "haversine_1.3" : rotaAtual.provider || "mapbox",
+          };
+        }
+      }
+
       // Aplicar override de status (ex: "Salvar rascunho" força status="rascunho")
       if (statusFinal !== data.status) {
         sanitizedPayload.status = statusFinal;

@@ -3,7 +3,7 @@ import { geocodificarEndereco } from "@/services/maps/mapboxAutocomplete";
 import { montarTextoLivreEndereco } from "@/services/maps/distanceService";
 
 /** Fator viário aplicado sobre a distância em linha reta (haversine). */
-export const FATOR_VIARIO_KM = 1.35;
+export const FATOR_VIARIO_KM = 1.3;
 
 export interface Coordenada {
   lat: number;
@@ -37,7 +37,7 @@ export function haversineKm(a: Coordenada, b: Coordenada): number {
 }
 
 /**
- * Distância viária estimada: haversine × fator viário (1.35).
+ * Distância viária estimada: haversine × fator viário (1.3).
  * Arredondada a 2 casas para uso interno.
  */
 export function estimarDistanciaViariaKm(a: Coordenada, b: Coordenada): number {
@@ -100,7 +100,7 @@ export function pontosExtremosOS(os: OrdemServico): {
 
 /**
  * Distância síncrona: usa `distanciaKm` da OS ou, quando ausente, calcula a
- * partir das coordenadas de coleta/entrega (haversine × 1.35).
+ * partir das coordenadas de coleta/entrega (haversine × 1.3).
  * Retorna null quando não há dados suficientes (precisa de geocodificação).
  */
 export function distanciaSincronaOS(os: OrdemServico): number | null {

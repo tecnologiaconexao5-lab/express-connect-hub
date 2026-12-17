@@ -55,7 +55,10 @@ describe("Gestão de acesso de prestadores", () => {
     expect(source).toContain("Enviar Link de Redefinição de Senha");
     expect(source).toContain("Definir Nova Senha Manualmente");
     expect(source).toContain("Copiar Acesso para WhatsApp");
-    expect(source).toContain("f_definir_senha_prestador");
+    expect(source).toContain('acao: "definir_senha_manual"');
+    expect(source).toContain('acao: "revelar_senha"');
+    expect(source).toContain("Acesso ativo");
+    expect(source).toContain("Mostrar / Ocultar");
     expect(source).toContain("toggleModalidadeApp");
     expect(source).toContain("setModalAprovarOpen(true)");
     expect(source).toContain("AprovarPrestadorModal");
