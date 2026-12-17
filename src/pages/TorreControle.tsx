@@ -24,7 +24,9 @@ import {
   ComprovantePendente,
 } from "@/lib/acoesPrioritarias";
 import { useEventosRealtime } from "@/hooks/useEventosRealtime";
-import { TrackingPosition, buscarUltimasPosicoes } from "@/services/rastreamento/trackingService";
+import { TrackingPosition, buscarAlocacoesTorreAtivas, type AlocacaoTorreAtiva } from "@/services/rastreamento/trackingService";
+import { buscarPosicoesTorre, resolverPosicaoPorChaves } from "@/services/operacao/torreGpsService";
+import { operacaoDentroJanelaAtiva } from "@/services/operacao/torreOperacaoUnificadaService";
 import { buscarPodsPendentes } from "@/services/comprovantes/comprovantesService";
 import { contarNaoLidasTorre, inscreverMensagensTorre } from "@/services/operacaoChatService";
 import { ChatTorrePanel } from "@/components/torre-controle/ChatTorrePanel";
@@ -32,7 +34,6 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "
 import { DetalhesOperacaoSheet } from "@/components/torre-controle/DetalhesOperacaoSheet";
 import { APP_EVENT_TYPES, isAppEventType, eventTypeToLabel, eventTypeToCategory } from "@/components/torre-controle/eventAdapter";
 import { computeGpsState, computeOperationalStatus, computeSlaState, montarMapaAlocacoesPorOS, resolverPosicaoMarcador, montarMarcadorGPS, montarMarcadorAlocacaoSemOS, OPERATIONAL_STATUS_CONFIG, type AlocacaoSemOS } from "@/components/torre-controle/markerAdapter";
-import { buscarAlocacoesSemOS } from "@/services/rastreamento/trackingService";
 import type { TipoEventoTimeline, TimelineEvent } from "@/components/torre-controle/types";
 import { TIMELINE_LABELS, TIMELINE_ICONS, TIMELINE_COLORS, SEVERIDADE_BADGE } from "@/components/torre-controle/timelineVisuals";
 import { ExecutiveKpis, KpiItem } from "@/components/torre-controle/ExecutiveKpis";
@@ -70,6 +71,7 @@ interface OSRecord {
   cliente: string;
   unidade: string;
   prestador: string;
+  prestadorId?: string | null;
   status: string;
   previsaoTermino: string;
   created_at?: string;
@@ -282,7 +284,9 @@ const TorreControle = () => {
   const [chatSheetOpen, setChatSheetOpen] = useState(false);
   const [mensagensNaoLidas, setMensagensNaoLidas] = useState(0);
   const [trackingPositions, setTrackingPositions] = useState<Record<string, TrackingPosition>>({});
-  const [alocacoesSemOS, setAlocacoesSemOS] = useState<AlocacaoSemOS[]>([]);
+  const [posicoesGps, setPosicoesGps] = useState<TrackingPosition[]>([]);
+  const [alocacoesTorre, setAlocacoesTorre] = useState<AlocacaoTorreAtiva[]>([]);
+  const [incluirAntigas, setIncluirAntigas] = useState(false);
   const [lastUpdateAt, setLastUpdateAt] = useState<string>(new Date().toISOString());
   // ETAPA 2 — ledger de geofencing (exceções + alertas) para a fila prioritária.
   const [geofenceData, setGeofenceData] = useState<{
@@ -309,7 +313,7 @@ const TorreControle = () => {
   useEffect(() => {
     fetchData();
     carregarPosicoesExistentes();
-    carregarAlocacoesSemOS();
+    carregarAlocacoesAtivas();
 
     const osChannel = supabase
       .channel("torre-realtime-os")
@@ -338,7 +342,7 @@ const TorreControle = () => {
       .channel("torre-realtime-alocacoes")
       .on("postgres_changes", { event: "*", schema: "public", table: "alocacoes_escala" }, () => {
         fetchData();
-        carregarAlocacoesSemOS();
+        carregarAlocacoesAtivas();
         fetchTimeline();
       })
       .subscribe();
@@ -359,12 +363,22 @@ const TorreControle = () => {
           const pos = payload.new as TrackingPosition;
           setTrackingPositions(prev => ({
             ...prev,
-            [pos.alocacao_id!]: pos,
+            [pos.alocacao_id || pos.os_id || pos.prestador_id || `pos-${Date.now()}`]: pos,
           }));
-          // MISSÃO A25-D: nova posição pode pertencer a uma alocação sem OS —
-          // garante que a alocação esteja na coleção Grupo 2.
-          carregarAlocacoesSemOS();
+          setPosicoesGps(prev => {
+            const chave = (p: TrackingPosition) =>
+              `${p.alocacao_id || ""}|${p.os_id || ""}|${p.prestador_id || ""}|${p.captured_at || p.created_at || ""}`;
+            return [pos, ...prev.filter((p) => chave(p) !== chave(pos))];
+          });
+          void carregarAlocacoesAtivas();
         }
+      })
+      .subscribe();
+
+    const localizacaoChannel = supabase
+      .channel("torre-realtime-operacao-localizacao")
+      .on("postgres_changes", { event: "*", schema: "public", table: "operacao_localizacao" }, () => {
+        void carregarPosicoesExistentes();
       })
       .subscribe();
 
@@ -375,15 +389,22 @@ const TorreControle = () => {
       alocChannel,
       escChannel,
       trackingChannel,
+      localizacaoChannel,
     ];
 
     // AUTO-REFRESH (sem F5): mesmo com Realtime, garante recarga periódica do
     // painel (contadores/KPIs) a cada 30s. `clearInterval` no unmount evita leak.
     const refreshInterval = setInterval(() => {
       fetchData();
+      carregarPosicoesExistentes();
+      carregarAlocacoesAtivas();
     }, 30000);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") fetchData();
+      if (document.visibilityState === "visible") {
+        fetchData();
+        carregarPosicoesExistentes();
+        carregarAlocacoesAtivas();
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
@@ -440,8 +461,9 @@ const TorreControle = () => {
   }, []);
 
   const carregarPosicoesExistentes = async () => {
-    const posicoes = await buscarUltimasPosicoes();
+    const posicoes = await buscarPosicoesTorre();
     if (posicoes.length === 0) return;
+    setPosicoesGps(posicoes);
     const map: Record<string, TrackingPosition> = {};
     for (const p of posicoes) {
       const key = p.alocacao_id || p.os_id || p.prestador_id || "";
@@ -450,10 +472,13 @@ const TorreControle = () => {
     setTrackingPositions(prev => ({ ...prev, ...map }));
   };
 
-  // MISSÃO A25-D — alocações ativas sem OS (Grupo 2 do mapa)
-  const carregarAlocacoesSemOS = async () => {
-    const lista = await buscarAlocacoesSemOS(50);
-    setAlocacoesSemOS(lista);
+  const carregarAlocacoesAtivas = async () => {
+    try {
+      const lista = await buscarAlocacoesTorreAtivas(250);
+      setAlocacoesTorre(lista);
+    } catch (e) {
+      console.warn("[Torre] Falha ao carregar alocações ativas:", e);
+    }
   };
 
   const nomeCliente = (id?: string | null): string => {
@@ -534,6 +559,9 @@ const TorreControle = () => {
         .filter((item) => !isStatusEncerradoTorre(item.status))
         .map((item) => ({
           ...fromOSRow(item),
+          prestadorId:
+            (item as any).prestador_id ||
+            (isUuid((item as any).prestador) ? (item as any).prestador : null),
           created_at: item.created_at,
           updated_at: item.updated_at,
           enderecos: (item as any).enderecos,
@@ -846,6 +874,51 @@ const TorreControle = () => {
   // Busca livre de OS na Torre (nº final, cliente, prestador, placa, bairro/cidade).
   const [buscaOS, setBuscaOS] = useState("");
 
+  const alocacoesAtivasFiltradas = useMemo(
+    () =>
+      alocacoesTorre.filter((a) =>
+        operacaoDentroJanelaAtiva(a as unknown as Record<string, unknown>, incluirAntigas),
+      ),
+    [alocacoesTorre, incluirAntigas],
+  );
+
+  const alocacoesSemOSTorre = useMemo<AlocacaoSemOS[]>(
+    () =>
+      alocacoesAtivasFiltradas
+        .filter((a) => !a.ordem_servico_id)
+        .map((a) => {
+          const meta = (a.metadata || {}) as Record<string, any>;
+          const appMeta = (meta.app_motorista || {}) as Record<string, any>;
+          return {
+            id: a.id,
+            codigo_alocacao: a.codigo_alocacao,
+            status: a.status,
+            prestador_id: a.prestador_id,
+            prestador_nome: a.prestador_nome,
+            veiculo_tipo: a.tipo_veiculo,
+            placa: a.placa,
+            origem: a.origem,
+            destino: a.destino,
+            numero_os: meta.numero_os || meta.numeroOS || meta.os_numero || null,
+            romaneio: meta.romaneio || meta.numeroOC || appMeta.romaneio || null,
+            etapa_app: appMeta.etapa_atual || meta.etapa_app || null,
+            metadata: a.metadata,
+          };
+        }),
+    [alocacoesAtivasFiltradas],
+  );
+
+  const posicoesCombinadas = useMemo(() => {
+    const chave = (p: TrackingPosition) =>
+      `${p.alocacao_id || ""}|${p.os_id || ""}|${p.prestador_id || ""}|${p.captured_at || p.created_at || ""}`;
+    const mapa = new Map<string, TrackingPosition>();
+    for (const p of [...posicoesGps, ...Object.values(trackingPositions)]) {
+      if (!p) continue;
+      mapa.set(chave(p), p);
+    }
+    return Array.from(mapa.values());
+  }, [posicoesGps, trackingPositions]);
+
   const semCoordenadas = useMemo(
     () => osAtivas.filter(os => !extrairCoordenadasOS(os)),
     [osAtivas]
@@ -859,8 +932,12 @@ const TorreControle = () => {
         ["com ocorrencia", "com ocorrência", "ocorrencia"].includes(String(os.status)) ||
         alocStatus === "ocorrencia";
       const operationalStatus = computeOperationalStatus(alocStatus, etapaApp, hasOcorrencia);
+      const prestadorId =
+        (os as any).prestadorId ||
+        (isUuid((os as any).prestador) ? (os as any).prestador : null);
       return {
         ...os,
+        prestadorId,
         codigoAlocacao: (os as any).codigoAlocacao || (os as any).codigo_alocacao || null,
         placa: (os as any).placa || (os as any).veiculoPlaca || null,
         cliente: nomeCliente(os.cliente),
@@ -925,15 +1002,25 @@ const TorreControle = () => {
 
   const markers = useMemo(
     () => {
-      const posicoes = Object.values(trackingPositions);
+      const posicoes = posicoesCombinadas;
       // MISSÃO A25-B: match por alocacao_id (primário) e os_id (complementar)
       const alocacoesPorOS = montarMapaAlocacoesPorOS(posicoes);
 
-      // GRUPO 1 — OS reais ativas
+      // GRUPO 1 — OS reais ativas (últimas 48h ou em andamento; filtro "Incluir antigas")
       const marcadoresOS: MapLocation[] = osAtivasResolvidas
+        .filter((os) =>
+          operacaoDentroJanelaAtiva(os as unknown as Record<string, unknown>, incluirAntigas),
+        )
         .map((os): MapLocation | null => {
           const coords = extrairCoordenadasOS(os);
-          const posicaoAoVivo = resolverPosicaoMarcador(os.id, posicoes, alocacoesPorOS);
+          const alocacaoIdsOs = ((os as any).alocacaoIds || []) as string[];
+          const posicaoLegado = resolverPosicaoMarcador(os.id, posicoes, alocacoesPorOS);
+          const posicaoPorChaves = resolverPosicaoPorChaves(posicoes, {
+            alocacaoId: alocacaoIdsOs[0] || null,
+            osId: os.id,
+            prestadorId: (os as any).prestadorId || null,
+          });
+          const posicaoAoVivo = posicaoPorChaves || posicaoLegado;
 
           // GPS REAL TEM PRIORIDADE sobre coordenada estática da OS.
           // Se não houver GPS e nem coords na OS → sem marcador.
@@ -1003,11 +1090,16 @@ const TorreControle = () => {
           .filter(Boolean) as string[]
       );
 
-      const marcadoresAlocSemOS: MapLocation[] = alocacoesSemOS
+      const marcadoresAlocSemOS: MapLocation[] = alocacoesSemOSTorre
         .map((aloc): MapLocation | null => {
           // Dedup: evita representar a mesma operação duas vezes
           if (alocacoesComOS.has(aloc.id) || osIdsPresentes.has(`aloc-${aloc.id}`)) return null;
-          const posicao = resolverPosicaoMarcador(aloc.id, posicoes);
+          const posicaoLegado = resolverPosicaoMarcador(aloc.id, posicoes);
+          const posicaoPorChaves = resolverPosicaoPorChaves(posicoes, {
+            alocacaoId: aloc.id,
+            prestadorId: aloc.prestador_id || null,
+          });
+          const posicao = posicaoPorChaves || posicaoLegado;
           const marcador = montarMarcadorAlocacaoSemOS(aloc, posicao || null);
           if (!marcador) return null;
           return {
@@ -1020,7 +1112,7 @@ const TorreControle = () => {
 
       return [...marcadoresOS, ...marcadoresAlocSemOS];
     },
-    [osAtivasResolvidas, trackingPositions, alocacoesSemOS]
+    [osAtivasResolvidas, posicoesCombinadas, alocacoesSemOSTorre, incluirAntigas]
   );
 
   const filteredMarkers = useMemo(
@@ -1099,7 +1191,10 @@ const TorreControle = () => {
   }), [stats, ocorrencias]);
 
   const executiveKpis = useMemo<KpiItem[]>(() => {
-    const ativas = osAtivas.filter(o => !isOSConcluida(o.status)).length;
+    const ativas = Math.max(
+      osAtivas.filter(o => !isOSConcluida(o.status)).length,
+      operacoesAtivasLista.length,
+    );
     // "Em Rota" usa EXATAMENTE a mesma regra do filtro do mapa (m.emRota),
     // garantindo que o número do KPI e o contador do filtro coincidam sempre.
     const emRota = markers.filter(m => m.emRota).length;
@@ -1131,7 +1226,7 @@ const TorreControle = () => {
       // UPGRADE-REGRAS: soma dos valores de receita (valorCliente) oculta para não-admin
       { key: "valor", label: "Valor Operacional", value: verReceitaMargem ? valorOperacional.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 }) : "---", sub: verReceitaMargem ? "OS ativas" : "acesso restrito", icon: DollarSign, tone: verReceitaMargem ? ("emerald" as const) : ("slate" as const) },
     ];
-  }, [osAtivas, markers, mapCounters, stats, verReceitaMargem]);
+  }, [osAtivas, markers, mapCounters, stats, verReceitaMargem, operacoesAtivasLista.length]);
 
   const timelineEventsResolvidos = useMemo(
     () => timelineEvents.map(e => ({
@@ -1194,6 +1289,7 @@ const TorreControle = () => {
     );
     const semOs = osAtivasResolvidas
       .filter((os) => !marcados.has(os.id))
+      .filter((os) => operacaoDentroJanelaAtiva(os as unknown as Record<string, unknown>, incluirAntigas))
       .map((os) => ({
         id: os.id,
         numero: os.numero || (os as any).codigoAlocacao || "Operação sem código",
@@ -1202,7 +1298,7 @@ const TorreControle = () => {
         status: os.statusOperacional || os.status,
         placa: (os as any).placa || "",
       }));
-    const semAloc = alocacoesSemOS
+    const semAloc = alocacoesSemOSTorre
       .filter((aloc) => !osAlocIds.has(aloc.id) && !marcados.has(`aloc-${aloc.id}`))
       .map((aloc) => ({
         id: `aloc-${aloc.id}`,
@@ -1213,7 +1309,50 @@ const TorreControle = () => {
         placa: aloc.placa || "",
       }));
     return [...semOs, ...semAloc];
-  }, [markers, osAtivasResolvidas, alocacoesSemOS]);
+  }, [markers, osAtivasResolvidas, alocacoesSemOSTorre, incluirAntigas]);
+
+  const operacoesAtivasLista = useMemo(() => {
+    const mapa = new Map<string, {
+      id: string;
+      numero: string;
+      cliente: string;
+      prestador: string;
+      status: string;
+      placa: string;
+      gps: "atualizado" | "antigo" | "muito_antigo" | "indisponivel";
+      gpsLabel: string;
+    }>();
+    for (const m of markers) {
+      mapa.set(m.id, {
+        id: m.id,
+        numero: m.codigoAlocacao || m.numero || "Operação sem código",
+        cliente: m.cliente || "—",
+        prestador: m.prestador || m.driverName || "—",
+        status: OPERATIONAL_STATUS_CONFIG[computeOperationalStatus(m.status, m.currentStage || null, m.status === "ocorrencia")]?.label || m.status,
+        placa: m.plate || m.placa || "",
+        gps: (m.gpsState || "indisponivel") as "atualizado" | "antigo" | "muito_antigo" | "indisponivel",
+        gpsLabel:
+          m.gpsState === "atualizado" ? "GPS ativo"
+          : m.gpsState === "antigo" ? "GPS antigo"
+          : m.gpsState === "muito_antigo" ? "GPS muito antigo"
+          : "Sem GPS",
+      });
+    }
+    for (const op of operacoesSemMapa) {
+      if (mapa.has(op.id)) continue;
+      mapa.set(op.id, {
+        id: op.id,
+        numero: op.numero,
+        cliente: op.cliente,
+        prestador: op.prestador,
+        status: op.status,
+        placa: op.placa,
+        gps: "indisponivel",
+        gpsLabel: "Sem GPS",
+      });
+    }
+    return Array.from(mapa.values());
+  }, [markers, operacoesSemMapa]);
 
   const handleTimelineClick = (event: TimelineEvent) => {
     if (!event.os || event.os === "—") return;
@@ -1282,33 +1421,7 @@ const TorreControle = () => {
       {/* DASHBOARD EXECUTIVO — 12 KPIs reais */}
       <ExecutiveKpis items={executiveKpis} />
 
-      {/* ALERTA CRÍTICO — SOS e divergência de bipagem (prioridade máxima) */}
-      <AlertaCriticoOperacaoBanner
-        onOpenOperation={(alocacaoId) => {
-          if (!alocacaoId) return;
-          const osVinculada = osAtivas.find((o) =>
-            ((o as any).alocacaoIds || []).includes(alocacaoId) || o.id === alocacaoId,
-          );
-          setSelectedActionOsId(osVinculada?.id || `aloc-${alocacaoId}`);
-          setSheetOpen(true);
-        }}
-      />
-
-      <AlertaSOSPanel
-        onOpenOperation={(osId) => {
-          if (!osId) return;
-          setSelectedActionOsId(osId);
-          setSheetOpen(true);
-        }}
-      />
-
-      {/* ETAPA 2 — LEDGER DE GEOFENCING (exceções + alertas da Torre) */}
-      <GeofenceAlertasPanel
-        onData={handleGeofenceData}
-        onOpenOS={(osId) => { setSelectedActionOsId(osId); setSheetOpen(true); }}
-      />
-
-      {/* CENTRO — MAPA PROTAGONISTA + CENTRAL DE ALERTAS + TIMELINE */}
+      {/* CENTRO — MAPA PROTAGONISTA + OPERAÇÕES ATIVAS + TIMELINE */}
       <div className="flex flex-col xl:flex-row gap-4 xl:h-[720px]">
         {/* ESQUERDA — MAPA */}
         <div className="xl:w-[68%] flex flex-col gap-2 xl:h-full min-h-[520px]">
@@ -1439,7 +1552,7 @@ const TorreControle = () => {
                   <MapPin className="w-3.5 h-3.5 text-blue-500" /> Visão Nacional
                 </Badge>
                 <Badge className="bg-indigo-600/90 text-white border-none shadow-md backdrop-blur-md px-3 py-1 text-xs gap-1.5 font-medium">
-                  {filteredMarkers.length} de {markers.length} OS
+                  {filteredMarkers.length} de {markers.length} operações
                 </Badge>
               </div>
               <div className="pointer-events-auto">
@@ -1477,16 +1590,82 @@ const TorreControle = () => {
           </Card>
         </div>
 
-        {/* DIREITA — CENTRAL DE ALERTAS + TIMELINE */}
+        {/* DIREITA — OPERAÇÕES ATIVAS + TIMELINE */}
         <div className="xl:w-[32%] flex flex-col gap-4 xl:h-full">
-          <CentralAlertas
-            itens={acoesPrioritarias}
-            resumo={resumoAlertas}
-            selectedOsId={selectedActionOsId}
-            onSelect={(osId) => { setSelectedActionOsId(osId); setSheetOpen(true); }}
-          />
+          <Card className="shadow-md border-muted shrink-0 flex flex-col max-h-[290px] overflow-hidden">
+            <CardHeader className="py-3 px-4 border-b bg-card shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Truck className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <CardTitle className="text-sm font-bold truncate">
+                    Operações Ativas ({operacoesAtivasLista.length})
+                  </CardTitle>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-muted-foreground cursor-pointer select-none shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={incluirAntigas}
+                    onChange={(e) => setIncluirAntigas(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-indigo-600"
+                  />
+                  Incluir antigas
+                </label>
+              </div>
+              <CardDescription className="text-[10px] mt-0.5">
+                Últimas 48h ou em andamento • clique para abrir a operação
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="p-2 overflow-y-auto">
+              {operacoesAtivasLista.length === 0 ? (
+                <div className="py-6 text-center text-xs text-muted-foreground">
+                  Nenhuma operação ativa no período.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {operacoesAtivasLista.map((op) => (
+                    <button
+                      key={op.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedActionOsId(op.id);
+                        setSheetOpen(true);
+                      }}
+                      className={`w-full rounded-lg border px-3 py-2 text-left transition hover:border-indigo-300 hover:bg-indigo-50/50 ${
+                        selectedActionOsId === op.id ? "border-indigo-400 bg-indigo-50/70" : "border-border bg-card"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-[11px] font-black text-indigo-700">
+                          {op.numero}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={`text-[9px] shrink-0 ${
+                            op.gps === "atualizado"
+                              ? "border-emerald-300 text-emerald-700"
+                              : op.gps === "indisponivel"
+                                ? "border-rose-300 text-rose-700"
+                                : "border-amber-300 text-amber-700"
+                          }`}
+                        >
+                          {op.gpsLabel}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] font-semibold text-foreground">{op.cliente}</p>
+                      <p className="truncate text-[10px] text-muted-foreground">
+                        {op.prestador}{op.placa ? ` • ${op.placa}` : ""}
+                      </p>
+                      <span className="mt-1 inline-flex rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-700">
+                        {op.status}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
-          <Card className="flex-1 flex flex-col overflow-hidden shadow-lg border-muted min-h-[420px] xl:min-h-0">
+          <Card className="flex-1 flex flex-col overflow-hidden shadow-lg border-muted min-h-[360px] xl:min-h-0">
             <CardHeader className="py-3 px-5 bg-card border-b shrink-0">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -1573,6 +1752,39 @@ const TorreControle = () => {
             </CardContent>
           </Card>
         </div>
+      </div>
+
+      {/* ALERTAS E OCORRÊNCIAS — ABAIXO DO MAPA */}
+      <AlertaCriticoOperacaoBanner
+        onOpenOperation={(alocacaoId) => {
+          if (!alocacaoId) return;
+          const osVinculada = osAtivas.find((o) =>
+            ((o as any).alocacaoIds || []).includes(alocacaoId) || o.id === alocacaoId,
+          );
+          setSelectedActionOsId(osVinculada?.id || `aloc-${alocacaoId}`);
+          setSheetOpen(true);
+        }}
+      />
+
+      <AlertaSOSPanel
+        onOpenOperation={(osId) => {
+          if (!osId) return;
+          setSelectedActionOsId(osId);
+          setSheetOpen(true);
+        }}
+      />
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <CentralAlertas
+          itens={acoesPrioritarias}
+          resumo={resumoAlertas}
+          selectedOsId={selectedActionOsId}
+          onSelect={(osId) => { setSelectedActionOsId(osId); setSheetOpen(true); }}
+        />
+        <GeofenceAlertasPanel
+          onData={handleGeofenceData}
+          onOpenOS={(osId) => { setSelectedActionOsId(osId); setSheetOpen(true); }}
+        />
       </div>
 
       {/* PAINEL INFERIOR — OCORRÊNCIAS */}

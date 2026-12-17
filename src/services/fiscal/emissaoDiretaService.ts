@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { consultarStatusCertificadoA1 } from "@/services/fiscal/certificadoA1Service";
 
 export type ProvedorTransmissao = "focus_nfe" | "sefaz_direto_a1";
 
@@ -45,7 +46,7 @@ export async function verificarProntidaoEmissaoDireta(
   try {
     const { data: emitente } = await supabase
       .from("configuracoes_fiscais")
-      .select("id, provedor_transmissao, certificado_configurado, certificado_status, certificado_validade")
+      .select("id, provedor_transmissao")
       .eq("id", emitenteId)
       .maybeSingle();
 
@@ -53,36 +54,15 @@ export async function verificarProntidaoEmissaoDireta(
       motivos.push("Emitente não encontrado.");
     } else {
       provedor = normalizarProvedor((emitente as any).provedor_transmissao);
-      certificadoConfigurado = Boolean((emitente as any).certificado_configurado);
-      certificadoStatus = ((emitente as any).certificado_status as string | null) ?? null;
-      certificadoValidade = ((emitente as any).certificado_validade as string | null) ?? null;
     }
 
-    // O certificado pode ter sido enviado pelo fluxo do emitente (flag
-    // certificado_configurado) sem uma linha espelho em certificados_fiscais.
-    // A tabela é consultada para enriquecer status/validade quando existir.
-    const { data: certs } = await supabase
-      .from("certificados_fiscais")
-      .select("id, nome_arquivo, tipo, status, validade")
-      .eq("emitente_id", emitenteId)
-      .eq("tipo", "A1")
-      .order("created_at", { ascending: false })
-      .limit(1);
+    const statusCert = await consultarStatusCertificadoA1(emitenteId);
+    certificadoConfigurado = statusCert.valido;
+    certificadoStatus = statusCert.statusRegistro || statusCert.situacao;
+    certificadoValidade = statusCert.validadeFim;
 
-    const cert = certs && certs.length > 0 ? (certs[0] as any) : null;
-    if (cert) {
-      certificadoConfigurado = true;
-      certificadoStatus = cert.status ?? certificadoStatus;
-      certificadoValidade = cert.validade ?? certificadoValidade;
-    }
-
-    if (!certificadoConfigurado) {
-      motivos.push("Nenhum certificado A1 (.pfx) enviado para este emitente.");
-    } else if (certificadoValidade) {
-      const venc = new Date(certificadoValidade);
-      if (!Number.isNaN(venc.getTime()) && venc.getTime() < Date.now()) {
-        motivos.push("Certificado A1 vencido.");
-      }
+    if (!statusCert.valido) {
+      motivos.push(statusCert.motivo || "Nenhum certificado A1 ativo e válido encontrado em certificados_fiscais/Storage.");
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

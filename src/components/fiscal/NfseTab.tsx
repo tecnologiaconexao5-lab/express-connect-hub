@@ -1,6 +1,6 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
-import { Stamp, PlusCircle, RefreshCw, Loader2, ShieldAlert, XCircle, AlertTriangle, CheckCircle2, Send, Eye, AlertCircle, GitBranch, HelpCircle, Lock, ArrowLeft, Search, Printer, Download, FileText, Mail } from "lucide-react";
+import { Stamp, PlusCircle, RefreshCw, Loader2, ShieldAlert, ShieldCheck, XCircle, AlertTriangle, CheckCircle2, Send, Eye, AlertCircle, GitBranch, HelpCircle, Lock, ArrowLeft, Search, Printer, Download, FileText, Mail, Upload } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,6 +32,15 @@ import type { FiscalNfse } from "@/types/fiscal";
 import { carregarConfiguracaoSistema } from "@/services/configuracoesService";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
 import { juntarEmails, resolverDestinatariosCliente } from "@/lib/clienteEmails";
+import {
+  EVENTO_CERTIFICADO_A1_ATUALIZADO,
+  consultarStatusCertificadoA1,
+  enviarCertificadoA1,
+  formatarCnpjCertificado,
+  notificarCertificadoA1Atualizado,
+  obterEmitenteMatrizFiscal,
+  type StatusCertificadoA1,
+} from "@/services/fiscal/certificadoA1Service";
 
 const UFS = ["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"];
 const fmtFin = function(v: number) { return v?.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) || "R$ 0,00"; };
@@ -800,6 +809,15 @@ export default function NfseTab() {
   const [mesExportacao, setMesExportacao] = useState(function() { return hojeISOSP().slice(0, 7); });
   const [exportandoMes, setExportandoMes] = useState(false);
   const [enviandoEmailId, setEnviandoEmailId] = useState<string | null>(null);
+  const [certStatusA1, setCertStatusA1] = useState<StatusCertificadoA1 | null>(null);
+  const [certStatusLoading, setCertStatusLoading] = useState(true);
+  const [certUploadOpen, setCertUploadOpen] = useState(false);
+  const [certUploadEmitenteId, setCertUploadEmitenteId] = useState<string | null>(null);
+  const [certUploadFile, setCertUploadFile] = useState<File | null>(null);
+  const [certUploadPassword, setCertUploadPassword] = useState("");
+  const [certUploadError, setCertUploadError] = useState("");
+  const [certUploading, setCertUploading] = useState(false);
+  const certUploadInputRef = useRef<HTMLInputElement>(null);
 
   // Filtros e paginacao da listagem (Etapa 2).
   const [filtroStatus, setFiltroStatus] = useState<
@@ -953,6 +971,16 @@ export default function NfseTab() {
 
   useEffect(function() { fetchNfses(); }, []);
 
+  useEffect(function() {
+    void carregarStatusCertificadoA1();
+    const aoAtualizar = function() { void carregarStatusCertificadoA1(); };
+    window.addEventListener(EVENTO_CERTIFICADO_A1_ATUALIZADO, aoAtualizar);
+    return function() {
+      window.removeEventListener(EVENTO_CERTIFICADO_A1_ATUALIZADO, aoAtualizar);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Logo do emitente: configuracoes_fiscais (logo_url/metadata) e,
   // como fallback, a identidade visual (configuracoes_sistema).
   useEffect(function() {
@@ -1002,6 +1030,239 @@ export default function NfseTab() {
     return function() { cancelado = true; };
   }, []);
 
+  const carregarStatusCertificadoA1 = async function() {
+    setCertStatusLoading(true);
+    try {
+      const status = await consultarStatusCertificadoA1();
+      setCertStatusA1(status);
+      if (status.emitenteId) setCertUploadEmitenteId(status.emitenteId);
+    } catch (e: unknown) {
+      console.warn("[NfseTab] Falha ao verificar certificado A1:", e);
+      setCertStatusA1(null);
+    } finally {
+      setCertStatusLoading(false);
+    }
+  };
+
+  const abrirUploadCertificadoA1 = async function() {
+    setCertUploadError("");
+    setCertUploadFile(null);
+    setCertUploadPassword("");
+    let emitenteId = certUploadEmitenteId || certStatusA1?.emitenteId || null;
+    if (!emitenteId) {
+      const emitente = await obterEmitenteMatrizFiscal();
+      emitenteId = emitente?.id || null;
+    }
+    if (!emitenteId) {
+      toast.error("Emitente matriz não encontrado em configuracoes_fiscais.");
+      return;
+    }
+    setCertUploadEmitenteId(emitenteId);
+    setCertUploadOpen(true);
+  };
+
+  const enviarCertificadoNfse = async function() {
+    if (!certUploadEmitenteId) {
+      setCertUploadError("Emitente matriz não encontrado.");
+      return;
+    }
+    if (!certUploadFile) {
+      setCertUploadError("Selecione o arquivo do certificado (.pfx ou .p12).");
+      return;
+    }
+    if (!certUploadPassword) {
+      setCertUploadError("Informe a senha do certificado.");
+      return;
+    }
+    setCertUploading(true);
+    setCertUploadError("");
+    try {
+      const json = await enviarCertificadoA1({
+        emitenteId: certUploadEmitenteId,
+        file: certUploadFile,
+        password: certUploadPassword,
+      });
+      toast.success(json.message || "Certificado A1 enviado e ativado com sucesso!");
+      notificarCertificadoA1Atualizado();
+      setCertUploadOpen(false);
+      setCertUploadFile(null);
+      setCertUploadPassword("");
+      await carregarStatusCertificadoA1();
+    } catch (e: unknown) {
+      const mensagem = e instanceof Error ? e.message : String(e);
+      setCertUploadError(mensagem);
+      toast.error("Erro ao enviar certificado: " + mensagem);
+    } finally {
+      setCertUploading(false);
+    }
+  };
+
+  const renderBannerCertificadoA1 = function() {
+    if (certStatusLoading && !certStatusA1) {
+      return (
+        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+          <Loader2 className="h-4 w-4 animate-spin" /> Verificando certificado A1 em certificados_fiscais/Storage...
+        </div>
+      );
+    }
+    if (certStatusA1?.valido) {
+      const cnpjFormatado = formatarCnpjCertificado(certStatusA1.cnpj);
+      const validadeFormatada = formatarDataBR(certStatusA1.validadeFim) || "validade não informada";
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 shadow-sm">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-600" />
+            <div className="min-w-0">
+              <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 text-xs font-bold whitespace-normal text-left">
+                {`Certificado A1 Ativo • CNPJ ${cnpjFormatado} • Válido até ${validadeFormatada}`}
+              </Badge>
+              {certStatusA1.nomeArquivo && (
+                <p className="mt-1 truncate text-[11px] text-emerald-800">
+                  Arquivo: {certStatusA1.nomeArquivo} {certStatusA1.storagePath ? `• ${certStatusA1.storagePath}` : ""}
+                </p>
+              )}
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 border-emerald-300 bg-white text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            onClick={function() { void abrirUploadCertificadoA1(); }}
+          >
+            <Upload className="mr-1.5 h-3.5 w-3.5" /> Substituir certificado
+          </Button>
+        </div>
+      );
+    }
+    const vencido = Boolean(certStatusA1?.vencido);
+    const semEmitente = certStatusA1?.situacao === "sem_emitente";
+    const titulo = semEmitente
+      ? "Emitente fiscal não encontrado"
+      : vencido
+      ? "Certificado A1 vencido"
+      : "Certificado A1 ausente";
+    const descricao = certStatusA1?.motivo ||
+      "Envie o arquivo .pfx/.p12 e a senha para habilitar a emissão de NFS-e.";
+    return (
+      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 shadow-sm ${vencido || semEmitente ? "border-red-300 bg-red-50" : "border-amber-300 bg-amber-50"}`}>
+        <div className="flex items-start gap-2.5 min-w-0">
+          <AlertTriangle className={`mt-0.5 h-5 w-5 shrink-0 ${vencido || semEmitente ? "text-red-600" : "text-amber-600"}`} />
+          <div className="min-w-0">
+            <p className={`text-sm font-bold ${vencido || semEmitente ? "text-red-800" : "text-amber-800"}`}>{titulo}</p>
+            <p className={`text-xs ${vencido || semEmitente ? "text-red-700" : "text-amber-700"}`}>{descricao}</p>
+            {certStatusA1?.cnpj ? (
+              <p className="mt-0.5 text-[11px] text-slate-600">CNPJ: {formatarCnpjCertificado(certStatusA1.cnpj)}</p>
+            ) : null}
+          </div>
+        </div>
+        <Button
+          size="sm"
+          className={`h-9 text-xs font-bold text-white ${vencido || semEmitente ? "bg-red-600 hover:bg-red-700" : "bg-amber-600 hover:bg-amber-700"}`}
+          onClick={function() { void abrirUploadCertificadoA1(); }}
+        >
+          <Upload className="mr-2 h-4 w-4" /> Enviar Certificado A1 (.pfx)
+        </Button>
+      </div>
+    );
+  };
+
+  const renderCertificadoUploadDialog = function() {
+    return (
+      <Dialog
+        open={certUploadOpen}
+        onOpenChange={function(open) {
+          if (!open && !certUploading) {
+            setCertUploadOpen(false);
+            setCertUploadError("");
+          } else {
+            setCertUploadOpen(open);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Upload className="h-5 w-5 text-[#F97316]" /> Enviar Certificado A1 (.pfx)
+            </DialogTitle>
+            <DialogDescription>
+              O arquivo será validado no backend, armazenado no bucket privado e sincronizado com o emitente.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label htmlFor="nfse-cert-arquivo">Arquivo do certificado (.pfx / .p12) *</Label>
+              <Input
+                id="nfse-cert-arquivo"
+                ref={certUploadInputRef}
+                type="file"
+                accept=".pfx,.p12"
+                disabled={certUploading}
+                className="mt-1 cursor-pointer"
+                onChange={function(e) {
+                  const arquivo = e.target.files?.[0] || null;
+                  setCertUploadFile(arquivo);
+                  setCertUploadError("");
+                }}
+              />
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {certUploadFile
+                  ? `${certUploadFile.name} — ${(certUploadFile.size / 1024).toFixed(1)} KB`
+                  : "Máximo 10 MB. O arquivo fica no cofre privado certificados-fiscais."}
+              </p>
+            </div>
+            <div>
+              <Label htmlFor="nfse-cert-senha">Senha do certificado *</Label>
+              <div className="relative mt-1">
+                <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="nfse-cert-senha"
+                  type="password"
+                  className="pl-9"
+                  placeholder="Senha do arquivo .pfx/.p12"
+                  autoComplete="new-password"
+                  value={certUploadPassword}
+                  disabled={certUploading}
+                  onChange={function(e) {
+                    setCertUploadPassword(e.target.value);
+                    setCertUploadError("");
+                  }}
+                />
+              </div>
+            </div>
+            {certUploadError && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="break-words">{certUploadError}</span>
+              </div>
+            )}
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
+              A senha é criptografada (AES-GCM) antes de ser gravada e nunca é retornada pela API.
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={function() { setCertUploadOpen(false); setCertUploadError(""); }}
+              disabled={certUploading}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              className="bg-[#F97316] text-white hover:bg-orange-600"
+              onClick={function() { void enviarCertificadoNfse(); }}
+              disabled={certUploading || !certUploadFile || !certUploadPassword}
+            >
+              {certUploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
+              {certUploading ? "Enviando..." : "Enviar Certificado A1"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  };
+
   const fetchNfses = async function() {
     try {
       setLoading(true);
@@ -1009,6 +1270,7 @@ export default function NfseTab() {
       const { data, error } = await supabase.from("fiscal_nfse").select("*").order("created_at", { ascending: false });
       if (error) throw error;
       setNfses(data || []);
+      void carregarStatusCertificadoA1();
     } catch (e: any) {
       setErro(e.message || "Erro ao carregar NFS-e");
     } finally {
@@ -1135,7 +1397,6 @@ export default function NfseTab() {
       ambiente_fiscal: string | null;
       is_matriz?: boolean | null;
       tipo?: string | null;
-      certificado_configurado?: boolean | null;
       padrao?: boolean | null;
       [key: string]: unknown;
     }>;
@@ -2453,6 +2714,8 @@ export default function NfseTab() {
           </div>
         </div>
 
+        {renderBannerCertificadoA1()}
+
         {/* STEPPER */}
         <div className="overflow-x-auto rounded-xl border bg-white p-4">
           <div className="flex min-w-[680px] items-center">
@@ -3414,12 +3677,13 @@ export default function NfseTab() {
             )}
           </div>
         </div>
+        {renderCertificadoUploadDialog()}
       </div>
     );
   }
 
   // ===================================================================
-  // DETALHES — pagina cheia (sem Dialog)
+  // DETALHES - pagina cheia (sem Dialog)
   // ===================================================================
   if (showDetails && selectedNfse) {
     const metaDetalhe = selectedNfse.metadata || {};
@@ -3521,6 +3785,8 @@ export default function NfseTab() {
             <Button variant="outline" size="sm" onClick={fecharDetalhes}>Fechar</Button>
           </div>
         </div>
+
+        {renderBannerCertificadoA1()}
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="space-y-4 lg:col-span-2">
@@ -3904,6 +4170,7 @@ export default function NfseTab() {
             })()}
           </DialogContent>
         </Dialog>
+        {renderCertificadoUploadDialog()}
       </div>
     );
   }
@@ -3945,6 +4212,8 @@ export default function NfseTab() {
           <Button className="bg-green-600 hover:bg-green-700 text-white" onClick={handleOpenGerar}><PlusCircle className="w-4 h-4 mr-2" /> Nova NFS-e</Button>
         </div>
       </div>
+
+      {renderBannerCertificadoA1()}
 
       {/* FILTROS E BUSCA */}
       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -4215,6 +4484,7 @@ export default function NfseTab() {
         </CardContent>
       </Card>
 
+      {renderCertificadoUploadDialog()}
     </div>
   );
 }

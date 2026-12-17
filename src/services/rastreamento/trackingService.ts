@@ -324,6 +324,87 @@ export function inscreverPosicaoPorPrestador(
  * prestador/veículo/metadata/código oficial, para representação no mapa.
  * ============================================================ */
 
+export interface AlocacaoTorreAtiva {
+  id: string;
+  codigo_alocacao: string | null;
+  ordem_servico_id: string | null;
+  cliente_id: string | null;
+  prestador_id: string | null;
+  prestador_nome: string | null;
+  status: string;
+  data_escala: string | null;
+  tipo_veiculo: string | null;
+  placa: string | null;
+  origem: string | null;
+  destino: string | null;
+  valor_cliente: number | null;
+  valor_prestador: number | null;
+  valor_frete: number | null;
+  valor_repasse: number | null;
+  metadata: Record<string, any> | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export async function buscarAlocacoesTorreAtivas(limit: number = 250): Promise<AlocacaoTorreAtiva[]> {
+  try {
+    const { data, error } = await supabase
+      .from("alocacoes_escala")
+      .select(`
+        id,
+        codigo_alocacao,
+        ordem_servico_id,
+        cliente_id,
+        prestador_id,
+        status,
+        data_escala,
+        tipo_veiculo,
+        placa,
+        origem,
+        destino,
+        valor_cliente,
+        valor_prestador,
+        valor_frete,
+        valor_repasse,
+        metadata,
+        created_at,
+        updated_at,
+        prestadores:prestador_id(id, nome_completo)
+      `)
+      .in("status", [...STATUS_ALOCACAO_ATIVA])
+      .order("data_escala", { ascending: false })
+      .limit(limit);
+    if (error) {
+      console.warn("[trackingService] Erro ao buscar alocações ativas da Torre:", error.message);
+      return [];
+    }
+    return ((data || []) as any[]).map((a) => ({
+      id: a.id,
+      codigo_alocacao: a.codigo_alocacao || null,
+      ordem_servico_id: a.ordem_servico_id || null,
+      cliente_id: a.cliente_id || null,
+      prestador_id: a.prestador_id || null,
+      prestador_nome: a.prestadores?.nome_completo || null,
+      status: a.status,
+      data_escala: a.data_escala || null,
+      tipo_veiculo: a.tipo_veiculo || null,
+      placa: a.placa || null,
+      origem: a.origem || null,
+      destino: a.destino || null,
+      valor_cliente: a.valor_cliente != null ? Number(a.valor_cliente) : null,
+      valor_prestador: a.valor_prestador != null ? Number(a.valor_prestador) : null,
+      valor_frete: a.valor_frete != null ? Number(a.valor_frete) : null,
+      valor_repasse: a.valor_repasse != null ? Number(a.valor_repasse) : null,
+      metadata: a.metadata || null,
+      created_at: a.created_at || null,
+      updated_at: a.updated_at || null,
+    }));
+  } catch (err) {
+    console.error("[trackingService] Exceção ao buscar alocações ativas da Torre:", err);
+    return [];
+  }
+}
+
 export interface AlocacaoOperacionalSemOS {
   id: string;
   codigo_alocacao: string | null;

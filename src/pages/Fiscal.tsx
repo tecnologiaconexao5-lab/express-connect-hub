@@ -10,7 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
-import { supabase, supabaseAnonKey, supabaseUrl } from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
+import { formatarDataBR } from "@/lib/formatDates";
 import { selecionarMatrizFiscal } from "@/lib/fiscalMatriz";
 import { toast } from "sonner";
 import CteTab from "@/components/fiscal/cte/CteTab";
@@ -23,6 +24,13 @@ import FiscalDashboard from "@/components/fiscal/FiscalDashboard";
 import AuditoriaFiscal from "@/components/fiscal/AuditoriaFiscal";
 import DocumentosTab from "@/components/fiscal/DocumentosTab";
 import NfseTab from "@/components/fiscal/NfseTab";
+import {
+  consultarStatusCertificadoA1,
+  enviarCertificadoA1,
+  formatarCnpjCertificado,
+  notificarCertificadoA1Atualizado,
+  type StatusCertificadoA1,
+} from "@/services/fiscal/certificadoA1Service";
 
 // Mocks isolados, usar apenas para teste se necessário via env var
 const MOCK_MODE = import.meta.env.DEV && import.meta.env.VITE_USE_FISCAL_MOCKS === 'true';
@@ -46,12 +54,6 @@ type EmitenteMatriz = {
   razao_social: string | null;
   cnpj: string | null;
   ambiente_fiscal?: string | null;
-};
-
-type RespostaUploadCertificado = {
-  success?: boolean;
-  message?: string;
-  error?: string;
 };
 
 export default function Fiscal() {
@@ -84,6 +86,8 @@ export default function Fiscal() {
   const [provedorPadrao, setProvedorPadrao] = useState<string | null>(null);
   const [certCarregandoEmitente, setCertCarregandoEmitente] = useState(false);
   const [certEnviando, setCertEnviando] = useState(false);
+  const [certErro, setCertErro] = useState("");
+  const [certStatusAtual, setCertStatusAtual] = useState<StatusCertificadoA1 | null>(null);
   const certInputRef = useRef<HTMLInputElement>(null);
 
   const [ctes, setCtes] = useState<any[]>([]);
@@ -195,6 +199,12 @@ export default function Fiscal() {
           setCertEmitente(matriz);
           setAmbienteFiscal(matriz?.ambiente_fiscal || "homologacao");
         }
+        if (matriz?.id) {
+          const statusCert = await consultarStatusCertificadoA1(matriz.id).catch(() => null);
+          if (!cancelado) setCertStatusAtual(statusCert);
+        } else if (!cancelado) {
+          setCertStatusAtual(null);
+        }
       } catch (err: unknown) {
         console.error(
           "[Fiscal] Erro ao carregar emitente matriz:",
@@ -217,6 +227,7 @@ export default function Fiscal() {
   const resetFormCertificado = () => {
     setCertFile(null);
     setCertPassword("");
+    setCertErro("");
     if (certInputRef.current) certInputRef.current.value = "";
   };
 
@@ -228,72 +239,52 @@ export default function Fiscal() {
 
   const handleUploadCertificado = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setCertErro("");
+
+    const falhar = (mensagem: string) => {
+      setCertErro(mensagem);
+      toast.error(mensagem);
+    };
 
     if (!certEmitente?.id) {
-      toast.error("Emitente matriz não encontrado. Cadastre o emitente na aba Emitente.");
+      falhar("Emitente matriz não encontrado. Cadastre o emitente na aba Emitente.");
       return;
     }
     if (!certFile) {
-      toast.error("Selecione o arquivo do certificado (.pfx ou .p12).");
+      falhar("Selecione o arquivo do certificado (.pfx ou .p12).");
       return;
     }
     const nome = certFile.name.toLowerCase();
     if (!nome.endsWith(".pfx") && !nome.endsWith(".p12")) {
-      toast.error("Formato inválido. Envie um arquivo .pfx ou .p12.");
+      falhar("Formato inválido. Envie um arquivo .pfx ou .p12.");
       return;
     }
     if (certFile.size > TAMANHO_MAX_CERTIFICADO) {
-      toast.error("O arquivo excede o limite de 10 MB.");
+      falhar("O arquivo excede o limite de 10 MB.");
       return;
     }
     if (!certPassword) {
-      toast.error("Informe a senha do certificado.");
+      falhar("Informe a senha do certificado.");
       return;
     }
 
     setCertEnviando(true);
     try {
-      const { data: sessao, error: sessaoError } = await supabase.auth.getSession();
-      const token = sessao?.session?.access_token;
-      if (sessaoError || !token) {
-        toast.error("Sessão expirada. Faça login novamente.");
-        return;
-      }
-
-      const formData = new FormData();
-      formData.append("file", certFile);
-      formData.append("password", certPassword);
-      formData.append("emitente_id", certEmitente.id);
-
-      const baseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || supabaseUrl;
-      const anonKey =
-        (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || supabaseAnonKey;
-
-      const resposta = await fetch(`${baseUrl}/functions/v1/nfse-upload-certificado`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          apikey: anonKey,
-        },
-        body: formData,
+      const json = await enviarCertificadoA1({
+        emitenteId: certEmitente.id,
+        file: certFile,
+        password: certPassword,
       });
-
-      const json = (await resposta.json().catch(() => ({}))) as RespostaUploadCertificado;
-
-      if (!resposta.ok || !json.success) {
-        toast.error(json.error || "Não foi possível enviar o certificado.");
-        return;
-      }
-
-      toast.success(json.message || "Certificado A1 enviado com sucesso!");
+      toast.success(json.message || "Certificado A1 enviado e ativado com sucesso!");
+      notificarCertificadoA1Atualizado();
+      const statusAtualizado = await consultarStatusCertificadoA1(certEmitente.id).catch(() => null);
+      setCertStatusAtual(statusAtualizado);
       resetFormCertificado();
       setShowConfigModal(false);
     } catch (err: unknown) {
-      console.error(
-        "[Fiscal] Erro ao enviar certificado:",
-        err instanceof Error ? err.message : String(err),
-      );
-      toast.error("Erro de rede ao enviar o certificado. Tente novamente.");
+      const mensagem = err instanceof Error ? err.message : String(err);
+      console.error("[Fiscal] Erro ao enviar certificado:", mensagem);
+      falhar(mensagem || "Não foi possível enviar o certificado.");
     } finally {
       setCertEnviando(false);
     }
@@ -481,6 +472,15 @@ export default function Fiscal() {
                   <>
                     <p className="text-sm font-semibold mt-1">{certEmitente.razao_social}</p>
                     <p className="text-xs text-muted-foreground">{certEmitente.cnpj}</p>
+                    {certStatusAtual?.valido ? (
+                      <Badge className="mt-2 border-emerald-200 bg-emerald-100 text-[10px] text-emerald-800">
+                        Certificado A1 Ativo • CNPJ {formatarCnpjCertificado(certStatusAtual.cnpj)} • Válido até {formatarDataBR(certStatusAtual.validadeFim) || "—"}
+                      </Badge>
+                    ) : (
+                      <p className="mt-2 text-[11px] text-amber-700">
+                        {certStatusAtual?.motivo || "Nenhum certificado A1 ativo encontrado no Storage."}
+                      </p>
+                    )}
                   </>
                 ) : (
                   <p className="text-sm text-red-600 mt-1">
@@ -501,6 +501,7 @@ export default function Fiscal() {
                   onChange={(e) => {
                     const arquivo = e.target.files?.[0] || null;
                     setCertFile(arquivo);
+                    setCertErro("");
                   }}
                 />
                 <p className="text-xs text-muted-foreground mt-1">
@@ -522,7 +523,7 @@ export default function Fiscal() {
                     autoComplete="new-password"
                     value={certPassword}
                     disabled={certEnviando}
-                    onChange={(e) => setCertPassword(e.target.value)}
+                    onChange={(e) => { setCertPassword(e.target.value); setCertErro(""); }}
                   />
                 </div>
               </div>
@@ -531,6 +532,13 @@ export default function Fiscal() {
                 A senha é criptografada (AES-GCM) antes de ser gravada e nunca é
                 retornada pela API. O certificado fica no bucket privado.
               </div>
+
+              {certErro && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                  <AlertCircle className="mt-0.5 w-4 h-4 shrink-0" />
+                  <span className="break-words">{certErro}</span>
+                </div>
+              )}
             </div>
 
             <DialogFooter>

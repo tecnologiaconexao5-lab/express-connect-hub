@@ -1055,6 +1055,8 @@ export interface PontoComprovanteOS {
   enderecoCompleto: string;
   statusConcluido: boolean;
   statusLabel: string;
+  numeroNota?: string | null;
+  numeroPedido?: string | null;
   recebedor: string | null;
   documentoRecebedor: string | null;
   parentesco: string | null;

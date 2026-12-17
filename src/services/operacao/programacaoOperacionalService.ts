@@ -530,6 +530,7 @@ export interface RelatorioExecutivoDados {
   midiasExtras: RelatorioExecutivoMidia[];
   fotosCarga: RelatorioExecutivoMidia[];
   eventos: Array<Record<string, unknown>>;
+  paradas: Array<Record<string, unknown>>;
   codigoAlocacao: string | null;
 }
 
@@ -1241,17 +1242,22 @@ export async function buscarRelatorioExecutivoOperacao(
     const canhotoFrenteUrl = await assinarUrl(canhotoFrenteRaw);
     const canhotoVersoUrl = await assinarUrl(canhotoVersoRaw);
     const statusConcluido = /entreg|deliver|conclu|baixa|realiz|finaliz/i.test(statusBruto) || Boolean(dataHora);
+    const chegouParada = /chegou|cheguei|no_local|em_local|arrived/i.test(
+      `${statusBruto} ${metaParada.chegada_em || ""}`,
+    ) || Boolean(dataHoraChegada);
     const statusLabel = ehDevolucao
-      ? "Devolução"
+      ? "Devolvido"
       : /delivered_with_note/i.test(statusBruto)
         ? "Entregue com ressalva"
         : /not_delivered|nao_entregue/i.test(statusBruto)
-          ? "Não entregue"
+          ? "Devolvido"
           : /entreg|deliver|conclu|baixa/i.test(statusBruto)
             ? "Entregue"
-            : /ocorr|falha|recus/i.test(statusBruto)
-              ? "Ocorrência"
-              : statusBruto || "Pendente";
+            : chegouParada
+              ? "Chegou"
+              : /ocorr|falha|recus/i.test(statusBruto)
+                ? "OcorrǦncia"
+                : "Aguardando";
 
     return {
       sequencia: base.sequencia,
@@ -1272,6 +1278,8 @@ export async function buscarRelatorioExecutivoOperacao(
         "Endereço não informado",
       statusConcluido,
       statusLabel,
+      numeroNota: relTxt(par.numero_nota || par.nota_fiscal || metaParada.numero_nota) || null,
+      numeroPedido: relTxt(par.numero_pedido || par.pedido || metaParada.numero_pedido) || null,
       recebedor: relTxt(prov.nome_recebedor || prf.receiver_name || par.recebedor || par.destinatario || base.recebedor) || null,
       documentoRecebedor: relTxt(prov.documento_recebedor || prf.receiver_document || base.documentoRecebedor) || null,
       parentesco: relTxt(prov.receiver_relationship || prf.receiver_relationship || base.parentesco) || null,
@@ -1814,6 +1822,7 @@ export async function buscarRelatorioExecutivoOperacao(
     midiasExtras,
     fotosCarga,
     eventos: eventosRaw,
+    paradas,
     codigoAlocacao,
   };
 }

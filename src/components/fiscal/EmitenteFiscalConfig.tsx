@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { Building2, Save, CheckCircle2, AlertTriangle, Loader2, Plus, Pencil, Star, Power, PowerOff, Shield, Upload } from "lucide-react";
+import { useState, useEffect, useRef } from "react";
+import { Building2, Save, CheckCircle2, AlertTriangle, AlertCircle, Loader2, Plus, Pencil, Star, Power, PowerOff, Shield, Upload } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +9,6 @@ import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { supabase, supabaseAnonKey, supabaseUrl } from "@/lib/supabase";
 import { ProgressiveBlocksLoader } from "@/components/ui/ProgressiveBlocksLoader";
 import {
   buscarEmitenteAtivo,
@@ -22,6 +21,10 @@ import {
 } from "@/services/fiscal/configuracoesFiscaisService";
 import type { ConfiguracaoFiscal } from "@/types/fiscal";
 import { verificarProntidaoEmissaoDireta, PROVEDOR_LABEL, type ProntidaoEmissaoDireta } from "@/services/fiscal/emissaoDiretaService";
+import {
+  enviarCertificadoA1,
+  notificarCertificadoA1Atualizado,
+} from "@/services/fiscal/certificadoA1Service";
 
 type EmitenteForm = SalvarConfiguracaoFiscalInput & {
   op_simp_nac: string;
@@ -51,6 +54,12 @@ export default function EmitenteFiscalConfig() {
   const [uploading, setUploading] = useState(false);
   const [verificandoDireta, setVerificandoDireta] = useState(false);
   const [prontidaoDireta, setProntidaoDireta] = useState<ProntidaoEmissaoDireta | null>(null);
+  const [certUploadOpen, setCertUploadOpen] = useState(false);
+  const [certUploadEmitenteId, setCertUploadEmitenteId] = useState<string | null>(null);
+  const [certUploadFile, setCertUploadFile] = useState<File | null>(null);
+  const [certUploadPassword, setCertUploadPassword] = useState("");
+  const [certUploadError, setCertUploadError] = useState("");
+  const certFileInputRef = useRef<HTMLInputElement>(null);
 
   const handleVerificarDireta = async function(id: string) {
     setVerificandoDireta(true);
@@ -73,52 +82,65 @@ export default function EmitenteFiscalConfig() {
     setLoading(false);
   };
 
-  const handleUploadCertificado = async function(emitenteId: string, file: File) {
+  const selecionarCertificado = function(emitenteId: string, file: File) {
     const nome = file.name.toLowerCase();
     if (!nome.endsWith(".pfx") && !nome.endsWith(".p12")) {
-      toast.error("Apenas arquivos .pfx ou .p12 sao aceitos.");
+      toast.error("Apenas arquivos .pfx ou .p12 são aceitos.");
       return;
     }
-    const senha = window.prompt("Informe a senha do certificado A1 (.pfx/.p12):");
-    if (!senha) {
-      toast.error("Informe a senha do certificado.");
+    if (file.size <= 0) {
+      toast.error("O arquivo selecionado está vazio.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("O arquivo excede o limite de 10 MB.");
+      return;
+    }
+    setCertUploadEmitenteId(emitenteId);
+    setCertUploadFile(file);
+    setCertUploadPassword("");
+    setCertUploadError("");
+    setCertUploadOpen(true);
+  };
+
+  const resetCertUpload = function() {
+    setCertUploadOpen(false);
+    setCertUploadEmitenteId(null);
+    setCertUploadFile(null);
+    setCertUploadPassword("");
+    setCertUploadError("");
+    if (certFileInputRef.current) certFileInputRef.current.value = "";
+  };
+
+  const handleUploadCertificado = async function() {
+    if (!certUploadEmitenteId) {
+      setCertUploadError("Emitente não identificado.");
+      return;
+    }
+    if (!certUploadFile) {
+      setCertUploadError("Selecione o arquivo do certificado (.pfx ou .p12).");
+      return;
+    }
+    if (!certUploadPassword) {
+      setCertUploadError("Informe a senha do certificado.");
       return;
     }
     setUploading(true);
+    setCertUploadError("");
     try {
-      const { data: sessao, error: sessaoError } = await supabase.auth.getSession();
-      const token = sessao?.session?.access_token;
-      if (sessaoError || !token) {
-        toast.error("Sessao expirada. Faca login novamente.");
-        return;
-      }
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("password", senha);
-      formData.append("emitente_id", emitenteId);
-
-      const baseUrl = supabaseUrl;
-      const resposta = await fetch(`${baseUrl}/functions/v1/nfse-upload-certificado`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          apikey: supabaseAnonKey,
-        },
-        body: formData,
+      const json = await enviarCertificadoA1({
+        emitenteId: certUploadEmitenteId,
+        file: certUploadFile,
+        password: certUploadPassword,
       });
-      const json = (await resposta.json().catch(() => ({}))) as { success?: boolean; error?: string; message?: string };
-      if (!resposta.ok || !json.success) {
-        throw new Error(json.error || "Nao foi possivel enviar o certificado.");
-      }
-      await atualizarEmitenteFiscal(emitenteId, {
-        certificado_configurado: true,
-        certificado_nome: file.name,
-        certificado_status: "enviado",
-      } as any);
-      toast.success(json.message || "Certificado enviado com sucesso!");
-      carregar();
-    } catch (e: any) {
-      toast.error("Erro ao enviar certificado: " + (e?.message || String(e)));
+      toast.success(json.message || "Certificado A1 enviado e ativado com sucesso!");
+      notificarCertificadoA1Atualizado();
+      resetCertUpload();
+      await carregar();
+    } catch (e: unknown) {
+      const mensagem = e instanceof Error ? e.message : String(e);
+      setCertUploadError(mensagem);
+      toast.error("Erro ao enviar certificado: " + mensagem);
     } finally {
       setUploading(false);
     }
@@ -299,10 +321,16 @@ export default function EmitenteFiscalConfig() {
                             <Button variant="outline" size="sm" className="h-7 text-xs gap-1" disabled={uploading} asChild>
                               <span>{uploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />} Enviar .pfx</span>
                             </Button>
-                            <input type="file" accept=".pfx,.p12" className="hidden" onChange={function(e) {
-                              const file = e.target.files?.[0];
-                              if (file) handleUploadCertificado(emit.id, file);
-                            }} />
+                            <input
+                              type="file"
+                              accept=".pfx,.p12"
+                              className="hidden"
+                              onChange={function(e) {
+                                const file = e.target.files?.[0];
+                                if (file) selecionarCertificado(emit.id, file);
+                                e.target.value = "";
+                              }}
+                            />
                           </label>
                         </>
                       )}
@@ -518,10 +546,16 @@ export default function EmitenteFiscalConfig() {
                     <Button variant="outline" size="sm" className="h-7 text-xs gap-1" disabled={uploading} asChild>
                       <span>{uploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />} Enviar .pfx/.p12</span>
                     </Button>
-                    <input type="file" accept=".pfx,.p12" className="hidden" onChange={function(e) {
-                      const file = e.target.files?.[0];
-                      if (file) handleUploadCertificado(editId!, file);
-                    }} />
+                    <input
+                      type="file"
+                      accept=".pfx,.p12"
+                      className="hidden"
+                      onChange={function(e) {
+                        const file = e.target.files?.[0];
+                        if (file) selecionarCertificado(editId!, file);
+                        e.target.value = "";
+                      }}
+                    />
                   </label>
                 </div>
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700">
@@ -539,6 +573,95 @@ export default function EmitenteFiscalConfig() {
             <Button onClick={handleSave} disabled={saving} className="gap-2">
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               {editId ? "Atualizar" : "Salvar"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={certUploadOpen}
+        onOpenChange={function(open) {
+          if (!open && !uploading) resetCertUpload();
+          else setCertUploadOpen(open);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Shield className="w-5 h-5 text-primary" /> Enviar Certificado A1 (.pfx)
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="rounded-lg border bg-slate-50 p-3 text-xs">
+              <p className="text-muted-foreground">Emitente</p>
+              <p className="mt-1 font-semibold">
+                {emitentes.find(function(e) { return e.id === certUploadEmitenteId; })?.razao_social || "Emitente selecionado"}
+              </p>
+              <p className="text-muted-foreground">
+                {emitentes.find(function(e) { return e.id === certUploadEmitenteId; })?.cnpj || ""}
+              </p>
+            </div>
+            <div>
+              <Label>Arquivo selecionado</Label>
+              <div className="mt-1 flex items-center justify-between gap-2 rounded-md border bg-white px-3 py-2 text-xs">
+                <span className="truncate">{certUploadFile?.name || "Nenhum arquivo"}</span>
+                <span className="shrink-0 text-muted-foreground">
+                  {certUploadFile ? `${(certUploadFile.size / 1024).toFixed(1)} KB` : ""}
+                </span>
+              </div>
+              <input
+                ref={certFileInputRef}
+                type="file"
+                accept=".pfx,.p12"
+                className="hidden"
+                onChange={function(e) {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    setCertUploadFile(file);
+                    setCertUploadError("");
+                  }
+                  e.target.value = "";
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2 h-8 text-xs"
+                disabled={uploading}
+                onClick={function() { certFileInputRef.current?.click(); }}
+              >
+                <Upload className="w-3.5 h-3.5 mr-1.5" /> Escolher outro arquivo
+              </Button>
+            </div>
+            <div>
+              <Label htmlFor="emitente-cert-senha">Senha do certificado *</Label>
+              <Input
+                id="emitente-cert-senha"
+                type="password"
+                autoComplete="new-password"
+                className="mt-1"
+                value={certUploadPassword}
+                disabled={uploading}
+                onChange={function(e) { setCertUploadPassword(e.target.value); setCertUploadError(""); }}
+                placeholder="Senha do arquivo .pfx/.p12"
+              />
+            </div>
+            {certUploadError && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="break-words">{certUploadError}</span>
+              </div>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              O arquivo é validado no backend, armazenado no bucket privado e a senha é criptografada (AES-GCM).
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={resetCertUpload} disabled={uploading}>Cancelar</Button>
+            <Button onClick={function() { void handleUploadCertificado(); }} disabled={uploading || !certUploadFile || !certUploadPassword}>
+              {uploading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Upload className="w-4 h-4 mr-2" />}
+              {uploading ? "Enviando..." : "Enviar Certificado"}
             </Button>
           </DialogFooter>
         </DialogContent>

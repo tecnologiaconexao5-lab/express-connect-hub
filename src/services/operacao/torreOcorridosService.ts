@@ -65,6 +65,34 @@ export const TIPOS_OCORRENCIA_TORRE = [
 ] as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LINK_SUSPEITO_RE = /(https?:\/\/|\.onion\b|visit\s+https?)/i;
+
+export function ocorrenciaSuspeitaOuOrfa(oc: Partial<OcorrenciaTorre> | Record<string, unknown> | null | undefined): boolean {
+  if (!oc) return true;
+  const row = oc as Record<string, unknown>;
+  const osId = texto(row.os_id ?? oc.os_id);
+  const alocacaoId = texto(row.alocacao_id ?? oc.alocacao_id);
+  if (!osId && !alocacaoId) return true;
+  if (osId && !UUID_RE.test(osId) && !alocacaoId) return true;
+  if (alocacaoId && !UUID_RE.test(alocacaoId) && !osId) return true;
+  const conteudo = [
+    texto(row.tipo ?? oc.tipo),
+    texto(row.descricao ?? oc.descricao),
+    texto(row.status ?? oc.status),
+    serializarSeguro(row.metadata ?? oc.metadata),
+  ].join(" ");
+  return LINK_SUSPEITO_RE.test(conteudo);
+}
+
+function serializarSeguro(valor: unknown): string {
+  if (valor == null) return "";
+  if (typeof valor === "string") return valor;
+  try {
+    return JSON.stringify(valor);
+  } catch {
+    return String(valor);
+  }
+}
 
 function texto(valor: unknown): string {
   return valor == null ? "" : String(valor).trim();
@@ -164,7 +192,10 @@ export async function listarOcorrenciasOperacao(input: {
     else return [];
     const { data, error } = await query;
     if (!error && Array.isArray(data)) {
-      for (const row of data as Record<string, unknown>[]) lista.push(normalizarOcorrencia(row));
+      for (const row of data as Record<string, unknown>[]) {
+        const oc = normalizarOcorrencia(row);
+        if (!ocorrenciaSuspeitaOuOrfa(oc)) lista.push(oc);
+      }
     }
   } catch {
     // leitura resiliente: a tabela canônica pode falhar sem derrubar o painel
@@ -183,7 +214,10 @@ export async function listarOcorrenciasOperacao(input: {
       .or(filtros.join(","))
       .limit(limit);
     if (!error && Array.isArray(data)) {
-      for (const row of data as Record<string, unknown>[]) lista.push(normalizarParadaOcorrencia(row));
+      for (const row of data as Record<string, unknown>[]) {
+        const oc = normalizarParadaOcorrencia(row);
+        if (!ocorrenciaSuspeitaOuOrfa(oc)) lista.push(oc);
+      }
     }
   } catch {
     // tabela opcional (App): ausência não interrompe a aba Ocorridos
@@ -201,7 +235,9 @@ export async function listarOcorrenciasTorreRecentes(limit: number = 30): Promis
       .limit(limit);
     if (error || !Array.isArray(data)) return [];
 
-    const base = (data as Record<string, unknown>[]).map(normalizarOcorrencia);
+    const base = (data as Record<string, unknown>[])
+      .map(normalizarOcorrencia)
+      .filter((oc) => !ocorrenciaSuspeitaOuOrfa(oc));
     const osIds = [...new Set(base.map((o) => o.os_id).filter((id): id is string => !!id && UUID_RE.test(id)))];
     const alocIds = [...new Set(base.map((o) => o.alocacao_id).filter((id): id is string => !!id && UUID_RE.test(id)))];
 

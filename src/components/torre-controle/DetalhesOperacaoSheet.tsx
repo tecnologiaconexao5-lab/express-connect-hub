@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   Package, Truck, MapPin, Clock, AlertTriangle, CheckCircle,
   DollarSign, FileText, Camera, PenTool, ClipboardList,
@@ -43,6 +43,16 @@ import { extrairIdAlocacaoDeMarcador } from "./markerAdapter";
 import { TIMELINE_LABELS, TIMELINE_ICONS, TIMELINE_COLORS, SEVERIDADE_BADGE } from "./timelineVisuals";
 import { ChatOperacaoPanel } from "./ChatOperacaoPanel";
 import { GeofenceAlertasPanel } from "./GeofenceAlertasPanel";
+import { EvidenciasOperacaoTab } from "./EvidenciasOperacaoTab";
+import { GeofencingOperacaoMap } from "./GeofencingOperacaoMap";
+import {
+  carregarOperacaoUnificadaTorre,
+  type OperacaoTorreUnificada,
+} from "@/services/operacao/torreOperacaoUnificadaService";
+import {
+  buscarHistoricoPosicoesOperacao,
+  resolverPosicaoPorChaves,
+} from "@/services/operacao/torreGpsService";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 import { formatarDataBR, formatarDataHoraBR } from "@/lib/formatDates";
 import {
@@ -211,6 +221,148 @@ interface EvidenciasOS {
   volumes: VolumeOSRow[];
 }
 
+function montarOperacaoMinimaTorre(
+  chave: string,
+  alocacoesFallback: AlocacaoRow[],
+  osFallback: Record<string, any> | null,
+  alocPrefixedId: string | null,
+): OperacaoTorreUnificada {
+  const principal =
+    alocacoesFallback.find((a) => a.status !== "cancelada" && a.status !== "recusada") ||
+    alocacoesFallback[0] ||
+    null;
+  const enderecosRaw =
+    (principal?.metadata as Record<string, any> | null | undefined)?.enderecos ??
+    osFallback?.enderecos ??
+    [];
+  let listaEnderecos: Record<string, unknown>[] = [];
+  if (Array.isArray(enderecosRaw)) {
+    listaEnderecos = enderecosRaw.filter((e): e is Record<string, unknown> =>
+      Boolean(e) && typeof e === "object",
+    );
+  } else if (typeof enderecosRaw === "string") {
+    try {
+      const parsed = JSON.parse(enderecosRaw);
+      if (Array.isArray(parsed)) {
+        listaEnderecos = parsed.filter((e): e is Record<string, unknown> =>
+          Boolean(e) && typeof e === "object",
+        );
+      }
+    } catch {
+      listaEnderecos = [];
+    }
+  }
+  const txt = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
+  const num = (v: unknown) => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const paradas: PontoComprovanteOS[] = listaEnderecos
+    .map((end, idx) => {
+      const sequencia = num(end.sequencia) ?? idx + 1;
+      const tipoRaw = txt(
+        end.tipo || end.tipo_parada || (idx === 0 ? "coleta" : "entrega"),
+      ).toLowerCase();
+      const tipo = /coleta|retirada|origem/.test(tipoRaw) ? "coleta" : "entrega";
+      const logradouro = txt(end.logradouro || end.endereco);
+      const numero = txt(end.numero);
+      const bairro = txt(end.bairro);
+      const cidade = txt(end.cidade);
+      const uf = txt(end.uf || end.estado);
+      const cep = txt(end.cep);
+      const enderecoCompleto =
+        [logradouro, numero, bairro, cidade, uf].filter(Boolean).join(", ") ||
+        txt(end.endereco) ||
+        "Endereço não informado";
+      return {
+        sequencia,
+        tipo,
+        rotulo: tipo === "coleta" ? "Origem / CD" : `Parada ${sequencia}`,
+        nomeLocal:
+          txt(end.nomeLocal || end.nome_local || end.destinatario || end.cliente_nome) ||
+          null,
+        logradouro,
+        numero,
+        bairro,
+        cidade,
+        uf,
+        cep,
+        enderecoCompleto,
+        statusConcluido: false,
+        statusLabel: "Aguardando",
+        recebedor: txt(end.recebedor || end.destinatario) || null,
+        documentoRecebedor: txt(end.documento_recebedor) || null,
+        parentesco: null,
+        dataHora: txt(end.data_hora || end.data_entrega) || null,
+        observacao: txt(end.observacao || end.ocorrencia) || null,
+        evidencia: [],
+        podId: null,
+        tipoComprovante: null,
+        canhotoFrenteUrl: null,
+        canhotoVersoUrl: null,
+        canhotoFisicoDevolvido: false,
+        canhotoDevolvidoPor: null,
+        canhotoDevolvidoEm: null,
+        latitude: num(end.latitude ?? end.lat),
+        longitude: num(end.longitude ?? end.lng),
+      };
+    })
+    .sort((a, b) => (a.sequencia || 0) - (b.sequencia || 0));
+  const osId = osFallback?.id ? String(osFallback.id) : alocPrefixedId ? null : chave;
+  const alocacaoId = principal?.id || alocPrefixedId || null;
+  return {
+    chave,
+    alocacaoId,
+    osId,
+    codigoAlocacao:
+      principal?.codigo_alocacao ||
+      (chave.toUpperCase().startsWith("ALOC-") ? chave : null),
+    alocacao: (principal as unknown as Record<string, unknown> | null) || null,
+    alocacoes: alocacoesFallback as unknown as Array<Record<string, unknown>>,
+    os: osFallback,
+    prestadorId: principal?.prestador_id || null,
+    prestadorNome:
+      txt((principal as any)?.prestador_nome || osFallback?.prestador_nome) || null,
+    clienteId:
+      principal?.cliente_id ||
+      (typeof osFallback?.cliente_id === "string" ? osFallback.cliente_id : null) ||
+      null,
+    clienteNome:
+      txt((principal as any)?.cliente_nome || osFallback?.cliente_nome) || null,
+    placa:
+      principal?.placa ||
+      txt(osFallback?.placa_alocada || osFallback?.veiculo_placa) ||
+      null,
+    veiculoTipo:
+      principal?.tipo_veiculo ||
+      txt(osFallback?.tipo_veiculo || osFallback?.veiculo_tipo) ||
+      null,
+    dataProgramada:
+      principal?.data_escala ||
+      txt(osFallback?.data_programada || osFallback?.data) ||
+      null,
+    origem: principal?.origem || txt(osFallback?.origem) || null,
+    destino: principal?.destino || txt(osFallback?.destino) || null,
+    status: principal?.status || txt(osFallback?.status) || null,
+    paradas,
+    financeiro: {
+      valorCliente:
+        num(principal?.valor_frete) ??
+        num(osFallback?.valor_cliente) ??
+        num(osFallback?.valor_total),
+      valorPrestador:
+        num(principal?.valor_repasse) ?? num(osFallback?.custo_prestador),
+      pedagio: num(principal?.valor_pedagio) ?? num(osFallback?.pedagio),
+      ajudante: num(principal?.valor_ajudante) ?? num(osFallback?.ajudante),
+      adicional: num(principal?.valor_adicional) ?? num(osFallback?.adicionais),
+      desconto: num(principal?.valor_desconto) ?? num(osFallback?.descontos),
+    },
+    checklistResumo: { total: 0, concluidos: 0 },
+    detalhe: null,
+  };
+}
+
 interface EtapaEvidenciaProps {
   numero: number;
   titulo: string;
@@ -295,6 +447,7 @@ export function DetalhesOperacaoSheet({
   const [loading, setLoading] = useState(false);
   // UPGRADE-REGRAS: receita e margens restritas a admin máximo ("---" para os demais)
   const { podeVerMargem: verReceitaMargem } = usePermissaoFinanceira();
+  const [operacaoUnificada, setOperacaoUnificada] = useState<OperacaoTorreUnificada | null>(null);
   const [alocacoes, setAlocacoes] = useState<AlocacaoRow[]>([]);
   const [pod, setPod] = useState<PODData | null>(null);
   const [tracking, setTracking] = useState<TrackingPosition | null>(null);
@@ -320,43 +473,141 @@ export function DetalhesOperacaoSheet({
   const [salvandoOcorrencia, setSalvandoOcorrencia] = useState(false);
   const [atualizandoOcorrenciaId, setAtualizandoOcorrenciaId] = useState<string | null>(null);
 
-  const alocacaoAtiva = useMemo(
-    () => alocacoes.find(a => a.status !== "cancelada" && a.status !== "recusada") || alocacoes[0] || null,
-    [alocacoes]
-  );
-
   // MISSÃO A25-L — Grupo 2 do mapa (alocação ativa SEM OS):
   // marcadores usam id "aloc-<uuid>". Deriva o uuid real da alocação para
   // resolver o painel por alocacao_id (não existe ordens_servico vinculada).
   const alocSemOSId = osId ? extrairIdAlocacaoDeMarcador(osId) : null;
+  const alocacoesEfetivas = useMemo(() => {
+    const lista = alocacoes.slice();
+    const principal = operacaoUnificada?.alocacao as unknown as AlocacaoRow | null | undefined;
+    if (principal?.id && !lista.some((a) => a.id === principal.id)) {
+      lista.unshift(principal);
+    }
+    return lista;
+  }, [alocacoes, operacaoUnificada]);
+  const alocacaoAtiva = useMemo(
+    () =>
+      alocacoesEfetivas.find((a) => a.status !== "cancelada" && a.status !== "recusada") ||
+      alocacoesEfetivas[0] ||
+      (operacaoUnificada?.alocacao as unknown as AlocacaoRow | null) ||
+      null,
+    [alocacoesEfetivas, operacaoUnificada],
+  );
+  const osIdEfetivo = operacaoUnificada?.osId || (alocSemOSId ? null : osId);
+  const alocacaoIdEfetivo =
+    operacaoUnificada?.alocacaoId || alocacaoAtiva?.id || alocSemOSId || null;
+  const prestadorIdEfetivo = operacaoUnificada?.prestadorId || alocacaoAtiva?.prestador_id || null;
+  const operacaoAtualRef = useRef<{ open: boolean; osId: string | null }>({ open, osId });
+  operacaoAtualRef.current = { open, osId };
+  const unificadaSeqRef = useRef(0);
+
+  function aplicarOperacaoCarregada(unificada: OperacaoTorreUnificada) {
+    setOperacaoUnificada(unificada);
+    const lista = ((unificada.alocacoes || []) as unknown as AlocacaoRow[]).slice();
+    const principal = unificada.alocacao as unknown as AlocacaoRow | null;
+    if (principal?.id && !lista.some((a) => a.id === principal.id)) lista.unshift(principal);
+    setAlocacoes(lista);
+    setOsFull((unificada.os as Record<string, any> | null) || null);
+    if (unificada.detalhe?.comprovante) setComprovanteOS(unificada.detalhe.comprovante);
+  }
+
+  async function carregarOperacaoUnificadaComFallback(alvo: string): Promise<OperacaoTorreUnificada> {
+    try {
+      const unificada = await carregarOperacaoUnificadaTorre(alvo);
+      if (unificada) return unificada;
+    } catch (e) {
+      console.warn("[DetalhesOperacao] Falha ao carregar operação unificada:", e);
+    }
+    const alocPrefixedId = extrairIdAlocacaoDeMarcador(alvo);
+    let query = supabase
+      .from("alocacoes_escala")
+      .select("*")
+      .order("data_escala", { ascending: false });
+    query = alocPrefixedId
+      ? query.eq("id", alocPrefixedId)
+      : query.eq("ordem_servico_id", alvo);
+    const [alocsRes, osRes] = await Promise.all([
+      query,
+      alocPrefixedId
+        ? Promise.resolve({ data: null })
+        : supabase.from("ordens_servico").select("*").eq("id", alvo).maybeSingle(),
+    ]);
+    const alocs = ((alocsRes?.data || []) as unknown as AlocacaoRow[]);
+    const osRow = (osRes?.data as Record<string, any> | null) || null;
+    return montarOperacaoMinimaTorre(alvo, alocs, osRow, alocPrefixedId);
+  }
 
   useEffect(() => {
     if (!open || !osId) return;
+    let ativo = true;
+    const seq = ++unificadaSeqRef.current;
     // Abre sempre na aba "Geral" — evita herdar uma aba de outra operação
-    // e deixa o cabeçalho/conteúdo consistentes na transição.
     setTab("visao-geral");
     setLoading(true);
-    Promise.all([
-      fetchAlocacoes(),
-      fetchOSFull(),
-    ]).finally(() => setLoading(false));
+    setOperacaoUnificada(null);
+    (async () => {
+      try {
+        const unificada = await carregarOperacaoUnificadaComFallback(osId);
+        if (!ativo || seq !== unificadaSeqRef.current) return;
+        if (!operacaoAtualRef.current.open || operacaoAtualRef.current.osId !== osId) return;
+        aplicarOperacaoCarregada(unificada);
+      } catch (e) {
+        console.warn("[DetalhesOperacao] Falha ao carregar operação unificada:", e);
+      } finally {
+        if (ativo && seq === unificadaSeqRef.current) setLoading(false);
+      }
+    })();
+    return () => {
+      ativo = false;
+      unificadaSeqRef.current += 1;
+    };
   }, [open, osId]);
 
   useEffect(() => {
-    if (!alocacaoAtiva) return;
-    Promise.all([
-      fetchPOD(alocacaoAtiva.id),
-      // A25-L: Grupo 2 (sem OS) resolve tracking por alocacao_id; OS normal por os_id
-      alocSemOSId
-        ? obterPosicaoAtualPorAlocacao(alocSemOSId)
-        : obterPosicaoAtual(osId!),
-    ]).then(([_, pos]) => { if (pos) setTracking(pos); });
-  }, [alocacaoAtiva, alocSemOSId, osId]);
+    if (!open || !alocacaoIdEfetivo) return;
+    void fetchPOD(alocacaoIdEfetivo);
+  }, [open, alocacaoIdEfetivo]);
 
   useEffect(() => {
-    if (!alocacaoAtiva) return;
-    fetchComposicao();
-  }, [alocacaoAtiva]);
+    if (!open) return;
+    if (!alocacaoIdEfetivo && !osIdEfetivo && !prestadorIdEfetivo) return;
+    let ativo = true;
+    (async () => {
+      try {
+        const historico = await buscarHistoricoPosicoesOperacao({
+          alocacaoId: alocacaoIdEfetivo,
+          osId: osIdEfetivo,
+          prestadorId: prestadorIdEfetivo,
+          limit: 5,
+        });
+        const atual = resolverPosicaoPorChaves(historico, {
+          alocacaoId: alocacaoIdEfetivo,
+          osId: osIdEfetivo,
+          prestadorId: prestadorIdEfetivo,
+        });
+        if (ativo && atual) setTracking(atual);
+      } catch {
+        // GPS indisponível — mantém o estado atual.
+      }
+      if (!alocacaoIdEfetivo) return;
+      try {
+        const legado = osIdEfetivo
+          ? await obterPosicaoAtual(osIdEfetivo)
+          : await obterPosicaoAtualPorAlocacao(alocacaoIdEfetivo);
+        if (ativo && legado) setTracking((prev) => prev || legado);
+      } catch {
+        // Fallback legado opcional.
+      }
+    })();
+    return () => {
+      ativo = false;
+    };
+  }, [open, alocacaoIdEfetivo, osIdEfetivo, prestadorIdEfetivo]);
+
+  useEffect(() => {
+    if (!alocacaoAtiva && !osIdEfetivo) return;
+    void fetchComposicao();
+  }, [alocacaoAtiva?.id, osIdEfetivo]);
 
   async function fetchAlocacoes() {
     if (!osId) return;
@@ -387,22 +638,22 @@ export function DetalhesOperacaoSheet({
   }
 
   async function fetchComposicao() {
-    if (!osId || alocSemOSId) return;
+    if (!osIdEfetivo) return;
     const { data } = await supabase
       .from("composicao_financeira_os")
       .select("*")
-      .eq("os_id", osId)
+      .eq("os_id", osIdEfetivo)
       .maybeSingle();
     if (data) setComposicao(data as ComposicaoFinanceiraRow);
   }
 
   async function fetchOcorridosOperacao() {
-    if (!osId) return;
+    if (!osIdEfetivo && !alocacaoIdEfetivo) return;
     setOcorridosLoading(true);
     try {
       const lista = await listarOcorrenciasOperacao({
-        osId: alocSemOSId ? null : osId,
-        alocacaoId: alocacaoAtiva?.id || alocSemOSId,
+        osId: osIdEfetivo,
+        alocacaoId: alocacaoIdEfetivo,
       });
       setOcorridosOperacao(lista);
     } finally {
@@ -412,10 +663,11 @@ export function DetalhesOperacaoSheet({
 
   // Marcos de comprovação do App (delivery_proofs + volume_movimentacoes).
   async function fetchEvidencias() {
-    if (!osId) return;
+    if (!osIdEfetivo && !alocacaoIdEfetivo) return;
     setEvidenciasLoading(true);
     try {
-      const alocacaoId = alocacaoAtiva?.id;
+      const alocacaoId = alocacaoIdEfetivo;
+      const osAtual = osIdEfetivo;
 
       // delivery_proofs: tenta por operation_id (sempre existe) e por os_id (se houver).
       const proofsMap = new Map<string, DeliveryProofRow>();
@@ -434,9 +686,9 @@ export function DetalhesOperacaoSheet({
           supabase.from("delivery_proofs").select("*").eq("operation_id", alocacaoId).order("created_at", { ascending: false }),
         );
       }
-      if (!alocSemOSId) {
+      if (osAtual) {
         await coletarProofs(
-          supabase.from("delivery_proofs").select("*").eq("os_id", osId).order("created_at", { ascending: false }),
+          supabase.from("delivery_proofs").select("*").eq("os_id", osAtual).order("created_at", { ascending: false }),
         );
       }
       const proofsRaw = Array.from(proofsMap.values());
@@ -459,15 +711,15 @@ export function DetalhesOperacaoSheet({
       // volume_movimentacoes + os_volumes da OS (só quando há OS real).
       let movimentosRaw: VolumeMovimentoRow[] = [];
       let volumes: VolumeOSRow[] = [];
-      if (!alocSemOSId) {
+      if (osAtual) {
         try {
           const [movRes, volRes] = await Promise.all([
             supabase
               .from("volume_movimentacoes")
               .select("*")
-              .eq("ordem_servico_id", osId)
+              .eq("ordem_servico_id", osAtual)
               .order("registrado_em", { ascending: true }),
-            supabase.from("os_volumes").select("id, status_atual").eq("ordem_servico_id", osId),
+            supabase.from("os_volumes").select("id, status_atual").eq("ordem_servico_id", osAtual),
           ]);
           movimentosRaw = (movRes.data as VolumeMovimentoRow[]) || [];
           volumes = (volRes.data as VolumeOSRow[]) || [];
@@ -490,37 +742,54 @@ export function DetalhesOperacaoSheet({
   // Fonte UNIFICADA de comprovantes (delivery_proofs, rota_paradas, os_historico,
   // alocacoes_escala) — a mesma usada pela tela/PDF de Comprovantes da OS.
   async function fetchComprovanteOS() {
-    if (!osId || alocSemOSId) return;
+    if (!osIdEfetivo) return;
     try {
-      const resumo = await buscarComprovanteOS(osId);
-      setComprovanteOS(resumo);
+      const resumo = await buscarComprovanteOS(osIdEfetivo);
+      if (resumo || !operacaoUnificada?.detalhe?.comprovante) setComprovanteOS(resumo);
     } catch (e) {
       console.warn("[Evidências] Falha ao carregar comprovantes unificados:", e);
     }
   }
 
   useEffect(() => {
-    if (!open || !osId) return;
+    if (!open || (!osId && !operacaoUnificada)) return;
     void fetchEvidencias();
     void fetchComprovanteOS();
     void fetchOcorridosOperacao();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, osId, alocacaoAtiva?.id]);
+  }, [open, osId, osIdEfetivo, alocacaoIdEfetivo, operacaoUnificada?.chave]);
 
   // REALTIME + refresh 5s enquanto o painel está aberto — reflete imediatamente
   // as evidências enviadas pelo App (chegada/coleta/entrega/assinatura).
   useEffect(() => {
-    if (!open || !osId) return;
+    if (!open || (!osId && !operacaoUnificada)) return;
+    const recarregarUnificada = () => {
+      if (!osId) return;
+      const alvo = osId;
+      const seq = ++unificadaSeqRef.current;
+      void (async () => {
+        try {
+          const unificada = await carregarOperacaoUnificadaComFallback(alvo);
+          if (seq !== unificadaSeqRef.current) return;
+          if (!operacaoAtualRef.current.open || operacaoAtualRef.current.osId !== alvo) return;
+          aplicarOperacaoCarregada(unificada);
+        } catch (e) {
+          console.warn("[DetalhesOperacao] Falha ao atualizar operação unificada:", e);
+        }
+      })();
+    };
     const recarregar = () => {
       void fetchEvidencias();
       void fetchComprovanteOS();
+      recarregarUnificada();
     };
     const recarregarOcorridos = () => {
       void fetchOcorridosOperacao();
     };
+    const canalKey = alocacaoIdEfetivo || osIdEfetivo || osId || "operacao";
     const canais = [
       supabase
-        .channel(`detalhes-evidencias-${osId}`)
+        .channel(`detalhes-evidencias-${canalKey}`)
         .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs" }, recarregar)
         .on("postgres_changes", { event: "*", schema: "public", table: "rota_paradas" }, recarregar)
         .on("postgres_changes", { event: "*", schema: "public", table: "os_historico" }, recarregar)
@@ -529,16 +798,16 @@ export function DetalhesOperacaoSheet({
         .subscribe(),
       // Canal isolado para os_evidencias (tabela opcional) — não derruba o principal.
       supabase
-        .channel(`detalhes-evidencias-osev-${osId}`)
+        .channel(`detalhes-evidencias-osev-${canalKey}`)
         .on("postgres_changes", { event: "*", schema: "public", table: "os_evidencias" }, recarregar)
         .subscribe(),
       supabase
-        .channel(`detalhes-ocorridos-${osId}`)
+        .channel(`detalhes-ocorridos-${canalKey}`)
         .on("postgres_changes", { event: "*", schema: "public", table: "ocorrencias" }, recarregarOcorridos)
         .subscribe(),
       // Tabela opcional do App: canal separado para não derrubar os demais.
       supabase
-        .channel(`detalhes-parada-ocorridas-${osId}`)
+        .channel(`detalhes-parada-ocorridas-${canalKey}`)
         .on("postgres_changes", { event: "*", schema: "public", table: "parada_ocorrencias" }, recarregarOcorridos)
         .subscribe(),
     ];
@@ -547,25 +816,21 @@ export function DetalhesOperacaoSheet({
     return () => {
       clearInterval(interval);
       clearInterval(intervalOcorridos);
+      unificadaSeqRef.current += 1;
       canais.forEach((c) => supabase.removeChannel(c));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, osId, alocacaoAtiva?.id]);
+  }, [open, osId, osIdEfetivo, alocacaoIdEfetivo, operacaoUnificada?.chave]);
 
   const liveTracking = useMemo(() => {
-    if (!osId) return null;
-    // A25-L: Grupo 2 (alocação sem OS) — trackingPositions é indexado por alocacao_id
-    if (alocSemOSId) {
-      const fromMap = Object.values(trackingPositions).find(
-        p => p.alocacao_id === alocSemOSId
-      );
-      return fromMap || tracking;
-    }
-    const fromMap = Object.values(trackingPositions).find(
-      p => p.os_id === osId && p.alocacao_id
-    );
+    if (!osIdEfetivo && !alocacaoIdEfetivo && !prestadorIdEfetivo) return tracking;
+    const fromMap = resolverPosicaoPorChaves(Object.values(trackingPositions), {
+      alocacaoId: alocacaoIdEfetivo,
+      osId: osIdEfetivo,
+      prestadorId: prestadorIdEfetivo,
+    });
     return fromMap || tracking;
-  }, [trackingPositions, tracking, osId, alocSemOSId]);
+  }, [trackingPositions, tracking, osIdEfetivo, alocacaoIdEfetivo, prestadorIdEfetivo]);
 
   const osForm = useMemo(() => {
     if (osFull) {
@@ -652,11 +917,18 @@ export function DetalhesOperacaoSheet({
 
   const pendenciasCount = pendenciaFields.filter(p => !p.ok).length;
   const pendenciasResolvidas = pendenciaFields.length - pendenciasCount;
+  const checklistTotal = operacaoUnificada?.checklistResumo?.total || pendenciaFields.length;
+  const checklistConcluidos = operacaoUnificada?.checklistResumo?.total
+    ? operacaoUnificada.checklistResumo.concluidos
+    : pendenciasResolvidas;
 
   const isAtrasada = selectedOSData?.previsaoTermino
     ? new Date(selectedOSData.previsaoTermino).getTime() < Date.now()
     : false;
-  const isConcluida = selectedOSData?.status === "finalizada" || selectedOSData?.status === "concluida";
+  const isConcluida =
+    selectedOSData?.status === "finalizada" ||
+    selectedOSData?.status === "concluida" ||
+    ["concluida", "finalizada", "faturada", "encerrada"].includes(String(alocacaoAtiva?.status || "").toLowerCase());
 
   const gpsBadgeInfo = useMemo(() => {
     if (!liveTracking) return null;
@@ -753,7 +1025,7 @@ export function DetalhesOperacaoSheet({
   const querRastreio = useMemo(() => paradaQuerRastreio(paradaRastreio), [paradaRastreio]);
 
   useEffect(() => {
-    if (!osId) {
+    if (!osIdEfetivo) {
       setUltimoRastreio(null);
       setClienteWhatsappRastreio(null);
       setResultadoRastreio(null);
@@ -761,11 +1033,15 @@ export function DetalhesOperacaoSheet({
     }
     let ativo = true;
     setResultadoRastreio(null);
-    buscarUltimoEnvioRastreio(osId).then((r) => {
+    buscarUltimoEnvioRastreio(osIdEfetivo).then((r) => {
       if (ativo) setUltimoRastreio(r);
     });
 
-    const clienteId = String((osFull as Record<string, unknown> | null)?.["cliente"] ?? "").trim();
+    const clienteId = String(
+      operacaoUnificada?.clienteId ||
+      (osFull as Record<string, unknown> | null)?.["cliente"] ||
+      "",
+    ).trim();
     const uuidValido =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clienteId);
     if (uuidValido) {
@@ -783,10 +1059,10 @@ export function DetalhesOperacaoSheet({
       setClienteWhatsappRastreio(null);
     }
     return () => { ativo = false; };
-  }, [osId, osFull]);
+  }, [osIdEfetivo, osFull, operacaoUnificada?.clienteId]);
 
   const testarRastreioWhatsApp = async () => {
-    if (!osId) return;
+    if (!osIdEfetivo) return;
     if (!telefoneRastreio) {
       toast.error("Nenhum telefone de WhatsApp disponível para esta OS.");
       return;
@@ -801,7 +1077,7 @@ export function DetalhesOperacaoSheet({
         ? [paradaRastreio["bairro"], paradaRastreio["cidade"]].filter(Boolean).join(", ")
         : null;
       const res = await dispararRastreioWhatsApp({
-        osId,
+        osId: osIdEfetivo,
         marco: "teste",
         telefone: telefoneRastreio,
         numeroOS: numeroOS ? String(numeroOS) : null,
@@ -907,6 +1183,7 @@ export function DetalhesOperacaoSheet({
   );
 
   const tituloOperacao =
+    operacaoUnificada?.codigoAlocacao ||
     alocacaoAtiva?.codigo_alocacao ||
     selectedActionItem?.os ||
     osForm?.numero ||
@@ -914,10 +1191,22 @@ export function DetalhesOperacaoSheet({
     "Operação sem código";
 
   const numeroOsVinculada =
+    operacaoUnificada?.os?.numero ||
     osForm?.numero ||
     (osFull as Record<string, unknown> | null)?.["numero"] ||
     selectedActionItem?.os ||
     null;
+  const nomeClienteExibicao =
+    operacaoUnificada?.clienteNome ||
+    selectedActionItem?.cliente ||
+    osForm?.cliente ||
+    (alocacaoAtiva?.metadata as any)?.app_motorista?.cliente_nome ||
+    "—";
+  const nomePrestadorExibicao =
+    operacaoUnificada?.prestadorNome ||
+    (selectedActionItem?.prestador && selectedActionItem.prestador !== "—" ? selectedActionItem.prestador : null) ||
+    resolverPrestador?.(alocacaoAtiva?.prestador_id) ||
+    "—";
 
   const abrirInformarProblema = () => {
     setNovaOcorrencia({ tipo: "", descricao: "", severidade: "alta" });
@@ -933,24 +1222,22 @@ export function DetalhesOperacaoSheet({
     try {
       const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const clienteRaw = String(
+        operacaoUnificada?.clienteId ||
         (osFull as Record<string, unknown> | null)?.["cliente_id"] ||
         (osFull as Record<string, unknown> | null)?.["cliente"] ||
         (osForm as Record<string, unknown> | null)?.["clienteId"] ||
         alocacaoAtiva?.cliente_id ||
         "",
       ).trim();
-      const prestadorIdRaw = String(alocacaoAtiva?.prestador_id || "").trim();
-      const prestadorNome =
-        selectedActionItem?.prestador && selectedActionItem.prestador !== "—"
-          ? selectedActionItem.prestador
-          : resolverPrestador?.(alocacaoAtiva?.prestador_id);
+      const prestadorIdRaw = String(prestadorIdEfetivo || alocacaoAtiva?.prestador_id || "").trim();
+      const prestadorNome = nomePrestadorExibicao !== "—" ? nomePrestadorExibicao : null;
       const res = await criarOcorrenciaTorre({
-        osId: alocSemOSId ? null : osId,
-        alocacaoId: alocacaoAtiva?.id || alocSemOSId,
+        osId: osIdEfetivo,
+        alocacaoId: alocacaoIdEfetivo,
         prestadorId: uuidRe.test(prestadorIdRaw) ? prestadorIdRaw : null,
-        prestadorNome: prestadorNome && prestadorNome !== "—" ? prestadorNome : null,
+        prestadorNome,
         clienteId: uuidRe.test(clienteRaw) ? clienteRaw : null,
-        codigoAlocacao: alocacaoAtiva?.codigo_alocacao || null,
+        codigoAlocacao: operacaoUnificada?.codigoAlocacao || alocacaoAtiva?.codigo_alocacao || null,
         osNumero: numeroOsVinculada ? String(numeroOsVinculada) : null,
         tipo: novaOcorrencia.tipo,
         descricao: novaOcorrencia.descricao.trim(),
@@ -1025,24 +1312,13 @@ export function DetalhesOperacaoSheet({
                   )}
                 </div>
                 <DialogDescription className="text-xs flex items-center gap-2 flex-wrap">
-                  <span>
-                    {selectedActionItem?.cliente ||
-                      osForm?.cliente ||
-                      (alocacaoAtiva?.metadata as any)?.app_motorista?.cliente_nome ||
-                      "—"}
-                  </span>
-                  {(() => {
-                    const prestadorNome = selectedActionItem?.prestador && selectedActionItem.prestador !== "—"
-                      ? selectedActionItem.prestador
-                      : resolverPrestador?.(alocacaoAtiva?.prestador_id);
-                    if (!prestadorNome || prestadorNome === "—") return null;
-                    return (
-                      <>
-                        <span className="text-muted-foreground/40">•</span>
-                        <span>{prestadorNome}</span>
-                      </>
-                    );
-                  })()}
+                  <span>{nomeClienteExibicao}</span>
+                  {nomePrestadorExibicao !== "—" && (
+                    <>
+                      <span className="text-muted-foreground/40">•</span>
+                      <span>{nomePrestadorExibicao}</span>
+                    </>
+                  )}
                   {alocacaoAtiva?.placa && (
                     <>
                       <span className="text-muted-foreground/40">•</span>
@@ -1140,7 +1416,7 @@ export function DetalhesOperacaoSheet({
                     <SectionDivider title="Resumo Executivo" />
                     <div className="grid grid-cols-3 gap-2 mb-3">
                       <div className="bg-muted/10 rounded-lg p-2.5 text-center">
-                        <p className="text-xl font-black text-foreground tabular-nums">{pendenciasResolvidas}/{pendenciaFields.length}</p>
+                        <p className="text-xl font-black text-foreground tabular-nums">{checklistConcluidos}/{checklistTotal}</p>
                         <p className="text-[9px] uppercase tracking-wider text-muted-foreground">Checklist</p>
                       </div>
                       <div className="bg-muted/10 rounded-lg p-2.5 text-center">
@@ -1154,22 +1430,41 @@ export function DetalhesOperacaoSheet({
                         <p className="text-[9px] uppercase tracking-wider text-muted-foreground">GPS</p>
                       </div>
                     </div>
-                    {pendenciaFields.length > 0 && (
+                    {checklistTotal > 0 && (
                       <div className="px-1">
                         <div className="flex items-center justify-between text-[10px] text-muted-foreground mb-1">
                           <span>Itens de conformidade</span>
                           <span className="font-semibold text-foreground tabular-nums">
-                            {Math.round((pendenciasResolvidas / pendenciaFields.length) * 100)}%
+                            {Math.round((checklistConcluidos / checklistTotal) * 100)}%
                           </span>
                         </div>
-                        <Progress value={(pendenciasResolvidas / pendenciaFields.length) * 100} className="h-2" />
+                        <Progress value={(checklistConcluidos / checklistTotal) * 100} className="h-2" />
                       </div>
                     )}
+                    {operacaoUnificada?.detalhe?.checklist?.length ? (
+                      <div className="mt-3 space-y-1.5">
+                        {operacaoUnificada.detalhe.checklist.map((item) => (
+                          <div key={item.id || item.titulo} className="flex items-center gap-2 text-xs">
+                            {item.concluido ? (
+                              <CheckCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            )}
+                            <span className={item.concluido ? "text-muted-foreground" : "text-foreground font-medium"}>
+                              {item.titulo || item.etapa}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
 
                   <div>
                     <SectionDivider title="Status da Operação" />
-                    <InfoRow icon={<Package className="w-4 h-4" />} label="OS" value={tituloOperacao} />
+                    <InfoRow icon={<Package className="w-4 h-4" />} label="Código da Operação" value={tituloOperacao} />
+                    {numeroOsVinculada && String(numeroOsVinculada) !== tituloOperacao && (
+                      <InfoRow icon={<FileText className="w-4 h-4" />} label="OS Vinculada" value={String(numeroOsVinculada)} />
+                    )}
                     <InfoRow icon={<Gauge className="w-4 h-4" />} label="Status Operacional" value={statusExibicao.label} />
                     {alocacaoAtiva && (
                       <InfoRow icon={<CheckCircle className="w-4 h-4" />} label="Status Programação" value={obterLabelStatus(alocacaoAtiva.status)} />
@@ -1186,14 +1481,14 @@ export function DetalhesOperacaoSheet({
 
                   <div>
                     <SectionDivider title="Prestador e Veículo" />
-                    <InfoRow icon={<User className="w-4 h-4" />} label="Prestador" value={selectedActionItem?.prestador || resolverPrestador?.(alocacaoAtiva?.prestador_id) || "—"} />
-                    <InfoRow icon={<Truck className="w-4 h-4" />} label="Tipo de Veículo" value={alocacaoAtiva?.tipo_veiculo || osForm?.veiculoTipo || "—"} />
-                    <InfoRow icon={<Hash className="w-4 h-4" />} label="Placa" value={alocacaoAtiva?.placa || "—"} />
+                    <InfoRow icon={<User className="w-4 h-4" />} label="Prestador" value={nomePrestadorExibicao} />
+                    <InfoRow icon={<Truck className="w-4 h-4" />} label="Tipo de Veículo" value={operacaoUnificada?.veiculoTipo || alocacaoAtiva?.tipo_veiculo || osForm?.veiculoTipo || "—"} />
+                    <InfoRow icon={<Hash className="w-4 h-4" />} label="Placa" value={operacaoUnificada?.placa || alocacaoAtiva?.placa || "—"} />
                   </div>
 
                   <div>
                     <SectionDivider title="Datas" />
-                    <InfoRow icon={<Calendar className="w-4 h-4" />} label="Data Programada" value={fmtDataShort(osForm?.dataProgramada)} />
+                    <InfoRow icon={<Calendar className="w-4 h-4" />} label="Data Programada" value={fmtDataShort(operacaoUnificada?.dataProgramada || osForm?.dataProgramada)} />
                     <InfoRow icon={<Calendar className="w-4 h-4" />} label="Início Real" value={alocacaoAtiva?.horario_inicio_real ? fmtData(alocacaoAtiva.horario_inicio_real) : "Não iniciado"} />
                     <InfoRow icon={<Calendar className="w-4 h-4" />} label="Fim Real" value={alocacaoAtiva?.horario_fim_real ? fmtData(alocacaoAtiva.horario_fim_real) : "—"} />
                     <InfoRow icon={<Gauge className="w-4 h-4" />} label="KM Previsto" value={alocacaoAtiva?.km_previstos != null ? `${alocacaoAtiva.km_previstos} km` : "—"} mono />
@@ -1232,8 +1527,8 @@ export function DetalhesOperacaoSheet({
                 <TabsContent value="detalhes" className="mt-0 space-y-5">
                   <div>
                     <SectionDivider title="Origem e Destino" />
-                    <InfoRow icon={<MapPin className="w-4 h-4" />} label="Origem" value={alocacaoAtiva?.origem || osForm?.unidade || "—"} />
-                    <InfoRow icon={<MapPin className="w-4 h-4" />} label="Destino" value={alocacaoAtiva?.destino || "—"} />
+                    <InfoRow icon={<MapPin className="w-4 h-4" />} label="Origem" value={operacaoUnificada?.origem || alocacaoAtiva?.origem || osForm?.unidade || "—"} />
+                    <InfoRow icon={<MapPin className="w-4 h-4" />} label="Destino" value={operacaoUnificada?.destino || alocacaoAtiva?.destino || "—"} />
                   </div>
 
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
@@ -1269,7 +1564,7 @@ export function DetalhesOperacaoSheet({
                     )}
                   </div>
 
-                  {enderecosOS.length > 0 && (
+                  {enderecosOS.length > 0 ? (
                     <div>
                       <SectionDivider title={`Endereços (${enderecosOS.length})`} />
                       <div className="space-y-2">
@@ -1298,7 +1593,32 @@ export function DetalhesOperacaoSheet({
                         ))}
                       </div>
                     </div>
-                  )}
+                  ) : (operacaoUnificada?.paradas?.length || 0) > 0 ? (
+                    <div>
+                      <SectionDivider title={`Paradas da Operação (${operacaoUnificada?.paradas.length})`} />
+                      <div className="space-y-2">
+                        {(operacaoUnificada?.paradas || []).map((p, i) => (
+                          <Card key={`${p.sequencia}-${i}`} className="bg-muted/10 border-border/30">
+                            <CardContent className="p-3">
+                              <div className="flex items-center gap-2 mb-1 flex-wrap">
+                                <Badge variant="outline" className="text-[10px]">
+                                  {p.tipo === "coleta" ? "Origem / CD" : `Parada ${p.sequencia || i + 1}`}
+                                </Badge>
+                                <span className="text-xs font-semibold">{p.nomeLocal || p.rotulo || "—"}</span>
+                                {p.numeroNota && <Badge variant="outline" className="text-[9px] font-mono">NF {p.numeroNota}</Badge>}
+                                {p.numeroPedido && <Badge variant="outline" className="text-[9px] font-mono">Pedido {p.numeroPedido}</Badge>}
+                              </div>
+                              <p className="text-[11px] text-muted-foreground">{p.enderecoCompleto || "Endereço não informado"}</p>
+                              {p.cep && <p className="text-[10px] text-muted-foreground mt-0.5">CEP: {p.cep}</p>}
+                              {p.recebedor && <p className="text-[10px] text-muted-foreground">Destinatário: {p.recebedor}</p>}
+                              {p.dataHoraChegada && <p className="text-[10px] text-muted-foreground">Chegada: {fmtData(p.dataHoraChegada)}</p>}
+                              {p.statusLabel && <p className="text-[10px] text-muted-foreground">Status: {p.statusLabel}</p>}
+                            </CardContent>
+                          </Card>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
 
                   <div>
                     <SectionDivider title="Carga" />
@@ -1330,11 +1650,48 @@ export function DetalhesOperacaoSheet({
 
                 {/* TAB 3 — ALOCAÇÕES / ESCALA */}
                 <TabsContent value="alocacao" className="mt-0 space-y-5">
-                  {!alocSemOSId && <AlcanceRedeCard osId={osId} />}
-                  {alocacoes.length === 0 ? (
-                    <EmptyState message="Nenhuma alocação encontrada para esta OS" />
+                  {osIdEfetivo && <AlcanceRedeCard osId={osIdEfetivo} />}
+                  {operacaoUnificada?.os && (
+                    <Card className="border-indigo-200 bg-indigo-50/40">
+                      <CardContent className="p-4 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-indigo-900">
+                              OS Vinculada {String(operacaoUnificada.os.numero || numeroOsVinculada || "—")}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              {operacaoUnificada.clienteNome || "—"} • {operacaoUnificada.origem || "—"} → {operacaoUnificada.destino || "—"}
+                            </p>
+                          </div>
+                          <Badge variant="outline" className="text-[10px] font-mono">
+                            ID {String(operacaoUnificada.osId || "—").slice(0, 8)}
+                          </Badge>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                          <div>
+                            <p className="text-[10px] uppercase text-muted-foreground">Data Programada</p>
+                            <p className="font-medium">{fmtDataShort(operacaoUnificada.dataProgramada)}</p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] uppercase text-muted-foreground">Veículo</p>
+                            <p className="font-medium">{operacaoUnificada.veiculoTipo || "—"} / {operacaoUnificada.placa || "—"}</p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] uppercase text-muted-foreground">Prestador</p>
+                            <p className="font-medium truncate">{operacaoUnificada.prestadorNome || "—"}</p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] uppercase text-muted-foreground">Status</p>
+                            <p className="font-medium">{operacaoUnificada.status || "—"}</p>
+                          </div>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+                  {alocacoesEfetivas.length === 0 ? (
+                    <EmptyState message="Nenhuma alocação vinculada encontrada" />
                   ) : (
-                    alocacoes.map((a) => (
+                    alocacoesEfetivas.map((a) => (
                       <Card key={a.id} className="bg-muted/10 border-border/30">
                         <CardContent className="p-4 space-y-3">
                           <div className="flex items-center justify-between">
@@ -1460,120 +1817,7 @@ export function DetalhesOperacaoSheet({
 
                 {/* TAB 5 — EVIDÊNCIAS (Comprovação Operacional — Marcos do App) */}
                 <TabsContent value="evidencias" className="mt-0 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold">Comprovação Operacional</p>
-                      <p className="text-[11px] text-muted-foreground">
-                        Fonte unificada (delivery_proofs · rota_paradas · os_historico · alocacoes_escala) — atualiza em tempo real conforme o App envia.
-                      </p>
-                    </div>
-                    {evidenciasLoading && <Loader2 className="w-4 h-4 animate-spin text-indigo-500 shrink-0" />}
-                  </div>
-
-                  {/* 1. Chegada na Coleta */}
-                  <EtapaEvidencia
-                    numero={1}
-                    titulo="Chegada na Coleta"
-                    descricao="Foto de chegada, horário e coordenadas GPS."
-                    concluida={!!chegadaEvidencia || !!coletaPontoUnificado?.statusConcluido || fotosColetaChegada.length > 0}
-                    horario={coletaPontoUnificado?.dataHora ?? chegadaEvidencia?.registrado_em}
-                    coords={
-                      chegadaEvidencia
-                        ? { lat: chegadaEvidencia.latitude, lng: chegadaEvidencia.longitude }
-                        : null
-                    }
-                    fotos={
-                      fotosColetaChegada.length > 0
-                        ? fotosColetaChegada
-                        : chegadaEvidencia?.foto_resolvida
-                          ? [{ url: chegadaEvidencia.foto_resolvida, label: "Foto de chegada" }]
-                          : []
-                    }
-                  />
-
-                  {/* 2. Material Retirado / Conferência */}
-                  <EtapaEvidencia
-                    numero={2}
-                    titulo="Material Retirado / Conferência"
-                    descricao="Foto da carga retirada e resumo de volumes conferidos."
-                    concluida={!!retiradaEvidencia || volumesResumo.total > 0 || fotosColetaRetirada.length > 0}
-                    horario={coletaPontoUnificado?.dataHora ?? retiradaEvidencia?.registrado_em}
-                    detalhes={[
-                      { label: "Volumes conferidos", value: `${volumesResumo.conferidos} de ${volumesResumo.total}` },
-                    ]}
-                    fotos={
-                      fotosColetaRetirada.length > 0
-                        ? fotosColetaRetirada
-                        : retiradaEvidencia?.foto_resolvida
-                          ? [{ url: retiradaEvidencia.foto_resolvida, label: "Foto da carga retirada" }]
-                          : []
-                    }
-                  />
-
-                  {/* 3. Entrega e Recebimento */}
-                  <EtapaEvidencia
-                    numero={3}
-                    titulo="Entrega e Recebimento"
-                    descricao="Foto de chegada, foto da entrega/canhoto, assinatura digital e recebedor."
-                    concluida={!!entregaEvidencia || !!entregaPontoUnificado?.statusConcluido}
-                    horario={entregaPontoUnificado?.dataHora ?? entregaEvidencia?.quando}
-                    coords={entregaEvidencia?.coords}
-                    detalhes={
-                      entregaPontoUnificado || entregaEvidencia
-                        ? [
-                            { label: "Recebedor", value: entregaPontoUnificado?.recebedor || entregaEvidencia?.recebedor || "—" },
-                            { label: "Documento", value: entregaPontoUnificado?.documentoRecebedor || entregaEvidencia?.documento || "—" },
-                            { label: "PIN", value: entregaEvidencia?.pin || "—" },
-                            { label: "Status", value: entregaPontoUnificado?.statusLabel || entregaEvidencia?.status || "—" },
-                          ]
-                        : []
-                    }
-                    fotos={
-                      entregaPontoUnificado && entregaPontoUnificado.evidencia.length > 0
-                        ? entregaPontoUnificado.evidencia
-                        : entregaEvidencia
-                          ? [
-                              { url: entregaEvidencia.foto || "", label: "Foto da entrega" },
-                              { url: entregaEvidencia.canhoto || "", label: "Canhoto" },
-                              { url: entregaEvidencia.assinatura || "", label: "Assinatura" },
-                            ]
-                          : []
-                    }
-                  />
-
-                  {/* 4. Ocorrências / Devolução (se houver) */}
-                  {(ocorrenciasEvidencia.movs.length > 0 ||
-                    ocorrenciasEvidencia.proofs.length > 0 ||
-                    !!ocorrenciaAtiva) && (
-                    <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
-                      <div className="flex items-center gap-2">
-                        <span className="h-6 w-6 rounded-full flex items-center justify-center text-[11px] font-bold bg-rose-500 text-white">4</span>
-                        <p className="text-sm font-semibold">Ocorrências / Devolução</p>
-                        <Badge className="ml-auto text-[9px] bg-rose-500 text-white">Registrado</Badge>
-                      </div>
-                      <div className="mt-2 space-y-1.5">
-                        {ocorrenciasEvidencia.movs.map((m) => (
-                          <p key={m.id} className="text-[11px] text-rose-800">
-                            <span className="font-semibold uppercase">{m.tipo_evento.replace(/_/g, " ")}</span>
-                            {m.registrado_em ? ` · ${dataHoraCurta(m.registrado_em)}` : ""}
-                            {m.observacao ? ` — ${m.observacao}` : ""}
-                          </p>
-                        ))}
-                        {ocorrenciasEvidencia.proofs.map((p) => (
-                          <p key={p.id} className="text-[11px] text-rose-800">
-                            <span className="font-semibold uppercase">{String(p.status || "ocorrência").replace(/_/g, " ")}</span>
-                            {p.observation ? ` — ${p.observation}` : ""}
-                          </p>
-                        ))}
-                        {ocorrenciaAtiva && (
-                          <p className="text-[11px] text-rose-800">
-                            <span className="font-semibold uppercase">{(ocorrenciaAtiva as any).tipo || "Ocorrência"}</span>
-                            {(ocorrenciaAtiva as any).descricao ? ` — ${(ocorrenciaAtiva as any).descricao}` : ""}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                  <EvidenciasOperacaoTab operacao={operacaoUnificada} loading={evidenciasLoading} />
                 </TabsContent>
 
                 {/* TAB 6 — OCORRIDOS */}
@@ -1706,19 +1950,23 @@ export function DetalhesOperacaoSheet({
 
                 {/* TAB 6.1 — GEOFENCING (exceções + alertas da OS) */}
                 <TabsContent value="geofencing" className="mt-0">
-                  <GeofenceAlertasPanel osId={alocSemOSId ? null : osId} compact />
+                  <GeofencingOperacaoMap
+                    operacao={operacaoUnificada}
+                    liveTracking={liveTracking}
+                    trackingPositions={trackingPositions}
+                  />
                 </TabsContent>
 
                 {/* TAB 7 — FINANCEIRO */}
                 <TabsContent value="financeiro" className="mt-0 space-y-5">
                   <div>
                     <SectionDivider title="Valores da Operação" />
-                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Valor Cliente (Frete)" value={verReceitaMargem ? fmtFin(osForm?.valorCliente) : "---"} mono />
-                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Valor Prestador (Repasse)" value={fmtFin(alocacaoAtiva?.valor_repasse)} mono />
-                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Pedágio" value={fmtFin(alocacaoAtiva?.valor_pedagio)} mono />
-                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Ajudante" value={fmtFin(alocacaoAtiva?.valor_ajudante)} mono />
-                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Adicional" value={fmtFin(alocacaoAtiva?.valor_adicional)} mono />
-                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Desconto" value={fmtFin(alocacaoAtiva?.valor_desconto)} mono />
+                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Valor Cliente (Frete)" value={verReceitaMargem ? fmtFin(osForm?.valorCliente ?? operacaoUnificada?.financeiro?.valorCliente) : "---"} mono />
+                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Valor Prestador (Repasse)" value={fmtFin(alocacaoAtiva?.valor_repasse ?? operacaoUnificada?.financeiro?.valorPrestador)} mono />
+                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Pedágio" value={fmtFin(alocacaoAtiva?.valor_pedagio ?? operacaoUnificada?.financeiro?.pedagio)} mono />
+                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Ajudante" value={fmtFin(alocacaoAtiva?.valor_ajudante ?? operacaoUnificada?.financeiro?.ajudante)} mono />
+                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Adicional" value={fmtFin(alocacaoAtiva?.valor_adicional ?? operacaoUnificada?.financeiro?.adicional)} mono />
+                    <InfoRow icon={<DollarSign className="w-4 h-4" />} label="Desconto" value={fmtFin(alocacaoAtiva?.valor_desconto ?? operacaoUnificada?.financeiro?.desconto)} mono />
                   </div>
 
                   {composicao && (
@@ -1789,24 +2037,19 @@ export function DetalhesOperacaoSheet({
                 </TabsContent>
                 {/* TAB 9 — MENSAGENS (Chat Operacional A22) */}
                 <TabsContent value="mensagens" className="mt-0 h-full">
-                  {alocacaoAtiva ? (
+                  {alocacaoIdEfetivo ? (
                     <ChatOperacaoPanel
-                      alocacaoId={alocacaoAtiva.id}
-                      prestadorNome={
-                        resolverPrestador?.(alocacaoAtiva.prestador_id) ||
-                        selectedActionItem?.prestador ||
-                        "Motorista"
-                      }
+                      alocacaoId={alocacaoIdEfetivo}
+                      prestadorNome={nomePrestadorExibicao !== "—" ? nomePrestadorExibicao : "Motorista"}
                       osNumero={
-                        alocacaoAtiva?.codigo_alocacao ||
+                        tituloOperacao ||
                         selectedActionItem?.os ||
-                        osForm?.numero ||
-                        (osFull as any)?.numero ||
+                        numeroOsVinculada ||
                         undefined
                       }
                     />
                   ) : (
-                    <EmptyState message="Nenhuma alocação vinculada para abrir o chat da operação" />
+                    <EmptyState message="Chat operacional indisponível para esta operação" />
                   )}
                 </TabsContent>
               </div>

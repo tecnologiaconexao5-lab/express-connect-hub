@@ -255,6 +255,7 @@ async function enriquecer(
 
 export interface FiltrosGeofence {
   osId?: string | null;
+  alocacaoId?: string | null;
   status?: OperacaoAlertaStatus[];
   incluirResolvidos?: boolean;
   limit?: number;
@@ -275,7 +276,13 @@ export async function listarAlertasGeofence(
     .order("created_at", { ascending: false })
     .limit(filtros.limit ?? 100);
 
-  if (filtros.osId) query = query.eq("os_id", filtros.osId);
+  if (filtros.osId && filtros.alocacaoId) {
+    query = query.or(`os_id.eq.${filtros.osId},alocacao_id.eq.${filtros.alocacaoId}`);
+  } else if (filtros.osId) {
+    query = query.eq("os_id", filtros.osId);
+  } else if (filtros.alocacaoId) {
+    query = query.eq("alocacao_id", filtros.alocacaoId);
+  }
 
   const { data, error } = await query;
   if (error) {
@@ -286,7 +293,7 @@ export async function listarAlertasGeofence(
 }
 
 export async function listarAutorizacoesPendentes(
-  filtros: Pick<FiltrosGeofence, "osId" | "limit"> = {},
+  filtros: Pick<FiltrosGeofence, "osId" | "alocacaoId" | "limit"> = {},
 ): Promise<GeofenceAutorizacao[]> {
   let query = supabase
     .from(AUTORIZACOES_TABLE)
@@ -295,7 +302,13 @@ export async function listarAutorizacoesPendentes(
     .order("solicitado_em", { ascending: false })
     .limit(filtros.limit ?? 100);
 
-  if (filtros.osId) query = query.eq("os_id", filtros.osId);
+  if (filtros.osId && filtros.alocacaoId) {
+    query = query.or(`os_id.eq.${filtros.osId},alocacao_id.eq.${filtros.alocacaoId}`);
+  } else if (filtros.osId) {
+    query = query.eq("os_id", filtros.osId);
+  } else if (filtros.alocacaoId) {
+    query = query.eq("alocacao_id", filtros.alocacaoId);
+  }
 
   const { data, error } = await query;
   if (error) {
@@ -310,7 +323,11 @@ export async function carregarPainelGeofence(
 ): Promise<{ alertas: OperacaoAlerta[]; autorizacoes: GeofenceAutorizacao[] }> {
   const [alertas, autorizacoes] = await Promise.all([
     listarAlertasGeofence(filtros),
-    listarAutorizacoesPendentes({ osId: filtros.osId, limit: filtros.limit }),
+    listarAutorizacoesPendentes({
+      osId: filtros.osId,
+      alocacaoId: filtros.alocacaoId,
+      limit: filtros.limit,
+    }),
   ]);
   return enriquecer(alertas, autorizacoes);
 }

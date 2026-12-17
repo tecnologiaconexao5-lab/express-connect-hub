@@ -44,6 +44,8 @@ import { acionarGeofenceWatchdog } from "@/services/operacao/geofenceNotificacao
 interface GeofenceAlertasPanelProps {
   /** Quando informado, restringe os alertas/exceções à OS. */
   osId?: string | null;
+  /** Quando informado, restringe também pela alocação (operações sem OS). */
+  alocacaoId?: string | null;
   /** Modo compacto para uso dentro de sheets. */
   compact?: boolean;
   /** Abre o painel operacional da OS ao clicar. */
@@ -94,7 +96,7 @@ interface DecisaoPendente {
   resumo: string;
 }
 
-export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: GeofenceAlertasPanelProps) {
+export function GeofenceAlertasPanel({ osId, alocacaoId, compact, onOpenOS, onData }: GeofenceAlertasPanelProps) {
   const [alertas, setAlertas] = useState<OperacaoAlerta[]>([]);
   const [autorizacoes, setAutorizacoes] = useState<GeofenceAutorizacao[]>([]);
   const [loading, setLoading] = useState(true);
@@ -106,7 +108,10 @@ export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: Geofen
 
   const carregar = useCallback(async () => {
     try {
-      const data = await carregarPainelGeofence({ osId: osId ?? undefined });
+      const data = await carregarPainelGeofence({
+        osId: osId ?? undefined,
+        alocacaoId: alocacaoId ?? undefined,
+      });
       if (!montadoRef.current) return;
       setAlertas(data.alertas);
       setAutorizacoes(data.autorizacoes);
@@ -116,7 +121,7 @@ export function GeofenceAlertasPanel({ osId, compact, onOpenOS, onData }: Geofen
     } finally {
       if (montadoRef.current) setLoading(false);
     }
-  }, [osId, onData]);
+  }, [osId, alocacaoId, onData]);
 
   useEffect(() => {
     montadoRef.current = true;

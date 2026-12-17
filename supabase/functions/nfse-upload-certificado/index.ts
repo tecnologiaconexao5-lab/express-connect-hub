@@ -25,6 +25,11 @@ import {
   criptografarSenha,
   obterChaveCriptografia,
 } from "../_shared/nfseCrypto.ts";
+import {
+  abrirPfx,
+  CertificadoError,
+  type MaterialCertificado,
+} from "../_shared/nfsePfx.ts";
 
 const BUCKET = "certificados-fiscais";
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB (mesmo limite do bucket)
@@ -36,6 +41,62 @@ const MIMES_ACEITOS = new Set([
   "application/pkcs12",
   "application/octet-stream",
 ]);
+
+function somenteDigitos(valor: unknown): string {
+  return String(valor ?? "").replace(/\D/g, "");
+}
+
+function extrairCnpjDoSubject(subject?: string | null): string | null {
+  const texto = String(subject || "");
+  const comMascara = texto.match(/(\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2})/);
+  if (comMascara) {
+    const digitos = somenteDigitos(comMascara[1]);
+    if (digitos.length === 14) return digitos;
+  }
+  const corrida = texto.match(/(?:^|\D)(\d{14})(?:\D|$)/);
+  return corrida ? corrida[1] : null;
+}
+
+function extrairRazaoDoSubject(subject?: string | null): string | null {
+  const texto = String(subject || "");
+  const match = texto.match(/CN=([^,]+)/i);
+  if (!match) return null;
+  const valor = match[1].trim();
+  const semCnpj = valor.replace(/:\d{14}$/, "").replace(/:\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}$/, "");
+  return semCnpj.trim() || null;
+}
+
+async function garantirBucket(admin: { storage: any }): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  try {
+    const { data, error } = await admin.storage.getBucket(BUCKET);
+    if (!error && data) return { ok: true };
+  } catch {
+    // verifica/cria abaixo
+  }
+  try {
+    const { error } = await admin.storage.createBucket(BUCKET, {
+      public: false,
+      fileSizeLimit: MAX_FILE_BYTES,
+      allowedMimeTypes: [
+        "application/x-pkcs12",
+        "application/pkcs12",
+        "application/octet-stream",
+      ],
+    });
+    if (error && !/already exists|duplicate/i.test(error.message)) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -247,7 +308,7 @@ serve(async (req: Request) => {
     // ---------- 4) Emitente existe? ----------
     const { data: emitente, error: emitenteError } = await admin
       .from("configuracoes_fiscais")
-      .select("id, razao_social, cnpj")
+      .select("id, razao_social, nome_fantasia, cnpj, metadata")
       .eq("id", emitenteId)
       .maybeSingle();
 
@@ -268,7 +329,66 @@ serve(async (req: Request) => {
       );
     }
 
+    // ---------- 4.1) Validar PFX/P12 e extrair validade/CNPJ ----------
+    const pfxBytes = new Uint8Array(await file.arrayBuffer());
+    let material: MaterialCertificado;
+    try {
+      material = await abrirPfx(pfxBytes, password);
+    } catch (err) {
+      const codigo = err instanceof CertificadoError ? err.codigo : "pfx_invalido";
+      console.error(
+        `[nfse-upload-certificado] Certificado inválido: codigo=${codigo} detalhe=${
+          err instanceof CertificadoError ? err.detalhe : (err instanceof Error ? err.message : String(err))
+        }`,
+      );
+      return respostaJson(
+        {
+          success: false,
+          codigo,
+          error:
+            "Não foi possível abrir o certificado A1. Verifique se o arquivo .pfx/.p12 é válido e se a senha está correta.",
+          detalhe: codigo,
+        },
+        422,
+      );
+    }
+
+    const cnpjEmitente = somenteDigitos(emitente.cnpj);
+    const cnpjCertificado = extrairCnpjDoSubject(material.subject);
+    const cnpj = cnpjCertificado || cnpjEmitente;
+    if (cnpj.length !== 14) {
+      return respostaJson(
+        {
+          success: false,
+          error: "CNPJ do emitente inválido ou ausente. Atualize o cadastro do emitente antes de enviar o certificado.",
+        },
+        400,
+      );
+    }
+    const razaoSocial =
+      String(emitente.razao_social || emitente.nome_fantasia || "").trim() ||
+      extrairRazaoDoSubject(material.subject) ||
+      "";
+    const validadeFimIso = material.validadeFim || null;
+    const validadeDate = validadeFimIso ? validadeFimIso.slice(0, 10) : null;
+
     // ---------- 5) Criptografia da senha + upload no Storage ----------
+    const bucket = await garantirBucket(admin);
+    if (!bucket.ok) {
+      console.error(
+        "[nfse-upload-certificado] Bucket indisponível:",
+        bucket.error,
+      );
+      return respostaJson(
+        {
+          success: false,
+          error: "Bucket de certificados indisponível no Storage.",
+          detalhe: bucket.error || null,
+        },
+        500,
+      );
+    }
+
     const senhaCriptografada = await criptografarSenha(
       password,
       chaveCriptografia,
@@ -289,13 +409,33 @@ serve(async (req: Request) => {
         uploadError.message,
       );
       return respostaJson(
-        { success: false, error: "Falha ao armazenar o certificado." },
+        {
+          success: false,
+          error: "Falha ao armazenar o certificado no Storage.",
+          detalhe: uploadError.message,
+        },
         500,
       );
     }
 
     // ---------- 6) Persistência em certificados_fiscais ----------
     const agoraIso = new Date().toISOString();
+    const metadataCertificado = {
+      ...((emitente.metadata && typeof emitente.metadata === "object")
+        ? (emitente.metadata as Record<string, unknown>)
+        : {}),
+      certificado: {
+        origem: "nfse-upload-certificado",
+        uploaded_by: userData.user.id,
+        senha_formato: "aes-gcm",
+        nome_arquivo: nomeOriginal,
+        storage_path: storagePath,
+        cnpj,
+        razao_social: razaoSocial,
+        validade_fim: validadeFimIso,
+        subject: material.subject,
+      },
+    };
 
     const { data: existente, error: buscaError } = await admin
       .from("certificados_fiscais")
@@ -311,27 +451,36 @@ serve(async (req: Request) => {
         buscaError.message,
       );
       return respostaJson(
-        { success: false, error: "Falha ao consultar o certificado." },
+        { success: false, error: "Falha ao consultar o certificado.", detalhe: buscaError.message },
         500,
       );
     }
 
     let certificadoId: string;
 
+    const camposCertificado = {
+      emitente_id: emitenteId,
+      nome_arquivo: nomeOriginal,
+      storage_path: storagePath,
+      tipo: "A1",
+      cnpj,
+      razao_social: razaoSocial,
+      validade: validadeDate,
+      validade_inicio: null,
+      validade_fim: validadeFimIso,
+      status: "ativo",
+      ativo: true,
+      senha_hash: senhaCriptografada,
+      senha_criptografada: senhaCriptografada,
+      metadata: metadataCertificado,
+      updated_at: agoraIso,
+    };
+
     if (existente?.id) {
       certificadoId = existente.id;
       const { error: updateError } = await admin
         .from("certificados_fiscais")
-        .update({
-          nome_arquivo: nomeOriginal,
-          storage_path: storagePath,
-          senha_hash: senhaCriptografada,
-          status: "enviado",
-          ativo: true,
-          validade_inicio: null,
-          validade_fim: null,
-          updated_at: agoraIso,
-        })
+        .update(camposCertificado)
         .eq("id", certificadoId);
 
       if (updateError) {
@@ -340,7 +489,7 @@ serve(async (req: Request) => {
           updateError.message,
         );
         return respostaJson(
-          { success: false, error: "Falha ao registrar o certificado." },
+          { success: false, error: "Falha ao registrar o certificado.", detalhe: updateError.message },
           500,
         );
       }
@@ -348,18 +497,8 @@ serve(async (req: Request) => {
       const { data: inserido, error: insertError } = await admin
         .from("certificados_fiscais")
         .insert({
-          emitente_id: emitenteId,
-          nome_arquivo: nomeOriginal,
-          storage_path: storagePath,
-          tipo: "A1",
-          status: "enviado",
-          ativo: true,
-          senha_hash: senhaCriptografada,
-          metadata: {
-            origem: "nfse-upload-certificado",
-            uploaded_by: userData.user.id,
-            senha_formato: "aes-gcm",
-          },
+          ...camposCertificado,
+          created_at: agoraIso,
         })
         .select("id")
         .single();
@@ -370,27 +509,106 @@ serve(async (req: Request) => {
           insertError?.message,
         );
         return respostaJson(
-          { success: false, error: "Falha ao registrar o certificado." },
+          { success: false, error: "Falha ao registrar o certificado.", detalhe: insertError?.message },
           500,
         );
       }
       certificadoId = inserido.id;
     }
 
-    // ---------- 7) Refletir no emitente (não-fatal) ----------
+    try {
+      await admin
+        .from("certificados_fiscais")
+        .update({ ativo: false, status: "substituido", updated_at: agoraIso })
+        .eq("emitente_id", emitenteId)
+        .neq("id", certificadoId);
+    } catch {
+      // certificado ativo já foi gravado; desativação dos anteriores é best-effort
+    }
+
+    // ---------- 7) Refletir no emitente (obrigatório) ----------
     const { error: emitenteUpdateError } = await admin
       .from("configuracoes_fiscais")
       .update({
         certificado_configurado: true,
         certificado_nome: nomeOriginal,
-        certificado_status: "enviado",
+        certificado_validade: validadeDate,
+        certificado_status: "ativo",
+        metadata: metadataCertificado,
+        updated_at: agoraIso,
       })
       .eq("id", emitenteId);
 
     if (emitenteUpdateError) {
-      console.warn(
-        "[nfse-upload-certificado] Aviso: emitente não atualizado:",
+      console.error(
+        "[nfse-upload-certificado] Erro ao atualizar emitente:",
         emitenteUpdateError.message,
+      );
+      return respostaJson(
+        {
+          success: false,
+          error: "Certificado salvo, mas falha ao sincronizar configuracoes_fiscais.",
+          detalhe: emitenteUpdateError.message,
+        },
+        500,
+      );
+    }
+
+    // ---------- 7.1) Sincronizar empresas (obrigatório) ----------
+    const { data: empresasRows, error: empresasBuscaError } = await admin
+      .from("empresas")
+      .select("id, cnpj")
+      .limit(200);
+    if (empresasBuscaError) {
+      console.error(
+        "[nfse-upload-certificado] Erro ao consultar empresas:",
+        empresasBuscaError.message,
+      );
+      return respostaJson(
+        {
+          success: false,
+          error: "Certificado salvo, mas falha ao consultar empresas.",
+          detalhe: empresasBuscaError.message,
+        },
+        500,
+      );
+    }
+    const empresaExistente = ((empresasRows || []) as Array<Record<string, unknown>>)
+      .find((row) => somenteDigitos(row.cnpj) === cnpj);
+    const payloadEmpresa = {
+      cnpj,
+      razao_social: razaoSocial,
+      nome_fantasia: String(emitente.nome_fantasia || razaoSocial),
+      certificado_configurado: true,
+      certificado_nome: nomeOriginal,
+      certificado_validade: validadeDate,
+      certificado_status: "ativo",
+      certificado_storage_path: storagePath,
+      certificado_senha_criptografada: senhaCriptografada,
+      updated_at: agoraIso,
+    };
+    const empresaWrite = empresaExistente?.id
+      ? await admin.from("empresas").update(payloadEmpresa).eq("id", String(empresaExistente.id))
+      : await admin.from("empresas").insert({
+          ...payloadEmpresa,
+          created_at: agoraIso,
+          metadata: {
+            origem: "nfse-upload-certificado",
+            emitente_id: emitenteId,
+          },
+        });
+    if (empresaWrite.error) {
+      console.error(
+        "[nfse-upload-certificado] Erro ao sincronizar empresas:",
+        empresaWrite.error.message,
+      );
+      return respostaJson(
+        {
+          success: false,
+          error: "Certificado salvo, mas falha ao sincronizar empresas.",
+          detalhe: empresaWrite.error.message,
+        },
+        500,
       );
     }
 
@@ -403,11 +621,13 @@ serve(async (req: Request) => {
         emitente_id: emitenteId,
         nome_arquivo: nomeOriginal,
         tamanho_bytes: file.size,
+        cnpj,
       },
       response: {
         storage_path: storagePath,
-        status: "enviado",
+        status: "ativo",
         senha_formato: "aes-gcm",
+        validade_fim: validadeFimIso,
       },
     }]);
     if (logError) {
@@ -420,14 +640,20 @@ serve(async (req: Request) => {
     // ---------- 9) Resposta limpa (sem senha/cifra) ----------
     return respostaJson({
       success: true,
-      message: "Certificado A1 enviado com sucesso.",
+      message: "Certificado A1 enviado e ativado com sucesso.",
       certificado: {
         id: certificadoId,
         emitente_id: emitenteId,
         nome_arquivo: nomeOriginal,
         storage_path: storagePath,
+        cnpj,
+        razao_social: razaoSocial,
+        validade_inicio: null,
+        validade_fim: validadeFimIso,
+        validade: validadeDate,
         tipo: "A1",
-        status: "enviado",
+        status: "ativo",
+        ativo: true,
       },
     });
   } catch (err) {

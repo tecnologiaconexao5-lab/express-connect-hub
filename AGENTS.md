@@ -1,5 +1,43 @@
 ﻿# Summary
 
+> **PROTEÇÃO FISCAL PERMANENTE:** as tabelas `public.certificados_fiscais`, `public.configuracoes_fiscais`, `public.regras_fiscais_nfse` (e a view `public.regras_nfse`) e o bucket privado `certificados-fiscais` (Storage) **NUNCA devem ser limpos, truncados ou incluídos em scripts de higienização/reset**. Certificados ativos também não podem ser excluídos por trigger; a FK de `certificados_fiscais` para `configuracoes_fiscais` usa `ON DELETE RESTRICT`.
+
+## MISSÃO BLINDAGEM-FISCAL-CERTIFICADO-A1 — Upload/deploy do certificado A1, status real na NFS-e e proteção das tabelas fiscais (2026-12-16)
+
+**Status:** ✅ Concluída. `npx tsc --noEmit` 0 erros · `npm run build` ok · `deno check` das duas Edge Functions ok · migration `20261216000005_blindagem_fiscal_certificado_a1.sql` aplicada (14/14) · Edge Functions `nfse-upload-certificado` e `nfse-assinar-transmitir` **deployadas** no projeto `uwrvzsjtpgaifkktpepn`.
+
+### Entregas
+1. **Upload A1 robusto (UI + Edge)**: `EmitenteFiscalConfig` trocou `window.prompt` por modal com arquivo/senha e erro inline; `Fiscal.tsx` (botão **Configurar**) também exibe erro inline, status real e usa o helper comum `certificadoA1Service.ts`. A Edge `nfse-upload-certificado` agora valida o PFX/P12 com `abrirPfx` (senha correta), garante o bucket privado `certificados-fiscais`, grava `cnpj`, `razao_social`, `storage_path`, `senha_criptografada` (AES-GCM), `validade_fim`, `ativo=true` em `certificados_fiscais`, sinceriza `configuracoes_fiscais` e `empresas`, desativa certificados anteriores e devolve erros claros (senha/arquivo, bucket, banco) sem falha silenciosa.
+2. **Banner real na NFS-e**: `NfseTab` deixou de confiar em flags antigas e consulta o registro ativo + existência do arquivo no Storage (`consultarStatusCertificadoA1`). Exibe badge verde **`Certificado A1 Ativo • CNPJ ... • Válido até DD/MM/AAAA`** ou alerta âmbar/vermelho com botão **`Enviar Certificado A1 (.pfx)`** que abre o modal de upload na hora. O modal também foi integrado nas telas de wizard/detalhes.
+3. **Migration de blindagem**: `20261216000005_blindagem_fiscal_certificado_a1.sql` garante idempotentemente `certificados_fiscais` (incluindo `cnpj`, `razao_social`, `senha_criptografada`, `validade_fim`, `ativo`), `configuracoes_fiscais`, `regras_fiscais_nfse` (+ view `regras_nfse`), `empresas`, bucket `certificados-fiscais` privado (10 MB, policies de Storage) e proteção contra limpeza (FK `ON DELETE RESTRICT` + triggers contra DELETE de certificado ativo/TRUNCATE). `emissaoDiretaService` também passou a validar pelo status real. `AGENTS.md` documenta a proibição permanente de limpar tabelas fiscais/bucket.
+4. **Validação/deploy**: `npx deno check` das duas funções ok; deploy das duas Edge Functions realizado; migration aplicada em produção via `scripts/_apply_blindagem_fiscal_certificado.cjs --apply` (14/14).
+
+### Arquivos
+- `src/services/fiscal/certificadoA1Service.ts` (NOVO) · `src/components/fiscal/EmitenteFiscalConfig.tsx` · `src/components/fiscal/NfseTab.tsx` · `src/pages/Fiscal.tsx` · `src/services/fiscal/emissaoDiretaService.ts`
+- `supabase/functions/nfse-upload-certificado/index.ts` · `supabase/functions/nfse-assinar-transmitir/index.ts` (deploy)
+- `supabase/migrations/20261216000005_blindagem_fiscal_certificado_a1.sql` (NOVA, APLICADA) · `scripts/_apply_blindagem_fiscal_certificado.cjs` (NOVO) · `AGENTS.md`
+
+### Pendências
+1. (QA) Em `/fiscal?tab=nfse`, enviar um `.pfx/.p12` real com senha: confirmar badge verde com CNPJ/validade, linha em `certificados_fiscais` (`cnpj`, `razao_social`, `storage_path`, `senha_criptografada`, `validade_fim`, `ativo=true`), sincronização em `configuracoes_fiscais`/`empresas` e ausência de erro silencioso em caso de senha inválida.
+2. (QA) Testar o botão **Configurar** (modal) e o upload na aba **Emitente**; conferir erro inline para arquivo inválido/senha errada/bucket/Edge.
+3. (deploy) `git push` (Vercel) — migrations e Edge Functions já estão aplicadas/deployadas no Supabase.
+
+---
+
+## MISSÃO LIMPEZA-ONION-OCORRENCIAS-TORRE — Migration 20261216000006 (2026-12-16)
+
+**Status:** ✅ Aplicada em produção via `node scripts/_apply_limpeza_ocorrencias_onion.cjs --apply` (script `pg`, fora de `supabase_migrations.schema_migrations`). `--check`: `ocorrencias` com 2 registros, 0 órfãos e 0 suspeitos (`.onion`/`http`); `parada_ocorrencias` inexistente.
+
+### Entregas
+1. **Migration**: `20261216000006_limpeza_onion_ocorrencias_torre.sql` remove de `ocorrencias` (e de `parada_ocorrencias`, quando existir) registros sem vínculo operacional (`os_id`/`alocacao_id` nulos) ou com links suspeitos em tipo/descrição/status/metadata; idempotente.
+2. **Ajuste cirúrgico da Torre**: `DetalhesOperacaoSheet` recarrega `carregarOperacaoUnificadaTorre()` no realtime/polling com descarte de respostas antigas e fallback mínimo compatível quando a unificação retorna `null`; `GeofencingOperacaoMap` recarrega configuração/histórico ao atualizar a operação e em intervalo de 15s enquanto visível.
+
+### Arquivos
+- `supabase/migrations/20261216000006_limpeza_onion_ocorrencias_torre.sql` (NOVA, APLICADA) · `scripts/_apply_limpeza_ocorrencias_onion.cjs` (NOVO)
+- `src/components/torre-controle/DetalhesOperacaoSheet.tsx` · `src/components/torre-controle/GeofencingOperacaoMap.tsx` · `AGENTS.md`
+
+---
+
 ## MISSÃO TORRE-PREMIUM-PARTE2 — ALOC/status/markers, visão full-screen, alertas clicáveis, Ocorridos, realtime seguro e Informar problema (2026-12-16)
 
 **Status:** ✅ Concluída (código + validação). `npx tsc --noEmit` 0 erros · `npm run build` ok (`built in 1m 1s`) · testes alvo **155/155** (10 arquivos de regressão da Torre/OS/POD/geofencing) · sem migration.
