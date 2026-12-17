@@ -1,6 +1,3 @@
-import { formatInTimeZone } from "date-fns-tz";
-import { FUSO_BR } from "@/lib/formatDates";
-
 /**
  * nfseEmissaoService
  *
@@ -310,9 +307,63 @@ function preencherZeros(valor: string, tamanho: number): string {
   return valor.padStart(tamanho, "0");
 }
 
-function agoraSaoPauloDps(): string {
-  // TSDateTimeUTC: AAAA-MM-DDThh:mm:ss-03:00
-  return formatInTimeZone(new Date(), FUSO_BR, "yyyy-MM-dd'T'HH:mm:ssXXX");
+/** Margem de seguranca (2 min) para evitar E0008 na Sefin. */
+export const MARGEM_SEGURANCA_DH_EMI_MS = 2 * 60 * 1000;
+
+/**
+ * TSDateTimeUTC: AAAA-MM-DDThh:mm:ss-03:00 (America/Sao_Paulo).
+ * Converte o instante real para o fuso America/Sao_Paulo via Intl e subtrai
+ * 2 minutos de margem (nunca cola -03:00 no horario UTC).
+ */
+export function agoraSaoPauloDps(base?: Date | number | string): string {
+  const instanteMs = base instanceof Date
+    ? base.getTime()
+    : (typeof base === "number"
+      ? base
+      : (typeof base === "string" ? new Date(base).getTime() : Date.now()));
+  const seguro = new Date(
+    (Number.isFinite(instanteMs) ? instanteMs : Date.now()) -
+      MARGEM_SEGURANCA_DH_EMI_MS,
+  );
+  const partes = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(seguro);
+
+  const pegar = (tipo: string) =>
+    partes.find((p) => p.type === tipo)?.value ?? "00";
+
+  return `${pegar("year")}-${pegar("month")}-${pegar("day")}T${
+    pegar("hour")
+  }:${pegar("minute")}:${pegar("second")}-03:00`;
+}
+
+/**
+ * <dCompet> em AAAA-MM-DD, nunca posterior a data de <dhEmi> em Brasilia.
+ */
+export function resolverDataCompetenciaDps(
+  dhEmi: string,
+  dataCompetencia?: string | null,
+  competencia?: string | null,
+): string {
+  const dataEmissaoSp = dhEmi.slice(0, 10);
+  const informada = String(dataCompetencia ?? "").trim();
+  let dataComp: string;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(informada)) {
+    dataComp = informada;
+  } else {
+    const comp = String(competencia ?? "").trim();
+    dataComp = /^\d{4}-\d{2}$/.test(comp)
+      ? `${comp}-01`
+      : dataEmissaoSp;
+  }
+  return dataComp > dataEmissaoSp ? dataEmissaoSp : dataComp;
 }
 
 function numeroDps(dps: DpsPayload): string {
@@ -490,10 +541,12 @@ export function gerarXmlDpsNacional(
       ? `\n          <pTotTribSN>0.00</pTotTribSN>`
       : `\n          <indTotTrib>0</indTotTrib>`;
   })();
-  const dataCompetencia = String(dps.dataCompetencia ?? "").trim();
-  const dCompet = /^\d{4}-\d{2}-\d{2}$/.test(dataCompetencia)
-    ? dataCompetencia
-    : `${dps.competencia}-01`;
+  const dhEmi = agoraSaoPauloDps();
+  const dCompet = resolverDataCompetenciaDps(
+    dhEmi,
+    dps.dataCompetencia,
+    dps.competencia,
+  );
 
   // ---- Retencoes federais (opcionais: somente > 0 entram no XML) ----
   const reter = function(valor: unknown): number {
@@ -630,7 +683,7 @@ export function gerarXmlDpsNacional(
 <DPS xmlns="${NAMESPACE_DPS}" versao="${VERSAO_DPS}">
   <infDPS Id="${idDps}">
     <tpAmb>${tpAmb}</tpAmb>
-    <dhEmi>${agoraSaoPauloDps()}</dhEmi>
+    <dhEmi>${dhEmi}</dhEmi>
     <verAplic>${VER_APLIC}</verAplic>
     <serie>${serieValor}</serie>
     <nDPS>${nDPS}</nDPS>
