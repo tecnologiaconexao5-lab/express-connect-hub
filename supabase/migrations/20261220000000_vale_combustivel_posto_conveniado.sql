@@ -133,7 +133,29 @@ COMMENT ON VIEW public.vw_app_postos_conveniados IS
 
 -- ----------------------------------------------------------------------------
 -- 4. RLS de vales_combustivel
+--    Helper seguro para validar posto conveniado sob RLS do prestador.
+--    SECURITY DEFINER porque `fornecedores` tem RLS restrita ao TMS; sem isso
+--    a policy de INSERT do prestador nunca enxergaria o posto conveniado.
 -- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.f_posto_conveniado_ativo(p_fornecedor_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.fornecedores f
+    WHERE f.id = p_fornecedor_id
+      AND f.posto_conveniado = true
+      AND f.status = 'ativo'
+  );
+$fn$;
+
+REVOKE ALL ON FUNCTION public.f_posto_conveniado_ativo(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.f_posto_conveniado_ativo(uuid) TO authenticated, service_role;
+
 ALTER TABLE public.vales_combustivel ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.vales_combustivel FROM PUBLIC, anon;
@@ -163,13 +185,7 @@ CREATE POLICY vc_insert_own ON public.vales_combustivel
     AND aprovado_em IS NULL
     AND utilizado_em IS NULL
     AND financeiro_pagar_id IS NULL
-    AND EXISTS (
-      SELECT 1
-      FROM public.fornecedores f
-      WHERE f.id = fornecedor_posto_id
-        AND f.posto_conveniado = true
-        AND f.status = 'ativo'
-    )
+    AND public.f_posto_conveniado_ativo(fornecedor_posto_id)
   );
 
 CREATE POLICY vc_select_staff ON public.vales_combustivel
