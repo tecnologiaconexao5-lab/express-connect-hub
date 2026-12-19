@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
-import { Fornecedor, TipoPessoa, StatusFornecedor, UF_OPTIONS } from "./types";
+import { Fornecedor, TipoPessoa, StatusFornecedor, UF_OPTIONS, COMBUSTIVEIS_OPCOES } from "./types";
 import { buscarCEP } from "@/services/cepService";
 
 interface Props {
@@ -38,6 +38,11 @@ const emptyForm = {
   agencia: "",
   conta: "",
   observacoes: "",
+  posto_conveniado: false,
+  bandeira: "",
+  combustiveis_aceitos: [] as string[],
+  latitude: "",
+  longitude: "",
   status: "ativo" as StatusFornecedor,
 };
 
@@ -72,6 +77,13 @@ const FornecedorDetalhe = ({ fornecedor: initial, onBack }: Props) => {
     agencia: initial.agencia ?? "",
     conta: initial.conta ?? "",
     observacoes: initial.observacoes ?? "",
+    posto_conveniado: initial.posto_conveniado === true,
+    bandeira: initial.bandeira ?? "",
+    combustiveis_aceitos: Array.isArray(initial.combustiveis_aceitos)
+      ? initial.combustiveis_aceitos
+      : [],
+    latitude: initial.latitude != null ? String(initial.latitude) : "",
+    longitude: initial.longitude != null ? String(initial.longitude) : "",
     status: initial.status,
   } : { ...emptyForm });
 
@@ -80,6 +92,22 @@ const FornecedorDetalhe = ({ fornecedor: initial, onBack }: Props) => {
 
   const handleChange = (field: string, value: string) => {
     setForm(prev => ({ ...prev, [field]: value }));
+  };
+
+  const toggleCombustivel = (combustivel: string) => {
+    setForm(prev => ({
+      ...prev,
+      combustiveis_aceitos: prev.combustiveis_aceitos.includes(combustivel)
+        ? prev.combustiveis_aceitos.filter((c) => c !== combustivel)
+        : [...prev.combustiveis_aceitos, combustivel],
+    }));
+  };
+
+  const parseCoord = (value: string): number | null => {
+    const cleaned = value.trim().replace(",", ".");
+    if (!cleaned) return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
   };
 
   const handleCEPBlur = async (e: React.FocusEvent<HTMLInputElement>) => {
@@ -145,6 +173,11 @@ const FornecedorDetalhe = ({ fornecedor: initial, onBack }: Props) => {
         agencia: form.agencia.trim() || null,
         conta: form.conta.trim() || null,
         observacoes: form.observacoes.trim() || null,
+        posto_conveniado: form.posto_conveniado,
+        bandeira: form.bandeira.trim() || null,
+        combustiveis_aceitos: form.combustiveis_aceitos,
+        latitude: parseCoord(form.latitude),
+        longitude: parseCoord(form.longitude),
         status: form.status,
       };
 
@@ -326,6 +359,70 @@ const FornecedorDetalhe = ({ fornecedor: initial, onBack }: Props) => {
             <Label>Conta</Label>
             <Input value={form.conta} onChange={(e) => handleChange("conta", e.target.value)} />
           </div>
+        </CardContent>
+      </Card>
+
+      {/* POSTO CONVENIADO */}
+      <Card>
+        <CardHeader className="py-3"><CardTitle className="text-sm uppercase">Posto Conveniado</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.posto_conveniado}
+              onChange={(e) => setForm(prev => ({ ...prev, posto_conveniado: e.target.checked }))}
+            />
+            Posto conveniado (disponível para Vale-Combustível no App)
+          </label>
+          {form.posto_conveniado && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <Label>Bandeira</Label>
+                <Input
+                  value={form.bandeira}
+                  onChange={(e) => handleChange("bandeira", e.target.value)}
+                  placeholder="Ex: Ipiranga, Shell, Petrobras"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <Label>Combustíveis aceitos</Label>
+                <div className="flex flex-wrap gap-3 mt-2">
+                  {COMBUSTIVEIS_OPCOES.map((combustivel) => (
+                    <label
+                      key={combustivel}
+                      className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={form.combustiveis_aceitos.includes(combustivel)}
+                        onChange={() => toggleCombustivel(combustivel)}
+                      />
+                      {combustivel}
+                    </label>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Sem seleção = aceita qualquer combustível da lista do App.
+                </p>
+              </div>
+              <div>
+                <Label>Latitude (opcional)</Label>
+                <Input
+                  value={form.latitude}
+                  onChange={(e) => handleChange("latitude", e.target.value)}
+                  placeholder="Ex: -23.550520"
+                />
+              </div>
+              <div>
+                <Label>Longitude (opcional)</Label>
+                <Input
+                  value={form.longitude}
+                  onChange={(e) => handleChange("longitude", e.target.value)}
+                  placeholder="Ex: -46.633308"
+                />
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 

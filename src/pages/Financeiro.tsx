@@ -38,6 +38,7 @@ import RelatorioFaturamentoCliente from "@/components/financeiro/relatorios/Rela
 import ConfigFinanceira from "@/components/financeiro/ConfigFinanceira";
 import RegrasFinanceirasClienteTab from "@/components/financeiro/RegrasFinanceirasClienteTab";
 import ReembolsosPrestadorAppPanel from "@/components/financeiro/ReembolsosPrestadorAppPanel";
+import ValesCombustivel from "@/components/financeiro/ValesCombustivel";
 import { GRUPOS_NAVEGACAO, grupoPorTab, funcaoPadraoDoGrupo, type FinanceiroNavGrupo } from "@/components/financeiro/financeiroNav";
 import { cn } from "@/lib/utils";
 
@@ -51,7 +52,7 @@ const NAV_ICONES: Record<string, any> = {
   conferencia: CircleCheck, faturas: Receipt, receber: HandCoins, inadimplencia: UserX,
   "relatorio-faturamento": FileChartColumn,
   // Pagamentos
-  pagar: Wallet, "pagamento-prestadores": Users,
+  pagar: Wallet, "pagamento-prestadores": Users, "vale-combustivel": Banknote,
   // Tesouraria
   fluxo: ArrowRightLeft, "contas-caixas": Landmark, conciliacao: ArrowLeftRight, lotes: Banknote,
   // Gestão
@@ -229,6 +230,10 @@ export default function Financeiro() {
         {/* --- PAGAMENTO DE PRESTADORES --- */}
         <TabsContent value="pagamento-prestadores" className="pt-4">
            <PagamentoPrestadores />
+        </TabsContent>
+
+        <TabsContent value="vale-combustivel" className="pt-4">
+           <ValesCombustivel />
         </TabsContent>
 
         <TabsContent value="reembolsos-parceiro" className="pt-4">

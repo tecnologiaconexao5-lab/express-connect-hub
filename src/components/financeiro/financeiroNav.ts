@@ -34,6 +34,7 @@ export const GRUPOS_NAVEGACAO: FinanceiroNavGrupo[] = [
     itens: [
       { valor: "pagar", label: "Contas a Pagar" },
       { valor: "pagamento-prestadores", label: "Pag. Prestadores" },
+      { valor: "vale-combustivel", label: "Vales-Combustível" },
       { valor: "reembolsos-parceiro", label: "Despesas do Parceiro" },
     ],
   },
@@ -78,7 +79,7 @@ export const GRUPOS_NAVEGACAO: FinanceiroNavGrupo[] = [
 export const MODULOS_CRITICOS = [
   "dashboard", "conferencia", "faturas", "receber", "inadimplencia",
   "relatorio-faturamento",
-  "pagar", "pagamento-prestadores", "fluxo", "contas-caixas",
+  "pagar", "pagamento-prestadores", "vale-combustivel", "fluxo", "contas-caixas",
   "conciliacao", "lotes", "dre", "margem-os", "relatorios", "recibos",
   "plano-contas", "config-financeira", "regras-cliente",
 ];

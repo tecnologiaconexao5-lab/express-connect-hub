@@ -24,10 +24,24 @@ export interface Fornecedor {
   agencia: string | null;
   conta: string | null;
   observacoes: string | null;
+  posto_conveniado?: boolean | null;
+  bandeira?: string | null;
+  combustiveis_aceitos?: string[] | null;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
   status: StatusFornecedor;
   created_at: string;
   updated_at: string;
 }
+
+export const COMBUSTIVEIS_OPCOES = [
+  "Gasolina Comum",
+  "Gasolina Aditivada",
+  "Etanol",
+  "Diesel S10",
+  "Diesel S500",
+  "GNV",
+] as const;
 
 export const TIPO_PESSOA_LABEL: Record<TipoPessoa, string> = {
   PF: "Pessoa Fisica",

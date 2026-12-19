@@ -59,9 +59,9 @@ describe("TMS-LAYOUT-02 — Derivação da categoria pela aba ativa (lógica pur
     expect(funcaoPadraoDoGrupo(grupoPorTab("plano-contas"))).toBe("plano-contas");
   });
 
-  it("todas as 24 funções continuam acessíveis via as 7 categorias", () => {
+  it("todas as 26 funções continuam acessíveis via as 7 categorias", () => {
     const acessiveis = GRUPOS_NAVEGACAO.flatMap((g) => g.itens.map((i) => i.valor));
-    expect(acessiveis).toHaveLength(24);
+    expect(acessiveis).toHaveLength(26);
     expect(new Set(acessiveis)).toEqual(new Set(TODOS_VALORES_NAV));
     // nenhuma aba duplicada entre grupos
     expect(acessiveis.length).toBe(new Set(acessiveis).size);
