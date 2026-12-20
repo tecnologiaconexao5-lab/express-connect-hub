@@ -22,6 +22,7 @@ import {
   type ResultadoProtocoloPosFinalizacao,
 } from "@/services/protocolo/protocoloEntregaService";
 import EnvioProtocoloWhatsAppDialog from "@/components/comprovantes/EnvioProtocoloWhatsAppDialog";
+import { rotuloNumeroOS } from "@/lib/protocoloWhatsapp";
 
 interface FinalizarOSDialogProps {
   open: boolean;
@@ -172,7 +173,7 @@ export default function FinalizarOSDialog({
           operadorNome,
         });
         toast.success(
-          `OS ${os.numero || ""} finalizada (baixa rápida)${
+          `${rotuloNumeroOS(os.numero)} finalizada (baixa rápida)${
             resultado.paradasProcessadas > 0
               ? ` · ${resultado.paradasProcessadas} parada(s) baixada(s)`
               : ""
@@ -220,7 +221,7 @@ export default function FinalizarOSDialog({
           operadorNome,
         });
         toast.success(
-          `OS ${os.numero || ""} finalizada (detalhada) · ${resultado.paradasProcessadas} parada(s) processada(s).`,
+          `${rotuloNumeroOS(os.numero)} finalizada (detalhada) · ${resultado.paradasProcessadas} parada(s) processada(s).`,
         );
       }
       finalizou = true;

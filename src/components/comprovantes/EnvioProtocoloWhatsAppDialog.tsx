@@ -27,6 +27,7 @@ import { gerarProtocoloEntregaPdfBlob } from "@/lib/pdf/protocoloClientePdf";
 import {
   dataHoraLegivel,
   formatarTelefoneWhatsApp,
+  rotuloNumeroOS,
   telefoneWhatsAppValido,
 } from "@/lib/protocoloWhatsapp";
 
@@ -55,6 +56,7 @@ export default function EnvioProtocoloWhatsAppDialog({
   const [contexto, setContexto] = useState<ContextoProtocoloOS | null>(null);
   const [telefone, setTelefone] = useState("");
   const [enviando, setEnviando] = useState(false);
+  const [etapaEnvio, setEtapaEnvio] = useState<"ocioso" | "gerando_pdf" | "enviando">("ocioso");
   const [baixando, setBaixando] = useState(false);
   const [resultado, setResultado] = useState<{
     status: "enviado" | "erro";
@@ -92,6 +94,7 @@ export default function EnvioProtocoloWhatsAppDialog({
       return;
     }
     setEnviando(true);
+    setEtapaEnvio("gerando_pdf");
     setResultado(null);
     try {
       const res = await enviarProtocoloWhatsApp({
@@ -104,6 +107,7 @@ export default function EnvioProtocoloWhatsAppDialog({
         operadorId,
         config: contexto.config,
         resumo: contexto.resumo,
+        onEtapa: (etapa) => setEtapaEnvio(etapa === "gerando_pdf" ? "gerando_pdf" : "enviando"),
       });
       if (res.ok) {
         setResultado({ status: "enviado", protocoloUrl: res.protocoloUrl });
@@ -120,6 +124,7 @@ export default function EnvioProtocoloWhatsAppDialog({
       toast.error(motivo);
     } finally {
       setEnviando(false);
+      setEtapaEnvio("ocioso");
     }
   };
 
@@ -155,7 +160,10 @@ export default function EnvioProtocoloWhatsAppDialog({
 
   return (
     <Dialog open={open} onOpenChange={(abrir) => { if (!enviando && !baixando) onOpenChange(abrir); }}>
-      <DialogContent className="w-[96vw] max-w-[640px] max-h-[92vh] flex flex-col overflow-hidden p-0 gap-0">
+      <DialogContent
+        aria-describedby="protocolo-whatsapp-dialog-descricao"
+        className="w-[96vw] max-w-[640px] max-h-[92vh] flex flex-col overflow-hidden p-0 gap-0"
+      >
         <DialogHeader className="shrink-0 border-b bg-gradient-to-r from-emerald-50 via-white to-white px-6 py-4">
           <DialogTitle className="flex items-center gap-2 text-emerald-800">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
@@ -164,11 +172,11 @@ export default function EnvioProtocoloWhatsAppDialog({
             <span className="flex flex-col">
               <span className="text-base font-black">Enviar Protocolo pelo WhatsApp</span>
               <span className="text-xs font-medium text-slate-500">
-                {numeroOs || contexto?.resumo.numero || "OS"} {contexto?.resumo.cliente ? `· ${contexto.resumo.cliente}` : ""}
+                {rotuloNumeroOS(numeroOs || contexto?.resumo.numero, "OS")} {contexto?.resumo.cliente ? `· ${contexto.resumo.cliente}` : ""}
               </span>
             </span>
           </DialogTitle>
-          <DialogDescription className="sr-only">
+          <DialogDescription id="protocolo-whatsapp-dialog-descricao" className="sr-only">
             Confirme o número, revise a mensagem e envie o PDF oficial do Protocolo de Entrega de Mercadorias.
           </DialogDescription>
         </DialogHeader>
@@ -272,7 +280,13 @@ export default function EnvioProtocoloWhatsAppDialog({
               disabled={enviando || baixando || carregando || !contexto}
             >
               {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {enviando ? "Enviando..." : resultado?.status === "erro" ? "Reenviar" : "Enviar agora"}
+              {enviando
+                ? etapaEnvio === "gerando_pdf"
+                  ? "Gerando PDF..."
+                  : "Enviando..."
+                : resultado?.status === "erro"
+                  ? "Reenviar"
+                  : "Enviar agora"}
             </Button>
           </div>
         </DialogFooter>

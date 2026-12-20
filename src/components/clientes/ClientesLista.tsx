@@ -112,7 +112,7 @@ interface Props {
 const ClientesLista = ({ onSelect, onNew }: Props) => {
   const [busca, setBusca]                         = useState("");
   const [buscaDebounced, setBuscaDebounced]       = useState("");
-  const [filtroStatus, setFiltroStatus]           = useState("todos");
+  const [filtroStatus, setFiltroStatus]           = useState("operacionais");
   const [filtroSegmento, setFiltroSegmento]       = useState("todos");
   const [clientes, setClientes]                   = useState<ClienteMapped[]>([]);
   const [isLoading, setIsLoading]                 = useState(false);
@@ -160,7 +160,9 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
           `razao_social.ilike.${like},nome_fantasia.ilike.${like},cnpj.ilike.${like},ie.ilike.${like},segmento.ilike.${like},porte.ilike.${like},status.ilike.${like},contato_principal.ilike.${like},telefone.ilike.${like},whatsapp.ilike.${like},email.ilike.${like},cidade.ilike.${like},uf.ilike.${like},responsavel_operacional.ilike.${like},responsavel_financeiro.ilike.${like},responsavel_comercial.ilike.${like},origem_comercial.ilike.${like},observacoes.ilike.${like}`
         );
       }
-      if (filtroStatus !== "todos") {
+      if (filtroStatus === "operacionais") {
+        query = query.not("status", "ilike", "inativo");
+      } else if (filtroStatus !== "todos") {
         query = query.ilike("status", filtroStatus);
       }
       if (filtroSegmento !== "todos") {
@@ -212,9 +214,6 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
 
   // ── CONFIRMAR EXCLUSÃO (segura) ────────────────────────────────────────────
   const confirmDelete = async () => {
-    const qtdeAntes = clientes.length;
-    console.log("[DELETE CLIENTE] Quantidade antes:", qtdeAntes);
-
     // PROTEÇÃO 1: id obrigatório
     if (!selectedCliente?.id) {
       toast.error("ID do cliente não encontrado. Exclusão cancelada.");
@@ -241,19 +240,24 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
 
     const clienteId = selectedCliente.id;
     const razao = selectedCliente.razaoSocial || selectedCliente.nomeFantasia || 'SEM_NOME';
-    console.log("[DELETE CLIENTE] Tentando excluir/inativar id:", clienteId, "| razão:", razao);
 
     try {
       // Se tem referências, faz SOFT DELETE
       if (refsResumo) {
-        const { error } = await supabase
+        const { data: updData, error } = await supabase
           .from("clientes")
           .update({ status: "inativo" })
-          .eq("id", clienteId);
+          .eq("id", clienteId)
+          .select("id");
         
         if (error) {
           console.error("[DELETE CLIENTE] Erro no Soft Delete:", error.message, error.code);
           throw error;
+        }
+
+        if (!updData || updData.length === 0) {
+          toast.error("Nenhum registro foi inativado. Verifique permissões e tente novamente.");
+          return;
         }
         
         toast.success(`Cliente "${razao}" inativado com sucesso (Soft Delete).`);
@@ -276,12 +280,10 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
           return;
         }
 
-        console.log("[DELETE CLIENTE] Excluído com sucesso no banco:", clienteId);
         toast.success(`Cliente "${razao}" excluído permanentemente.`);
       }
 
-      // Limpa busca após exclusão para evitar.confusão visual
-      console.log("[DELETE CLIENTE] Limpando busca...");
+      // Limpa busca após exclusão para evitar confusão visual
       setBusca("");
 
       // Ajusta a paginação se a página atual ficar vazia após exclusão
@@ -290,8 +292,6 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
       } else {
         await fetchClientes();
       }
-
-      console.log("[DELETE CLIENTE] Quantidade após fetch:", clientes.length);
     } catch (err: any) {
       console.error("[DELETE CLIENTE] Catch:", err?.message || err);
       toast.error("Erro ao excluir cliente. Lista inalterada.");
@@ -335,6 +335,7 @@ const ClientesLista = ({ onSelect, onNew }: Props) => {
         <Select value={filtroStatus} onValueChange={(v) => { setFiltroStatus(v); setPage(1); }}>
           <SelectTrigger className="h-9 w-40 text-xs"><SelectValue placeholder="Status" /></SelectTrigger>
           <SelectContent>
+            <SelectItem value="operacionais">Ativos e Pré-cadastro</SelectItem>
             <SelectItem value="todos">Todos os status</SelectItem>
             <SelectItem value="ativo">Ativo</SelectItem>
             <SelectItem value="inativo">Inativo</SelectItem>

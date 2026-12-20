@@ -3,6 +3,7 @@ import {
   dataBRDe,
   dataHoraLegivel,
   resolverStatusProtocolo,
+  rotuloNumeroOS,
   type StatusProtocoloEntrega,
 } from "@/lib/protocoloWhatsapp";
 import { BORDER, NAVY, ORANGE, TEXT_BODY, TEXT_MUTED } from "@/lib/pdf/foundation";
@@ -76,6 +77,55 @@ async function blobParaDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+function carregarElementoImagem(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Falha ao carregar imagem"));
+    img.src = dataUrl;
+  });
+}
+
+/**
+ * Reduz resolução/peso das imagens antes de embutir no PDF (velocidade e tamanho).
+ * Sempre faz fallback para a imagem original se o canvas falhar.
+ */
+async function otimizarImagemPdf(
+  dataUrl: string,
+  mime: string,
+  maxW: number,
+  maxH: number,
+  qualidade = 0.82,
+): Promise<ImagemPdf> {
+  const formatoOriginal = detectarFormato(mime);
+  try {
+    const img = await carregarElementoImagem(dataUrl);
+    const w0 = img.naturalWidth || img.width;
+    const h0 = img.naturalHeight || img.height;
+    if (!w0 || !h0) return { dataUrl, formato: formatoOriginal };
+    const escala = Math.min(1, maxW / w0, maxH / h0);
+    const w = Math.max(1, Math.round(w0 * escala));
+    const h = Math.max(1, Math.round(h0 * escala));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { dataUrl, formato: formatoOriginal };
+    ctx.drawImage(img, 0, 0, w, h);
+    const manterPng = /png|webp|gif/.test(mime);
+    const outMime = manterPng ? "image/png" : "image/jpeg";
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, outMime, manterPng ? undefined : qualidade),
+    );
+    if (!blob) return { dataUrl, formato: formatoOriginal };
+    const comprimida = await blobParaDataUrl(blob);
+    if (comprimida.length >= dataUrl.length) return { dataUrl, formato: formatoOriginal };
+    return { dataUrl: comprimida, formato: detectarFormato(outMime) };
+  } catch {
+    return { dataUrl, formato: formatoOriginal };
+  }
+}
+
 async function carregarLogoColorido(): Promise<LogoPdf | null> {
   if (_logoColoridoCache) return _logoColoridoCache;
   try {
@@ -85,17 +135,21 @@ async function carregarLogoColorido(): Promise<LogoPdf | null> {
     if (!blob.type.startsWith("image/")) return null;
     const dataUrl = await blobParaDataUrl(blob);
     if (!dataUrl.startsWith("data:image/")) return null;
-    const dims = await new Promise<{ w: number; h: number }>((resolve) => {
-      const img = new Image();
-      img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
-      img.onerror = () => resolve({ w: 1536, h: 1024 });
-      img.src = dataUrl;
-    });
+    const otimizada = await otimizarImagemPdf(dataUrl, blob.type, 640, 640, 0.9);
+    let largura = 1536;
+    let altura = 1024;
+    try {
+      const img = await carregarElementoImagem(otimizada.dataUrl);
+      largura = img.naturalWidth || largura;
+      altura = img.naturalHeight || altura;
+    } catch {
+      // mantém dimensões padrão
+    }
     _logoColoridoCache = {
-      dataUrl,
-      formato: detectarFormato(blob.type),
-      largura: dims.w || 1536,
-      altura: dims.h || 1024,
+      dataUrl: otimizada.dataUrl,
+      formato: otimizada.formato,
+      largura,
+      altura,
     };
     return _logoColoridoCache;
   } catch {
@@ -114,7 +168,7 @@ async function carregarImagemUrl(url?: string | null): Promise<ImagemPdf | null>
     if (!blob.type.startsWith("image/")) return null;
     const dataUrl = await blobParaDataUrl(blob);
     if (!dataUrl.startsWith("data:image/")) return null;
-    return { dataUrl, formato: detectarFormato(blob.type) };
+    return await otimizarImagemPdf(dataUrl, blob.type, 1200, 1200, 0.82);
   } catch {
     return null;
   } finally {
@@ -220,7 +274,7 @@ function drawCabecalhoContinuacao(doc: jsPDF, input: ProtocoloEntregaInput): num
   doc.text("PROTOCOLO DE ENTREGA DE MERCADORIAS", MARGIN, 7);
   doc.setFont("helvetica", "normal");
   doc.setTextColor(226, 232, 240);
-  doc.text(`OS ${limitarTexto(input.numero, 30)}`, PAGE_W - MARGIN, 7, { align: "right" });
+  doc.text(limitarTexto(rotuloNumeroOS(input.numero), 30), PAGE_W - MARGIN, 7, { align: "right" });
   doc.setDrawColor(ORANGE[0], ORANGE[1], ORANGE[2]);
   doc.setLineWidth(0.5);
   doc.line(0, 11, PAGE_W, 11);
@@ -344,12 +398,13 @@ export async function gerarProtocoloEntregaPdfBlob(input: ProtocoloEntregaInput)
   statusProtocolo: StatusProtocoloEntrega;
 }> {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const logo = await carregarLogoColorido();
   const statusProtocolo = resolverStatusProtocolo(
     input.pontos.map((p) => ({ statusConcluido: !!p.statusConcluido, tipo: p.tipo })),
   );
 
-  // Pré-carrega todas as imagens (fotos/assinaturas) com fallback seguro por URL.
+  // Pré-carrega logo + todas as imagens (fotos/assinaturas) EM PARALELO,
+  // cada uma com fallback seguro por URL/compressão.
+  const logoPromise = carregarLogoColorido();
   const urls = new Set<string>();
   for (const ponto of input.pontos) {
     for (const ev of ponto.evidencia || []) {
@@ -357,11 +412,12 @@ export async function gerarProtocoloEntregaPdfBlob(input: ProtocoloEntregaInput)
     }
   }
   const imagens = new Map<string, ImagemPdf | null>();
-  await Promise.all(
+  const imagensPromise = Promise.all(
     Array.from(urls).map(async (url) => {
       imagens.set(url, await carregarImagemUrl(url));
     }),
   );
+  const [logo] = await Promise.all([logoPromise, imagensPromise]);
 
   const CONTENT_BOTTOM = PAGE_H - 32;
   let y = drawCabecalhoCompleto(doc, logo, input);

@@ -10,6 +10,7 @@ import {
   TEXT_BODY,
   TEXT_MUTED,
 } from "@/lib/pdf/foundation";
+import { rotuloNumeroOS } from "@/lib/protocoloWhatsapp";
 
 const MARGIN = 15;
 
@@ -121,7 +122,7 @@ export async function gerarFichaComprovanteOS(input: ComprovanteOSFichaInput): P
 
   let y = drawContentHeader(doc, pageW, MARGIN, logo, {
     title: "COMPROVANTES DA ORDEM DE SERVIÇO",
-    subtitle: `OS ${numero} • ${input.cliente || "Cliente"}`,
+    subtitle: `${rotuloNumeroOS(numero)} • ${input.cliente || "Cliente"}`,
     pageLabel: "COMPROVANTES",
   });
 
@@ -138,7 +139,7 @@ export async function gerarFichaComprovanteOS(input: ComprovanteOSFichaInput): P
     doc.addPage();
     y = drawContentHeader(doc, pageW, MARGIN, null, {
       title: "COMPROVANTES DA ORDEM DE SERVIÇO",
-      subtitle: `OS ${numero} • ${input.cliente || "Cliente"}`,
+      subtitle: `${rotuloNumeroOS(numero)} • ${input.cliente || "Cliente"}`,
       pageLabel: "COMPROVANTES",
     });
   };

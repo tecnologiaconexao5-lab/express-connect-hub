@@ -29,6 +29,7 @@ import OrdemServicoForm, { limparRascunhoNovaOS } from "./OrdemServicoForm";
 import OrdemServicoPreview from "./OrdemServicoPreview";
 import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes";
 import EnvioProtocoloWhatsAppDialog from "@/components/comprovantes/EnvioProtocoloWhatsAppDialog";
+import { rotuloNumeroOS } from "@/lib/protocoloWhatsapp";
 import RastreamentoOSDialog from "@/components/operacao/RastreamentoOSDialog";
 import RadarRedeDialog from "@/components/operacao/RadarRedeDialog";
 import FinalizarOSDialog from "@/components/operacao/FinalizarOSDialog";
@@ -2165,7 +2166,7 @@ const OrdensServicoLista = () => {
               <FileCheck className="w-5 h-5 text-emerald-600" /> OS &amp; Comprovantes
             </DialogTitle>
             <p className="text-xs text-muted-foreground">
-              OS {osComprovantes?.numero || "—"} · {osComprovantes?.cliente || "—"}
+              {rotuloNumeroOS(osComprovantes?.numero)} · {osComprovantes?.cliente || "—"}
             </p>
           </DialogHeader>
           <div className="flex-1 min-h-0 overflow-hidden px-4 py-4">

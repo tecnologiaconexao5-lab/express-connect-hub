@@ -295,7 +295,7 @@ describe("4) Cadastro do cliente — Protocolo de Entrega (WhatsApp)", () => {
     expect(montarResumoPontosTexto([
       { sequencia: 1, rotulo: "Coleta", tipo: "coleta", statusConcluido: true, recebedor: null },
       { sequencia: 2, rotulo: "Entrega 1", tipo: "entrega", statusConcluido: true, recebedor: "Maria" },
-    ])).toContain("Ponto 02 (Entrega 1): Concluída — Recebedor: Maria");
+    ])).toContain("🔹 Ponto 02 – Entrega 1: ✅ Concluída (Receb.: Maria)");
   });
 });
 

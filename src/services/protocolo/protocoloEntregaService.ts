@@ -218,6 +218,7 @@ export interface EnviarProtocoloInput {
   mensagemOverride?: string | null;
   config?: ConfigProtocoloCliente;
   resumo?: ComprovanteOSResumo;
+  onEtapa?: (etapa: "gerando_pdf" | "enviando") => void;
 }
 
 /**
@@ -266,10 +267,14 @@ export async function enviarProtocoloWhatsApp(
     }
 
     const pdfInput = montarInputProtocolo(resumo);
+    input.onEtapa?.("gerando_pdf");
     const { blob, filename: nomePdf } = await gerarProtocoloEntregaPdfBlob(pdfInput);
     filename = nomePdf;
 
-    protocoloUrl = await uploadProtocoloPdfStorage(input.osId, filename, blob);
+    // Cópia no Storage em paralelo/background: NUNCA bloqueia o disparo da Edge.
+    // Só será gravada como protocolo_url se o upload concluir com sucesso.
+    const uploadPromise = uploadProtocoloPdfStorage(input.osId, filename, blob).catch(() => null);
+    const pdfBase64 = await blobParaBase64(blob);
 
     const mensagem = montarMensagemProtocolo(resumo, config, input.mensagemOverride);
     const body: Record<string, unknown> = {
@@ -277,10 +282,10 @@ export async function enviarProtocoloWhatsApp(
       telefone: numeroDestino,
       mensagem,
       filename,
+      pdf_base64: pdfBase64,
     };
-    if (protocoloUrl) body.pdf_url = protocoloUrl;
-    else body.pdf_base64 = await blobParaBase64(blob);
 
+    input.onEtapa?.("enviando");
     let resposta: RespostaEnvioWhatsApp | null = null;
     try {
       const { data, error } = await supabase.functions.invoke("whatsapp-protocolo", { body });
@@ -294,6 +299,8 @@ export async function enviarProtocoloWhatsApp(
     }
 
     const interpretado = interpretarRespostaEnvioWhatsApp(resposta);
+    // URL só é registrada se o upload em paralelo concluiu com sucesso.
+    protocoloUrl = await uploadPromise;
     await registrarEnvioProtocolo({
       osId: input.osId,
       numeroDestino,

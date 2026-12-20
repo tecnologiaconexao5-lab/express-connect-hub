@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { ArrowLeft, Plus, CheckCircle, Save, Calendar, Copy, MapPin, Trash2, Edit, AlertTriangle, FileText, Download, Eye, Loader2, Upload, Paperclip, Shield, Mail } from "lucide-react";
+import { ArrowLeft, Plus, CheckCircle, Save, Calendar, Copy, MapPin, Trash2, Edit, AlertTriangle, FileText, Download, Eye, Loader2, Upload, Paperclip, Shield, Mail, Info, Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -38,6 +38,7 @@ import {
   MODO_PROTOCOLO_OPCOES,
   validarNumeroProtocoloDigitado,
 } from "@/lib/protocoloWhatsapp";
+import { resolverGeofenceConfig, type GeofenceConfig } from "@/services/operacao/geofenceConfigService";
 
 const SETORES_CONTATO_CLIENTE = [
   { value: "Operacional", label: "Operacional" },
@@ -137,6 +138,15 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
   );
   const [c, setC] = useState<Partial<Cliente>>(initialC);
   const [baselineC, setBaselineC] = useState<Partial<Cliente>>(initialC);
+  const [abaAtiva, setAbaAtiva] = useState("gerais");
+  const [geofenceNotifCliente, setGeofenceNotifCliente] = useState<Pick<
+    GeofenceConfig,
+    | "notificarChegadaColeta"
+    | "notificarChegadaCliente"
+    | "notificarProximaEntrega"
+    | "escopoAplicado"
+  > | null>(null);
+  const [geofenceNotifLoading, setGeofenceNotifLoading] = useState(false);
   const exitGuard = useFormExitGuard({
     current: c,
     initial: baselineC,
@@ -213,6 +223,29 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
     }
     fetchTabelasValores();
   }, [clienteId]);
+
+  useEffect(() => {
+    const id = clienteId || c.id;
+    if (!id) {
+      setGeofenceNotifCliente(null);
+      return;
+    }
+    let ativo = true;
+    setGeofenceNotifLoading(true);
+    resolverGeofenceConfig({ clienteId: id })
+      .then((cfg) => {
+        if (ativo) setGeofenceNotifCliente(cfg);
+      })
+      .catch(() => {
+        if (ativo) setGeofenceNotifCliente(null);
+      })
+      .finally(() => {
+        if (ativo) setGeofenceNotifLoading(false);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [clienteId, c.id]);
 
   const fetchTabelasValores = async () => {
     try {
@@ -548,7 +581,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
       </div>
 
       {/* Abas */}
-      <Tabs defaultValue="gerais" className="w-full">
+      <Tabs value={abaAtiva} onValueChange={setAbaAtiva} className="w-full">
         <TabsList className="grid grid-cols-2 md:grid-cols-9 bg-muted/60 mb-6 h-auto p-1">
           <TabsTrigger value="gerais" className="py-2.5">Dados Gerais</TabsTrigger>
           <TabsTrigger value="enderecos" className="py-2.5">Endereços</TabsTrigger>
@@ -1122,6 +1155,77 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
         </TabsContent>
 
         <TabsContent value="protocolo" className="space-y-6">
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
+            <div className="flex items-start gap-2">
+              <Info className="w-4 h-4 text-indigo-600 mt-0.5 shrink-0" />
+              <div className="min-w-0 flex-1 space-y-2 text-xs text-slate-700">
+                <p className="font-bold text-sm text-indigo-900">Quem recebe o quê</p>
+                <div>
+                  <p className="font-semibold text-slate-800">Cliente contratante (esta aba)</p>
+                  <p>
+                    Recebe o PDF do Protocolo de Entrega ao finalizar a OS. Hoje o disparo automático ocorre
+                    <strong> ao finalizar a OS no TMS</strong>; concluir a operação pelo App ainda
+                    <strong> não</strong> dispara o protocolo automaticamente.
+                  </p>
+                </div>
+                <div>
+                  <p className="font-semibold text-slate-800 flex items-center gap-1">
+                    <Bell className="w-3.5 h-3.5 text-indigo-600" /> Destinatário final (aba Geofencing → Notificações automáticas)
+                  </p>
+                  <p>
+                    Já envia WhatsApp real pela fila <code>whatsapp-rastreio</code> nos marcos
+                    <strong> Chegada na coleta</strong>, <strong>Chegada ao cliente</strong> e
+                    <strong> Próxima entrega</strong>, lendo o telefone do ponto
+                    (<code>rota_paradas</code> → <code>ordens_servico</code>).
+                  </p>
+                </div>
+                <div className="rounded-lg border border-indigo-100 bg-white/80 p-2.5">
+                  <p className="mb-1.5 font-semibold text-slate-800">
+                    Status atual das notificações ao destinatário
+                    {geofenceNotifCliente ? ` (escopo efetivo: ${geofenceNotifCliente.escopoAplicado})` : ""}
+                  </p>
+                  {geofenceNotifLoading ? (
+                    <p className="text-slate-500">Carregando configuração de geofencing...</p>
+                  ) : geofenceNotifCliente ? (
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                      <div className="flex items-center justify-between gap-2 rounded border bg-slate-50/70 px-2 py-1">
+                        <span>Chegada na coleta</span>
+                        <Badge className={`text-[10px] ${geofenceNotifCliente.notificarChegadaColeta ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-slate-100 text-slate-600 border-slate-200"}`}>
+                          {geofenceNotifCliente.notificarChegadaColeta ? "Ligada" : "Desligada"}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded border bg-slate-50/70 px-2 py-1">
+                        <span>Chegada ao cliente</span>
+                        <Badge className={`text-[10px] ${geofenceNotifCliente.notificarChegadaCliente ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-slate-100 text-slate-600 border-slate-200"}`}>
+                          {geofenceNotifCliente.notificarChegadaCliente ? "Ligada" : "Desligada"}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded border bg-slate-50/70 px-2 py-1">
+                        <span>Próxima entrega</span>
+                        <Badge className={`text-[10px] ${geofenceNotifCliente.notificarProximaEntrega ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-slate-100 text-slate-600 border-slate-200"}`}>
+                          {geofenceNotifCliente.notificarProximaEntrega ? "Ligada" : "Desligada"}
+                        </Badge>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-slate-500">Não foi possível carregar a configuração de geofencing deste cliente.</p>
+                  )}
+                  <p className="mt-2 text-[11px] text-slate-500">
+                    Somente leitura — para alterar, use a aba <strong>Geofencing</strong> (não há switches duplicados aqui).
+                  </p>
+                </div>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-3 gap-1.5"
+              onClick={() => setAbaAtiva("geofencing")}
+            >
+              <Shield className="w-3.5 h-3.5" /> Abrir aba Geofencing
+            </Button>
+          </div>
           <Card>
             <CardHeader>
               <CardTitle className="text-base text-primary flex items-center gap-2">

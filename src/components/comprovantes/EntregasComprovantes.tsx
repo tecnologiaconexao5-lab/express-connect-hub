@@ -33,6 +33,7 @@ import {
   type EnvioProtocoloRegistro,
 } from "@/services/comprovantes/evidenciasManuaisService";
 import { montarInputProtocolo } from "@/services/protocolo/protocoloEntregaService";
+import { numeroOSLimpo, rotuloNumeroOS } from "@/lib/protocoloWhatsapp";
 import { gerarFichaComprovanteOS } from "@/lib/pdf/comprovanteOSFicha";
 import {
   gerarProtocoloEntregaCliente,
@@ -201,7 +202,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
     setGerandoProtocolo(true);
     try {
       await gerarProtocoloEntregaCliente(montarInputProtocolo(resumo));
-      toast.success(`PDF gerado: Protocolo de Entrega da OS ${resumo.numero || numeroOs || "OS"}.`);
+      toast.success(`PDF gerado: Protocolo de Entrega da ${rotuloNumeroOS(resumo.numero || numeroOs)}.`);
     } catch (err) {
       console.error("Erro ao gerar Protocolo de Entrega:", err);
       toast.error("Não foi possível gerar o Protocolo de Entrega.");
@@ -236,7 +237,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         const ext = ev.url.split("?")[0].split(".").pop()?.toLowerCase() || "jpg";
         fotos.push({
           url: ev.url,
-          filename: `${rotuloArquivo || `OS-${resumo?.numero || "OS"}`}-ponto-${String(ponto.sequencia).padStart(2, "0")}-foto-${idx + 1}.${ext}`,
+          filename: `${numeroOSLimpo(rotuloArquivo || "OS") || "OS"}-ponto-${String(ponto.sequencia).padStart(2, "0")}-foto-${idx + 1}.${ext}`,
         });
       });
     }
@@ -364,7 +365,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                 <FileCheck className="w-5 h-5 text-white" />
               </div>
               <div>
-                <p className="text-white font-extrabold text-sm leading-tight">OS {numero}</p>
+                <p className="text-white font-extrabold text-sm leading-tight">{rotuloNumeroOS(numero)}</p>
                 <p className="text-white/80 text-[11px]">
                   {resumo?.cliente || "—"}
                   {resumo?.prestadorNome ? ` • ${resumo.prestadorNome}` : ""}
@@ -501,7 +502,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                   onAbrirDossie: setDossiePodId,
                   onAnexarManual: setPontoManual,
                   onExcluirFotoManual: (p, ev) => void handleExcluirFotoManual(p, ev),
-                  onExportarFotosPonto: (p) => void exportarFotos([p], `OS-${resumo.numero || "OS"}`),
+                  onExportarFotosPonto: (p) => void exportarFotos([p], rotuloNumeroOS(resumo.numero)),
                 }))}
               </div>
             </div>

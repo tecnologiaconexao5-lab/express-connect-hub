@@ -30,7 +30,7 @@ export const MODO_PROTOCOLO_OPCOES: Array<{
 ];
 
 export const MENSAGEM_PROTOCOLO_PADRAO =
-  "Olá, {{cliente}}! Segue o *Protocolo de Entrega de Mercadorias* da OS {{os}}, referente à entrega de {{data}}.\n\n{{pontos}}\n\nQualquer dúvida, estamos à disposição. — Conexão Express";
+  "📦 CONEXÃO EXPRESS | PROTOCOLO DE ENTREGA\n\nOlá, {{cliente}}! 😊\n\nAgradecemos pela preferência e pela confiança em nossos serviços!\n\nSegue o protocolo referente à operação {{os}}, com entrega programada para {{data}}.\n\n📋 ACOMPANHAMENTO DA OPERAÇÃO:\n\n{{pontos}}\n\n🤝 A Conexão Express agradece a oportunidade de atendê-los e permanece à disposição para qualquer necessidade.\n\n🚚 Conexão Express\nAgilidade, compromisso e confiança em cada entrega!";
 
 export const LEGENDAS_RAPIDAS_PROTOCOLO = [
   "Fachada / Portaria",
@@ -149,14 +149,42 @@ export interface PontoResumoProtocolo {
   enderecoCompleto?: string | null;
 }
 
+function normalizarTextoStatus(valor: unknown): string {
+  return String(valor ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function classificarStatusPontoProtocolo(p: PontoResumoProtocolo): {
+  icone: string;
+  texto: string;
+  concluida: boolean;
+} {
+  const label = normalizarTextoStatus(p.statusLabel);
+  if (/ocorr|insucesso|devolu|recus|nao[\s_-]*entreg|falha|problema|extravi/.test(label)) {
+    return { icone: "⚠️", texto: "Ocorrência", concluida: false };
+  }
+  if (p.statusConcluido || /conclu|entreg|finaliz/.test(label)) {
+    return { icone: "✅", texto: "Concluída", concluida: true };
+  }
+  if (/andamento|em[\s_-]*rota|rota|saiu|chegou|carregando|coletando|desloc/.test(label)) {
+    return { icone: "🚚", texto: "Em andamento", concluida: false };
+  }
+  return { icone: "⏳", texto: "Pendente", concluida: false };
+}
+
 export function montarResumoPontosTexto(pontos: PontoResumoProtocolo[]): string {
   if (!pontos || pontos.length === 0) return "Sem pontos informados.";
   return pontos
     .map((p) => {
       const numero = String(p.sequencia).padStart(2, "0");
-      const status = p.statusLabel || (p.statusConcluido ? "Concluída" : "Pendente");
-      const recebedor = p.recebedor ? ` — Recebedor: ${p.recebedor}` : "";
-      return `• Ponto ${numero} (${p.rotulo || p.tipo || "Ponto"}): ${status}${recebedor}`;
+      const rotulo = String(p.rotulo || p.tipo || "Ponto").trim();
+      const status = classificarStatusPontoProtocolo(p);
+      const recebedor = status.concluida ? String(p.recebedor || "").trim() : "";
+      const sufixoRecebedor = recebedor ? ` (Receb.: ${recebedor})` : "";
+      return `🔹 Ponto ${numero} – ${rotulo}: ${status.icone} ${status.texto}${sufixoRecebedor}`;
     })
     .join("\n");
 }
@@ -228,6 +256,21 @@ export function interpretarRespostaEnvioWhatsApp(resposta: RespostaEnvioWhatsApp
 
 export function numeroSeguroProtocolo(valor?: string | null): string {
   return String(valor || "OS").replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 60);
+}
+
+/**
+ * Evita o texto duplicado "OS OS-..." quando o número já vem prefixado
+ * (ex.: OS-202612-1214). Retorna o número intacto com prefixo único.
+ */
+export function rotuloNumeroOS(numero?: string | null, fallback = "OS"): string {
+  const n = String(numero ?? "").trim();
+  if (!n || n === "—") return fallback;
+  return /^os[\s\-_/]/i.test(n) ? n : `OS ${n}`;
+}
+
+/** Remove um eventual prefixo "OS-"/"OS " do número (para nomes de arquivo). */
+export function numeroOSLimpo(numero?: string | null): string {
+  return String(numero ?? "").trim().replace(/^os[\s\-_/]+/i, "");
 }
 
 export function dataHoraLegivel(valor?: string | null): string {

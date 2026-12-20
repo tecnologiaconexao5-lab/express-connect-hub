@@ -3466,7 +3466,6 @@ export default function EscalaLista() {
                             </TableHeader>
                             <TableBody className="divide-y divide-slate-100">
                               {(() => {
-                                console.log("[DEBUG] Lista usada pelo Controle Diario:", listaControleDiario.length, "itens", listaControleDiario);
                                 if (listaControleDiarioFiltrada.length === 0) {
                                   return (
                                     <TableRow>
@@ -4411,7 +4410,7 @@ export default function EscalaLista() {
                        <div className="flex items-center justify-between">
                          <span className="text-[10px] font-black uppercase tracking-wide text-slate-500 flex items-center gap-1"><ShieldAlert className="w-3.5 h-3.5 text-indigo-600" /> Status do Agregado</span>
                          <Badge className={`text-[9px] font-bold ${homologAvaliacao && !homologAvaliacao.bloqueante && homologAvaliacao.concluidos >= homologAvaliacao.total ? "bg-emerald-100 text-emerald-700" : homologAvaliacao?.bloqueante ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
-                           {homologAvaliacao && !homologAvaliacao.bloqueante && homologAvaliacao.concluidos >= homologAvaliacao.total ? "17/17 Homologado" : homologAvaliacao ? `${homologAvaliacao.concluidos}/${homologAvaliacao.total} pendências` : "—"}
+                           {homologAvaliacao && !homologAvaliacao.bloqueante && homologAvaliacao.concluidos >= homologAvaliacao.total ? "17/17 Homologado" : homologAvaliacao ? `${homologAvaliacao.concluidos}/${homologAvaliacao.total} concluídos` : "—"}
                          </Badge>
                        </div>
                        <div className="grid grid-cols-1 gap-1 text-[11px]">
