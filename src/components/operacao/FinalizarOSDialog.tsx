@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Loader2, MapPin, AlertTriangle, Clock, ClipboardCheck } from "lucide-react";
+import { CheckCircle2, Loader2, MapPin, AlertTriangle, Clock, ClipboardCheck, MessageCircle, Send } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +17,11 @@ import {
   type ParadaFinalizacaoOS,
   type StatusBaixaParada,
 } from "@/services/operacao/finalizacaoOSService";
+import {
+  processarProtocoloAposFinalizacao,
+  type ResultadoProtocoloPosFinalizacao,
+} from "@/services/protocolo/protocoloEntregaService";
+import EnvioProtocoloWhatsAppDialog from "@/components/comprovantes/EnvioProtocoloWhatsAppDialog";
 
 interface FinalizarOSDialogProps {
   open: boolean;
@@ -65,6 +70,14 @@ export default function FinalizarOSDialog({
   const [recebedorGeral, setRecebedorGeral] = useState("");
   const [kmFinal, setKmFinal] = useState("");
   const [observacaoEncerramento, setObservacaoEncerramento] = useState("");
+  const [posProtocolo, setPosProtocolo] = useState<{
+    resultado: ResultadoProtocoloPosFinalizacao;
+    osId: string;
+    numeroOs?: string | null;
+    clienteId?: string | null;
+    clienteNome?: string;
+  } | null>(null);
+  const [envioDialogOpen, setEnvioDialogOpen] = useState(false);
 
   useEffect(() => {
     if (!open || !os?.id) return;
@@ -77,6 +90,8 @@ export default function FinalizarOSDialog({
     setRecebedorGeral("");
     setKmFinal("");
     setObservacaoEncerramento("");
+    setPosProtocolo(null);
+    setEnvioDialogOpen(false);
 
     (async () => {
       try {
@@ -134,7 +149,9 @@ export default function FinalizarOSDialog({
 
   const confirmar = async () => {
     if (!os?.id) return;
+    const osSnapshot = os;
     setSalvando(true);
+    let finalizou = false;
     try {
       if (modo === "rapida") {
         if (!dataHoraConclusao) {
@@ -206,16 +223,60 @@ export default function FinalizarOSDialog({
           `OS ${os.numero || ""} finalizada (detalhada) · ${resultado.paradasProcessadas} parada(s) processada(s).`,
         );
       }
-      onOpenChange(false);
-      onFinalizado?.();
+      finalizou = true;
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Falha ao finalizar a OS.");
+      return;
     } finally {
-      setSalvando(false);
+      if (!finalizou) setSalvando(false);
     }
+
+    // Pós-finalização: lê a preferência do cliente e envia/oferece o Protocolo.
+    // NUNCA bloqueia a finalização (processar... já é à prova de exceção).
+    let resultadoProtocolo: ResultadoProtocoloPosFinalizacao | null = null;
+    try {
+      resultadoProtocolo = await processarProtocoloAposFinalizacao({
+        osId: osSnapshot.id || "",
+        numeroOs: osSnapshot.numero,
+        clienteId: osSnapshot.clienteId || null,
+        operadorNome,
+        operadorId: (user as { id?: string } | null)?.id || null,
+      });
+    } catch (e) {
+      resultadoProtocolo = {
+        acao: "erro",
+        motivo: e instanceof Error ? e.message : "Falha ao processar o protocolo.",
+        totalFotos: 0,
+      };
+    }
+
+    if (resultadoProtocolo.acao === "enviado") {
+      toast.success("Protocolo de Entrega enviado automaticamente pelo WhatsApp.");
+    } else if (resultadoProtocolo.acao === "erro") {
+      toast.error(`OS finalizada, mas o protocolo não foi enviado: ${resultadoProtocolo.motivo || "falha no envio"}`);
+    } else if (resultadoProtocolo.acao === "nao_enviar_sem_foto") {
+      toast.info("OS finalizada. Envio automático do protocolo não realizado: sem fotos anexadas.");
+    }
+
+    if (resultadoProtocolo.acao !== "desativado") {
+      setPosProtocolo({
+        resultado: resultadoProtocolo,
+        osId: osSnapshot.id || "",
+        numeroOs: osSnapshot.numero,
+        clienteId: osSnapshot.clienteId || null,
+        clienteNome: osSnapshot.cliente || undefined,
+      });
+    } else {
+      setPosProtocolo(null);
+    }
+
+    setSalvando(false);
+    onOpenChange(false);
+    onFinalizado?.();
   };
 
   return (
+    <>
     <Dialog open={open} onOpenChange={(abrir) => { if (!salvando) onOpenChange(abrir); }}>
       <DialogContent className="w-[96vw] max-w-[980px] max-h-[92vh] flex flex-col overflow-hidden p-0 gap-0">
         <DialogHeader className="shrink-0 border-b bg-gradient-to-r from-emerald-50 via-white to-white px-6 py-4">
@@ -500,5 +561,86 @@ export default function FinalizarOSDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    {/* Pós-finalização — resultado do Protocolo de Entrega (não bloqueia a finalização) */}
+    <Dialog open={!!posProtocolo} onOpenChange={(abrir) => { if (!abrir) setPosProtocolo(null); }}>
+      <DialogContent className="w-[96vw] max-w-[560px]">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-emerald-800">
+            <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+            {posProtocolo?.resultado.acao === "erro"
+              ? "OS finalizada — falha no envio do protocolo"
+              : "OS finalizada"
+            }
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-2 py-1 text-sm text-slate-700">
+          {posProtocolo?.resultado.acao === "oferecer_manual" && (
+            <p>
+              A OS <strong>{posProtocolo.numeroOs || ""}</strong> foi finalizada. Deseja enviar o
+              <strong> Protocolo de Entrega de Mercadorias</strong> ao cliente pelo WhatsApp agora?
+            </p>
+          )}
+          {posProtocolo?.resultado.acao === "erro" && (
+            <>
+              <p>A OS foi finalizada normalmente, mas o protocolo não foi enviado pelo WhatsApp:</p>
+              <p className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
+                {posProtocolo.resultado.motivo || "Falha no envio do protocolo."}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Você pode tentar reenviar agora ou depois pelo botão em OS &amp; Comprovantes.
+              </p>
+            </>
+          )}
+          {posProtocolo?.resultado.acao === "nao_enviar_sem_foto" && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+              Envio automático não realizado: {posProtocolo.resultado.motivo || "o cliente exige ao menos 1 foto."}
+              {" "}Anexe fotos no ponto em <strong>OS &amp; Comprovantes</strong> ou faça o envio manual.
+            </p>
+          )}
+          {posProtocolo?.resultado.acao === "enviado" && (
+            <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">
+              Protocolo de Entrega enviado automaticamente pelo WhatsApp para o cliente.
+            </p>
+          )}
+        </div>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={() => setPosProtocolo(null)}>
+            Fechar
+          </Button>
+          {posProtocolo?.resultado.acao === "oferecer_manual" && (
+            <Button
+              className="gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700"
+              onClick={() => setEnvioDialogOpen(true)}
+            >
+              <Send className="h-4 w-4" /> Enviar Protocolo no WhatsApp agora
+            </Button>
+          )}
+          {posProtocolo?.resultado.acao === "erro" && (
+            <Button
+              className="gap-1.5 bg-red-600 text-white hover:bg-red-700"
+              onClick={() => setEnvioDialogOpen(true)}
+            >
+              <MessageCircle className="h-4 w-4" /> Tentar reenviar
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <EnvioProtocoloWhatsAppDialog
+      open={envioDialogOpen}
+      onOpenChange={setEnvioDialogOpen}
+      osId={posProtocolo?.osId || ""}
+      numeroOs={posProtocolo?.numeroOs}
+      clienteId={posProtocolo?.clienteId || null}
+      onEnviado={() => {
+        setPosProtocolo((atual) => atual ? {
+          ...atual,
+          resultado: { ...atual.resultado, acao: "enviado", motivo: undefined },
+        } : atual);
+      }}
+    />
+    </>
   );
 }

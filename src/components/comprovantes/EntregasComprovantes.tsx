@@ -2,24 +2,42 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Package, MapPin, Truck, User, Calendar, Camera, CheckCircle2,
   AlertTriangle, Eye, Loader2, FileCheck, Clock, FileDown, Copy, Check,
+  Download, ImagePlus, MessageCircle, Pencil, Trash2, FileText,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { formatarDuracaoMin } from "@/services/escala/escalaTemposService";
 import DossieEntregaSheet from "@/components/comprovantes/DossieEntregaSheet";
+import AnexarEvidenciaManualDialog from "@/components/comprovantes/AnexarEvidenciaManualDialog";
+import EnvioProtocoloWhatsAppDialog from "@/components/comprovantes/EnvioProtocoloWhatsAppDialog";
 import {
   buscarEntregasDaOS,
   buscarComprovanteOS,
   type EntregaOS,
   type ComprovanteOSResumo,
   type PontoComprovanteOS,
+  type EvidenciaPontoComprovante,
 } from "@/services/comprovantes/comprovantesService";
+import {
+  baixarArquivoDeUrl,
+  listarEnviosProtocoloOS,
+  listarEvidenciasManuaisOS,
+  removerArquivoFotoManual,
+  salvarEvidenciaManualPonto,
+  type EnvioProtocoloRegistro,
+} from "@/services/comprovantes/evidenciasManuaisService";
+import { montarInputProtocolo } from "@/services/protocolo/protocoloEntregaService";
 import { gerarFichaComprovanteOS } from "@/lib/pdf/comprovanteOSFicha";
+import {
+  gerarProtocoloEntregaCliente,
+  gerarProtocoloEntregaPdfBlob,
+} from "@/lib/pdf/protocoloClientePdf";
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import { eventTypeToLabel } from "@/components/torre-controle/eventAdapter";
 import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
@@ -51,36 +69,47 @@ function evidenciasDaEntrega(entrega: EntregaOS): { url: string; label: string }
 
 /**
  * Visão ÚNICA e profissional de "Comprovantes e Entrega da OS".
- *  - Cabeçalho resumido (OS, cliente, prestador/placa, status) + Baixar PDF;
+ *  - Cabeçalho resumido (OS, cliente, prestador/placa, status) + PDFs;
  *  - Resumo por parada (Coleta + Entrega 1..N) com recebedor, horário,
  *    observação e grade de fotos/assinatura (ampliáveis) — cada parada exibe
  *    SOMENTE as suas próprias evidências;
+ *  - Anexo manual de fotos/baixa por ponto (staff) convivendo com o POD do App;
+ *  - Envio do Protocolo de Entrega pelo WhatsApp;
  *  - "Ver comprovante (POD)" por parada e Linha do Tempo em aba secundária.
  */
 export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprovantesProps) {
   const [entregas, setEntregas] = useState<EntregaOS[]>([]);
   const [resumo, setResumo] = useState<ComprovanteOSResumo | null>(null);
+  const [envios, setEnvios] = useState<EnvioProtocoloRegistro[]>([]);
   const [loading, setLoading] = useState(true);
   const [gerandoPdf, setGerandoPdf] = useState(false);
+  const [gerandoProtocolo, setGerandoProtocolo] = useState(false);
+  const [exportandoFotos, setExportandoFotos] = useState(false);
   const [galeriaUrl, setGaleriaUrl] = useState<string | null>(null);
   const [dossiePodId, setDossiePodId] = useState<string | null>(null);
   const [copiadoPontos, setCopiadoPontos] = useState(false);
+  const [pontoManual, setPontoManual] = useState<PontoComprovanteOS | null>(null);
+  const [dialogEnvioOpen, setDialogEnvioOpen] = useState(false);
+  const [previewPdf, setPreviewPdf] = useState<{ url: string; filename: string } | null>(null);
 
   const carregar = useCallback(async () => {
     if (!osId) {
       setEntregas([]);
       setResumo(null);
+      setEnvios([]);
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const [entregasRes, resumoRes] = await Promise.all([
+      const [entregasRes, resumoRes, enviosRes] = await Promise.all([
         buscarEntregasDaOS(osId),
         buscarComprovanteOS(osId, numeroOs),
+        listarEnviosProtocoloOS(osId),
       ]);
       setEntregas(entregasRes);
       setResumo(resumoRes);
+      setEnvios(enviosRes);
     } finally {
       setLoading(false);
     }
@@ -89,6 +118,14 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   useEffect(() => {
     carregar();
   }, [carregar]);
+
+  // Libera o Blob URL da pré-visualização do protocolo.
+  useEffect(() => {
+    const atual = previewPdf;
+    return () => {
+      if (atual?.url) URL.revokeObjectURL(atual.url);
+    };
+  }, [previewPdf]);
 
   // Tempo real: mantém a OS aberta sincronizada com App/TMS enquanto o usuário visualiza.
   useEffect(() => {
@@ -159,6 +196,112 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
     }
   }, [resumo, osId, numeroOs]);
 
+  const handleBaixarProtocoloCliente = useCallback(async () => {
+    if (!resumo) return;
+    setGerandoProtocolo(true);
+    try {
+      await gerarProtocoloEntregaCliente(montarInputProtocolo(resumo));
+      toast.success(`PDF gerado: Protocolo de Entrega da OS ${resumo.numero || numeroOs || "OS"}.`);
+    } catch (err) {
+      console.error("Erro ao gerar Protocolo de Entrega:", err);
+      toast.error("Não foi possível gerar o Protocolo de Entrega.");
+    } finally {
+      setGerandoProtocolo(false);
+    }
+  }, [resumo, numeroOs]);
+
+  const handlePrevisualizarProtocolo = useCallback(async () => {
+    if (!resumo) return;
+    setGerandoProtocolo(true);
+    try {
+      const { blob, filename } = await gerarProtocoloEntregaPdfBlob(montarInputProtocolo(resumo));
+      const url = URL.createObjectURL(blob);
+      setPreviewPdf((anterior) => {
+        if (anterior?.url) URL.revokeObjectURL(anterior.url);
+        return { url, filename };
+      });
+    } catch (err) {
+      console.error("Erro ao pré-visualizar Protocolo de Entrega:", err);
+      toast.error("Não foi possível pré-visualizar o Protocolo de Entrega.");
+    } finally {
+      setGerandoProtocolo(false);
+    }
+  }, [resumo]);
+
+  const exportarFotos = useCallback(async (pontos: PontoComprovanteOS[], rotuloArquivo?: string) => {
+    const fotos: Array<{ url: string; filename: string }> = [];
+    for (const ponto of pontos) {
+      (ponto.evidencia || []).forEach((ev, idx) => {
+        if (!ev.url) return;
+        const ext = ev.url.split("?")[0].split(".").pop()?.toLowerCase() || "jpg";
+        fotos.push({
+          url: ev.url,
+          filename: `${rotuloArquivo || `OS-${resumo?.numero || "OS"}`}-ponto-${String(ponto.sequencia).padStart(2, "0")}-foto-${idx + 1}.${ext}`,
+        });
+      });
+    }
+    if (fotos.length === 0) {
+      toast.info("Não há fotos para exportar.");
+      return;
+    }
+    setExportandoFotos(true);
+    try {
+      let ok = 0;
+      for (const foto of fotos) {
+        const baixou = await baixarArquivoDeUrl(foto.url, foto.filename);
+        if (baixou) ok += 1;
+      }
+      toast.success(
+        ok > 0
+          ? `${ok} foto(s) exportada(s).`
+          : "Não foi possível baixar automaticamente; as fotos foram abertas em nova aba.",
+      );
+    } finally {
+      setExportandoFotos(false);
+    }
+  }, [resumo]);
+
+  const handleExcluirFotoManual = useCallback(async (ponto: PontoComprovanteOS, ev: EvidenciaPontoComprovante) => {
+    if (ev.origem !== "manual") return;
+    const confirmado = typeof window === "undefined" ? true : window.confirm("Excluir esta foto anexada manualmente?");
+    if (!confirmado) return;
+    try {
+      const manuais = await listarEvidenciasManuaisOS(osId);
+      const atual = manuais.find((m) => m.sequencia === ponto.sequencia);
+      if (!atual) {
+        toast.error("Registro manual não encontrado para este ponto.");
+        return;
+      }
+      const removidas = atual.fotos.filter((f) => f.url === ev.url || (ev.id && f.id === ev.id));
+      const restantes = atual.fotos.filter((f) => !(f.url === ev.url || (ev.id && f.id === ev.id)));
+      await Promise.all(removidas.map((f) => removerArquivoFotoManual(f.path)));
+      const { error } = await salvarEvidenciaManualPonto({
+        osId,
+        sequencia: atual.sequencia,
+        tipo: atual.tipo,
+        rotulo: atual.rotulo,
+        endereco: atual.endereco,
+        destinatario: atual.destinatario,
+        recebedor: atual.recebedor,
+        documento: atual.documento,
+        parentesco: atual.parentesco,
+        dataHoraBaixa: atual.data_hora_baixa,
+        concluido: atual.concluido,
+        fotos: restantes,
+        criadoPor: atual.criado_por,
+        criadoPorId: atual.criado_por_id,
+      });
+      if (error) {
+        toast.error(`Falha ao excluir foto: ${error}`);
+        return;
+      }
+      toast.success("Foto manual excluída.");
+      await carregar();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Falha ao excluir foto manual.");
+    }
+  }, [osId, carregar]);
+
   // PROMPT 3 — "Copiar Pontos": exporta a rota em texto limpo (ordem real).
   const copiarPontos = useCallback(async () => {
     if (!resumo || resumo.pontos.length === 0) return;
@@ -208,6 +351,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   }
 
   const numero = resumo?.numero || numeroOs || "—";
+  const ultimoEnvio = envios[0] || null;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
@@ -228,15 +372,44 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                 </p>
               </div>
             </div>
-            <Button
-              size="sm"
-              onClick={handleBaixarPDF}
-              disabled={gerandoPdf || !resumo}
-              className="h-8 gap-1.5 bg-white text-[#EA580C] hover:bg-white/90 text-xs font-bold"
-            >
-              {gerandoPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
-              {gerandoPdf ? "Gerando PDF..." : "Baixar PDF Oficial"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                onClick={handleBaixarPDF}
+                disabled={gerandoPdf || !resumo}
+                className="h-8 gap-1.5 bg-white text-[#EA580C] hover:bg-white/90 text-xs font-bold"
+              >
+                {gerandoPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+                {gerandoPdf ? "Gerando PDF..." : "Baixar PDF Oficial"}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => void handlePrevisualizarProtocolo()}
+                disabled={gerandoProtocolo || !resumo}
+                className="h-8 gap-1.5 bg-white/95 text-[#EA580C] hover:bg-white text-xs font-bold"
+              >
+                {gerandoProtocolo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
+                Pré-visualizar
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => void handleBaixarProtocoloCliente()}
+                disabled={gerandoProtocolo || !resumo}
+                className="h-8 gap-1.5 bg-[#2E1065] text-white hover:bg-[#24104f] text-xs font-bold"
+              >
+                {gerandoProtocolo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                Baixar Protocolo Cliente
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => setDialogEnvioOpen(true)}
+                disabled={!resumo}
+                className="h-8 gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-bold"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                Enviar Protocolo WhatsApp
+              </Button>
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 bg-slate-50/60">
@@ -257,6 +430,20 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                 <AlertTriangle className="w-3 h-3 mr-1" /> {resumo.totalPendentes} pendente(s)
               </Badge>
             </>
+          )}
+          {ultimoEnvio && (
+            ultimoEnvio.status === "enviado" ? (
+              <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">
+                <CheckCircle2 className="w-3 h-3 mr-1" />
+                Protocolo enviado em {formatarDataBR(ultimoEnvio.enviado_em)} às {formatarHoraBR(ultimoEnvio.enviado_em)}
+              </Badge>
+            ) : (
+              <button type="button" onClick={() => setDialogEnvioOpen(true)} title={ultimoEnvio.motivo || "Falha no envio"}>
+                <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200 text-[10px] cursor-pointer hover:bg-red-100">
+                  <AlertTriangle className="w-3 h-3 mr-1" /> Falha no envio — Reenviar
+                </Badge>
+              </button>
+            )
           )}
         </div>
       </Card>
@@ -282,20 +469,40 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                     Pontos da Rota ({resumo.pontos.length})
                   </h3>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-7 gap-1.5 text-[11px] font-semibold border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10"
-                  onClick={() => void copiarPontos()}
-                  title="Copiar todos os pontos da rota em texto"
-                >
-                  {copiadoPontos ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiadoPontos ? "Copiado!" : "Copiar Pontos"}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1.5 text-[11px] font-semibold border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10"
+                    onClick={() => void exportarFotos(resumo.pontos)}
+                    disabled={exportandoFotos}
+                    title="Exportar todas as fotos da OS"
+                  >
+                    {exportandoFotos ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    Exportar fotos da OS
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1.5 text-[11px] font-semibold border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10"
+                    onClick={() => void copiarPontos()}
+                    title="Copiar todos os pontos da rota em texto"
+                  >
+                    {copiadoPontos ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiadoPontos ? "Copiado!" : "Copiar Pontos"}
+                  </Button>
+                </div>
               </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                {resumo.pontos.map((ponto) => renderPonto(ponto, setGaleriaUrl, setDossiePodId))}
+                {resumo.pontos.map((ponto) => renderPonto(ponto, {
+                  onAbrirGaleria: setGaleriaUrl,
+                  onAbrirDossie: setDossiePodId,
+                  onAnexarManual: setPontoManual,
+                  onExcluirFotoManual: (p, ev) => void handleExcluirFotoManual(p, ev),
+                  onExportarFotosPonto: (p) => void exportarFotos([p], `OS-${resumo.numero || "OS"}`),
+                }))}
               </div>
             </div>
           )}
@@ -343,6 +550,70 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         numeroOs={numeroOs}
       />
 
+      <AnexarEvidenciaManualDialog
+        open={!!pontoManual}
+        onOpenChange={(o) => { if (!o) setPontoManual(null); }}
+        osId={osId}
+        ponto={pontoManual}
+        onSaved={() => void carregar()}
+      />
+
+      <EnvioProtocoloWhatsAppDialog
+        open={dialogEnvioOpen}
+        onOpenChange={setDialogEnvioOpen}
+        osId={osId}
+        numeroOs={resumo?.numero || numeroOs}
+        clienteId={resumo?.clienteId || null}
+        onEnviado={() => void carregar()}
+      />
+
+      <Dialog
+        open={!!previewPdf}
+        onOpenChange={(o) => {
+          if (!o) {
+            setPreviewPdf((atual) => {
+              if (atual?.url) URL.revokeObjectURL(atual.url);
+              return null;
+            });
+          }
+        }}
+      >
+        <DialogContent className="w-[96vw] max-w-[1100px] h-[92vh] flex flex-col overflow-hidden p-0 gap-0">
+          <DialogHeader className="shrink-0 border-b px-6 py-3">
+            <DialogTitle className="flex items-center gap-2 text-sm">
+              <FileText className="w-4 h-4 text-[#2E1065]" />
+              Pré-visualização — Protocolo de Entrega de Mercadorias
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 bg-slate-100 p-3">
+            {previewPdf && (
+              <iframe
+                title="Pré-visualização do Protocolo de Entrega"
+                src={previewPdf.url}
+                className="w-full h-full rounded border bg-white"
+              />
+            )}
+          </div>
+          <div className="shrink-0 flex items-center justify-end gap-2 border-t bg-white px-6 py-3">
+            <Button variant="outline" onClick={() => {
+              setPreviewPdf((atual) => {
+                if (atual?.url) URL.revokeObjectURL(atual.url);
+                return null;
+              });
+            }}>
+              Fechar
+            </Button>
+            {previewPdf && (
+              <Button asChild className="gap-1.5 bg-[#2E1065] text-white hover:bg-[#24104f]">
+                <a href={previewPdf.url} download={previewPdf.filename}>
+                  <FileDown className="w-4 h-4" /> Baixar PDF
+                </a>
+              </Button>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <Lightbox
         open={!!galeriaUrl}
         media={galeriaMedia}
@@ -361,24 +632,52 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   );
 }
 
+interface HandlersPonto {
+  onAbrirGaleria: (url: string) => void;
+  onAbrirDossie: (podId: string) => void;
+  onAnexarManual: (ponto: PontoComprovanteOS) => void;
+  onExcluirFotoManual: (ponto: PontoComprovanteOS, ev: EvidenciaPontoComprovante) => void;
+  onExportarFotosPonto: (ponto: PontoComprovanteOS) => void;
+}
+
 /** Card de um ponto da rota (Coleta + Entrega 1..N), com evidências próprias. */
-function renderPonto(
-  ponto: PontoComprovanteOS,
-  onAbrirGaleria: (url: string) => void,
-  onAbrirDossie: (podId: string) => void,
-) {
+function renderPonto(ponto: PontoComprovanteOS, handlers: HandlersPonto) {
   return (
     <Card key={`ponto-${ponto.sequencia}`} className="border shadow-sm overflow-hidden">
       <CardContent className="p-0">
-        <div className="flex items-center justify-between gap-3 border-b bg-slate-50/60 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50/60 px-4 py-2.5">
           <div className="flex items-center gap-2">
             <span className="w-7 h-7 rounded-lg bg-[#F97316]/10 text-[#F97316] flex items-center justify-center text-[11px] font-black">
               {String(ponto.sequencia).padStart(2, "0")}
             </span>
             <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">{ponto.rotulo}</span>
             <Badge variant="outline" className="text-[9px] text-slate-500 bg-white uppercase">{ponto.tipo}</Badge>
+            {ponto.origemManual && (
+              <Badge variant="outline" className="text-[9px] text-orange-700 bg-orange-50 border-orange-200 uppercase">
+                Manual TMS
+              </Badge>
+            )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1 border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10 text-[10px] font-bold"
+              onClick={() => handlers.onAnexarManual(ponto)}
+            >
+              <ImagePlus className="w-3 h-3" /> Anexar fotos / baixa manual
+            </Button>
+            {ponto.evidencia.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1 border-slate-300 text-slate-600 hover:bg-slate-50 text-[10px] font-bold"
+                onClick={() => handlers.onExportarFotosPonto(ponto)}
+                title="Exportar fotos do ponto"
+              >
+                <Download className="w-3 h-3" /> Exportar fotos
+              </Button>
+            )}
             <Badge
               variant="outline"
               className={ponto.statusConcluido
@@ -395,7 +694,7 @@ function renderPonto(
                 size="sm"
                 variant="outline"
                 className="h-7 gap-1 border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10 text-[10px] font-bold"
-                onClick={() => onAbrirDossie(ponto.podId!)}
+                onClick={() => handlers.onAbrirDossie(ponto.podId!)}
               >
                 <Eye className="w-3 h-3" /> Ver comprovante (POD)
               </Button>
@@ -434,8 +733,20 @@ function renderPonto(
               {ponto.documentoRecebedor && (
                 <p className="text-[10px] text-slate-500 truncate">{ponto.documentoRecebedor}</p>
               )}
+              {ponto.parentesco && (
+                <p className="text-[10px] text-slate-500 truncate">{ponto.parentesco}</p>
+              )}
             </div>
           </div>
+          {ponto.destinatario && (
+            <div className="col-span-2 md:col-span-4 flex items-start gap-2">
+              <Truck className="w-3.5 h-3.5 text-[#F97316] mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Destinatário</p>
+                <p className="text-xs font-bold text-slate-800">{ponto.destinatario}</p>
+              </div>
+            </div>
+          )}
         </div>
 
         {ponto.observacao && (
@@ -450,30 +761,67 @@ function renderPonto(
         {ponto.evidencia.length > 0 ? (
           <div className="flex flex-wrap gap-2 px-4 pb-4">
             {ponto.evidencia.map((ev) => (
-              <button
+              <div
                 key={`${ponto.sequencia}-${ev.url}`}
-                type="button"
-                onClick={() => onAbrirGaleria(ev.url)}
                 className="group relative block overflow-hidden rounded-lg border border-slate-200 bg-white"
-                title={`Ampliar ${ev.label}`}
               >
-                <img
-                  src={ev.url}
-                  alt={ev.label}
-                  loading="lazy"
-                  className="h-24 w-32 object-cover transition group-hover:opacity-90"
-                />
-                <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                  {ev.label}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handlers.onAbrirGaleria(ev.url)}
+                  className="block"
+                  title={`Ampliar ${ev.label}`}
+                >
+                  <img
+                    src={ev.url}
+                    alt={ev.label}
+                    loading="lazy"
+                    className="h-24 w-32 object-cover transition group-hover:opacity-90"
+                  />
+                  <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    {ev.label}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void baixarArquivoDeUrl(ev.url, ev.label || "foto.jpg");
+                  }}
+                  className="absolute top-1 left-1 rounded bg-black/55 p-1 text-white hover:bg-black/75"
+                  title="Baixar foto"
+                >
+                  <Download className="w-3 h-3" />
+                </button>
+                {ev.origem === "manual" && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlers.onExcluirFotoManual(ponto, ev);
+                    }}
+                    className="absolute top-1 right-1 rounded bg-red-600/85 p-1 text-white hover:bg-red-700"
+                    title="Excluir foto manual"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
             ))}
           </div>
         ) : (
-          <div className="px-4 pb-3">
+          <div className="px-4 pb-3 flex items-center justify-between gap-2">
             <span className="text-[10px] text-slate-400 italic flex items-center gap-1">
               <AlertTriangle className="w-3 h-3" /> Sem evidências registradas para este ponto
             </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 text-[10px] font-bold border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10"
+              onClick={() => handlers.onAnexarManual(ponto)}
+            >
+              <Pencil className="w-3 h-3" /> Anexar fotos / baixa manual
+            </Button>
           </div>
         )}
       </CardContent>

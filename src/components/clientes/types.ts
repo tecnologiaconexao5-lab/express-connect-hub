@@ -46,6 +46,10 @@ export interface Cliente {
   canhotoObrigatorio?: boolean;
   assinaturaLegivel?: boolean;
   protocoloObrigatorio?: boolean;
+  protocoloWhatsappModo?: "desativado" | "manual" | "automatico";
+  protocoloWhatsappNumero?: string;
+  protocoloWhatsappExigirFoto?: boolean;
+  protocoloWhatsappMensagem?: string;
   geolocalizacao?: boolean;
   tabelaValoresPadraoId?: string;
 

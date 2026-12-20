@@ -46,6 +46,8 @@ import { STATUS_GLOBAL_ORDER, STATUS_GLOBAL_INFO, obterClasseDotGlobal, obterCla
 import { FavoritosDropdown, SaveFavoritoButton } from "@/components/enderecos/EnderecosFavoritos";
 import CompartilharRastreioModal from "./CompartilharRastreioModal";
 import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes";
+import EnvioProtocoloWhatsAppDialog from "@/components/comprovantes/EnvioProtocoloWhatsAppDialog";
+import { processarProtocoloAposFinalizacao } from "@/services/protocolo/protocoloEntregaService";
 import { verificarInadimplenciaCliente } from "@/services/financeiro/inadimplenciaService";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
 import { useFormExitGuard } from "@/hooks/useFormExitGuard";
@@ -2583,6 +2585,12 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
   const [finalizarRecebedor, setFinalizarRecebedor] = useState("");
   const [finalizarObservacao, setFinalizarObservacao] = useState("");
   const [finalizarComprovante, setFinalizarComprovante] = useState<File | null>(null);
+  const [protocoloPosOpen, setProtocoloPosOpen] = useState(false);
+  const [protocoloPosSnapshot, setProtocoloPosSnapshot] = useState<{
+    osId: string;
+    numeroOs?: string;
+    clienteId?: string | null;
+  } | null>(null);
   const [finalizandoOS, setFinalizandoOS] = useState(false);
 
   const selecionarModoAlocacao = (modo: ModoAlocacao) => {
@@ -2791,6 +2799,30 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       toast.success("OS finalizada (baixa operacional).");
       const diag = await diagnosticarOS(data.id);
       setDiagnosticoEscala(diag);
+
+      // Pós-finalização: Protocolo de Entrega (nunca bloqueia a finalização da OS).
+      try {
+        const res = await processarProtocoloAposFinalizacao({
+          osId: data.id,
+          numeroOs: data.numero,
+          clienteId: data.clienteId || null,
+        });
+        if (res.acao === "enviado") {
+          toast.success("Protocolo de Entrega enviado automaticamente pelo WhatsApp.");
+        } else if (res.acao === "erro") {
+          setProtocoloPosSnapshot({ osId: data.id, numeroOs: data.numero, clienteId: data.clienteId || null });
+          toast.error(`OS finalizada, mas o protocolo não foi enviado: ${res.motivo || "falha no envio"}`, {
+            action: { label: "Tentar reenviar", onClick: () => setProtocoloPosOpen(true) },
+          });
+        } else if (res.acao === "oferecer_manual") {
+          setProtocoloPosSnapshot({ osId: data.id, numeroOs: data.numero, clienteId: data.clienteId || null });
+          setProtocoloPosOpen(true);
+        } else if (res.acao === "nao_enviar_sem_foto") {
+          toast.info(res.motivo || "Envio automático do protocolo não realizado: sem fotos anexadas.");
+        }
+      } catch (e) {
+        console.warn("Falha ao processar protocolo pós-finalização:", e);
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Falha ao finalizar a OS.");
     } finally {
@@ -6438,6 +6470,14 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <EnvioProtocoloWhatsAppDialog
+          open={protocoloPosOpen}
+          onOpenChange={setProtocoloPosOpen}
+          osId={protocoloPosSnapshot?.osId || data.id || ""}
+          numeroOs={protocoloPosSnapshot?.numeroOs || data.numero}
+          clienteId={protocoloPosSnapshot?.clienteId ?? data.clienteId ?? null}
+        />
     </PremiumDocumentDialog>
    );
   };

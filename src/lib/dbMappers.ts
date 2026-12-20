@@ -691,6 +691,10 @@ export interface ClienteForm {
   canhotoObrigatorio?: boolean;
   assinaturaLegivel?: boolean;
   protocoloObrigatorio?: boolean;
+  protocoloWhatsappModo?: "desativado" | "manual" | "automatico";
+  protocoloWhatsappNumero?: string;
+  protocoloWhatsappExigirFoto?: boolean;
+  protocoloWhatsappMensagem?: string;
   geolocalizacao?: boolean;
   tabelaValoresPadraoId?: string;
 
@@ -753,6 +757,10 @@ export interface ClienteRow {
   canhoto_obrigatorio?: boolean;
   assinatura_legivel?: boolean;
   protocolo_obrigatorio?: boolean;
+  protocolo_whatsapp_modo?: string;
+  protocolo_whatsapp_numero?: string | null;
+  protocolo_whatsapp_exigir_foto?: boolean;
+  protocolo_whatsapp_mensagem?: string | null;
   geolocalizacao?: boolean;
   tabela_valores_padrao_id?: string;
 
@@ -883,6 +891,10 @@ export const toClienteInsert = (form: Partial<ClienteForm>): Record<string, unkn
   if (form.canhotoObrigatorio !== undefined) d.canhoto_obrigatorio = form.canhotoObrigatorio;
   if (form.assinaturaLegivel !== undefined) d.assinatura_legivel = form.assinaturaLegivel;
   if (form.protocoloObrigatorio !== undefined) d.protocolo_obrigatorio = form.protocoloObrigatorio;
+  if (form.protocoloWhatsappModo !== undefined) d.protocolo_whatsapp_modo = form.protocoloWhatsappModo || "manual";
+  if (form.protocoloWhatsappNumero !== undefined) d.protocolo_whatsapp_numero = form.protocoloWhatsappNumero || null;
+  if (form.protocoloWhatsappExigirFoto !== undefined) d.protocolo_whatsapp_exigir_foto = form.protocoloWhatsappExigirFoto;
+  if (form.protocoloWhatsappMensagem !== undefined) d.protocolo_whatsapp_mensagem = form.protocoloWhatsappMensagem || null;
   if (form.geolocalizacao !== undefined) d.geolocalizacao = form.geolocalizacao;
   if (has(form.tabelaValoresPadraoId)) d.tabela_valores_padrao_id = form.tabelaValoresPadraoId;
 
@@ -894,7 +906,7 @@ export const toClienteInsert = (form: Partial<ClienteForm>): Record<string, unkn
   if (form.envioXml !== undefined) d.envio_xml = form.envioXml;
   if (has(form.observacoesFiscais)) d.observacoes_fiscais = form.observacoesFiscais;
   if (has(form.municipioPadrao)) d.municipio_padrao = form.municipioPadrao;
-  if (has(form.regimeTributario)) d.regime_tributario = form.regimeTributario;
+  if (form.regimeTributario !== undefined) d.regime_tributario = form.regimeTributario;
   if (form.aliquotaIss !== undefined) d.aliquota_iss = form.aliquotaIss;
   if (form.incentivoFiscal !== undefined) d.incentivo_fiscal = form.incentivoFiscal;
 
@@ -958,6 +970,10 @@ export const toClienteUpdate = (form: Partial<ClienteForm>): Record<string, unkn
   if (form.canhotoObrigatorio !== undefined) d.canhoto_obrigatorio = form.canhotoObrigatorio;
   if (form.assinaturaLegivel !== undefined) d.assinatura_legivel = form.assinaturaLegivel;
   if (form.protocoloObrigatorio !== undefined) d.protocolo_obrigatorio = form.protocoloObrigatorio;
+  if (form.protocoloWhatsappModo !== undefined) d.protocolo_whatsapp_modo = form.protocoloWhatsappModo || "manual";
+  if (form.protocoloWhatsappNumero !== undefined) d.protocolo_whatsapp_numero = form.protocoloWhatsappNumero || null;
+  if (form.protocoloWhatsappExigirFoto !== undefined) d.protocolo_whatsapp_exigir_foto = form.protocoloWhatsappExigirFoto;
+  if (form.protocoloWhatsappMensagem !== undefined) d.protocolo_whatsapp_mensagem = form.protocoloWhatsappMensagem || null;
   if (form.geolocalizacao !== undefined) d.geolocalizacao = form.geolocalizacao;
   if (has(form.tabelaValoresPadraoId)) d.tabela_valores_padrao_id = form.tabelaValoresPadraoId;
 
@@ -1037,6 +1053,14 @@ export const fromClienteRow = (item: ClienteRow): ClienteForm => ({
   canhotoObrigatorio: item.canhoto_obrigatorio ?? false,
   assinaturaLegivel: item.assinatura_legivel ?? false,
   protocoloObrigatorio: item.protocolo_obrigatorio ?? false,
+  protocoloWhatsappModo: (() => {
+    const m = String(item.protocolo_whatsapp_modo || "").toLowerCase();
+    if (m === "desativado" || m === "automatico" || m === "manual") return m as "desativado" | "automatico" | "manual";
+    return "manual" as const;
+  })(),
+  protocoloWhatsappNumero: item.protocolo_whatsapp_numero || "",
+  protocoloWhatsappExigirFoto: item.protocolo_whatsapp_exigir_foto ?? true,
+  protocoloWhatsappMensagem: item.protocolo_whatsapp_mensagem || "",
   geolocalizacao: item.geolocalizacao ?? false,
   tabelaValoresPadraoId: item.tabela_valores_padrao_id,
 

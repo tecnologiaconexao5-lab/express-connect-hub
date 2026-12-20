@@ -6,6 +6,7 @@ import {
 } from "@/services/portalCliente/portalClienteService";
 import { normalizarEvento, type EventoNormalizado } from "@/components/torre-controle/eventAdapter";
 import { resolverMidiaPod, resolverMidiasPod, resolverMidiasPods } from "@/services/comprovantes/podMediaService";
+import { listarEvidenciasManuaisOS } from "@/services/comprovantes/evidenciasManuaisService";
 
 /* ============================================================
  * MISSÃO A23 — FASE A — Central Profissional de Comprovantes
@@ -676,6 +677,7 @@ export interface EntregaOS {
   data_hora_entrega: string | null;
   recebedor: string | null;
   documento_recebedor: string | null;
+  parentesco: string | null;
   situacao_pod: string | null;
   situacao_label: string;
   tem_foto: boolean;
@@ -741,10 +743,11 @@ export function montarEntregaOS(raw: {
   foto_coleta_url?: string | null;
   foto_carregamento_url?: string | null;
   foto_chegada_entrega_url?: string | null;
-  pod?: {
+    pod?: {
     id?: string;
     nome_recebedor?: string | null;
     documento_recebedor?: string | null;
+    receiver_relationship?: string | null;
     observacao?: string | null;
     foto_entrega_url?: string | null;
     foto_canhoto_url?: string | null;
@@ -801,6 +804,7 @@ export function montarEntregaOS(raw: {
     data_hora_entrega: pod?.data_hora_entrega || null,
     recebedor: pod?.nome_recebedor || null,
     documento_recebedor: pod?.documento_recebedor || null,
+    parentesco: pod?.receiver_relationship || null,
     situacao_pod: situacao,
     situacao_label: rotularSituacao(situacao),
     tem_foto: !!(pod?.foto_entrega_url || pod?.foto_canhoto_url || pod?.canhoto_frente_url || pod?.canhoto_verso_url),
@@ -873,7 +877,7 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
     const [podsRes, prestadoresRes, paradasRes, deliveryProofsRes] = await Promise.all([
       supabase
         .from("entregas_protocolo")
-        .select("id, alocacao_id, nome_recebedor, documento_recebedor, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, data_hora_entrega, status, latitude, longitude, distancia_parada_metros, fora_geofence, justificativa_geofence, autorizacao_geofence_id")
+        .select("id, alocacao_id, nome_recebedor, documento_recebedor, receiver_relationship, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, data_hora_entrega, status, latitude, longitude, distancia_parada_metros, fora_geofence, justificativa_geofence, autorizacao_geofence_id")
         .in("alocacao_id", alocacaoIds),
       prestadorIds.length > 0
         ? supabase.from("prestadores").select("id, nome_completo").in("id", prestadorIds)
@@ -1040,12 +1044,23 @@ export async function buscarEntregasDaOS(osId: string): Promise<EntregaOS[]> {
  * alocações/POD (entregas_protocolo) via buscarEntregasDaOS.
  * ============================================================ */
 
+export interface EvidenciaPontoComprovante {
+  url: string;
+  label: string;
+  /** Origem da evidência: POD do App ou anexo manual do TMS. */
+  origem?: "app" | "manual";
+  legenda?: string;
+  path?: string | null;
+  id?: string | null;
+}
+
 export interface PontoComprovanteOS {
   sequencia: number;
   /** "coleta" | "entrega" | "parada" */
   tipo: string;
   rotulo: string;
   nomeLocal: string | null;
+  destinatario: string | null;
   logradouro: string;
   numero: string;
   bairro: string;
@@ -1068,7 +1083,9 @@ export interface PontoComprovanteOS {
   /** Tempo de permanência na parada em minutos. */
   permanenciaMin?: number | null;
   observacao: string | null;
-  evidencia: { url: string; label: string }[];
+  evidencia: EvidenciaPontoComprovante[];
+  /** Ponto concluído/evidência anexada manualmente pelo staff TMS. */
+  origemManual?: boolean;
   /** ID do POD (entregas_protocolo) vinculado a este ponto, quando existir. */
   podId: string | null;
   /** Canhoto físico da NF — tipo de comprovação e fotos frente/verso. */
@@ -1090,9 +1107,11 @@ export interface ComprovanteOSResumo {
   osId: string;
   numero: string;
   cliente: string;
+  clienteId?: string | null;
   prestadorNome: string | null;
   placa: string | null;
   veiculoTipo: string | null;
+  tipoServico?: string | null;
   status: string;
   pontos: PontoComprovanteOS[];
   totalConcluidas: number;
@@ -1202,6 +1221,7 @@ function pontoDeEnderecoJson(
     tipo,
     rotulo,
     nomeLocal: texto(e.nomeLocal) || texto(e.nome_local) || null,
+    destinatario: texto(e.destinatario) || texto(e.contato) || texto(e.nomeLocal) || texto(e.nome_local) || null,
     logradouro: texto(e.logradouro),
     numero: texto(e.numero),
     bairro: texto(e.bairro),
@@ -1246,7 +1266,7 @@ export async function buscarComprovanteOS(
     const [{ data: os }, entregas] = await Promise.all([
       supabase
         .from("ordens_servico")
-        .select("id, numero, cliente, cliente_id, enderecos, status, veiculo_alocado, tipo_veiculo, placa_alocada")
+        .select("id, numero, cliente, cliente_id, enderecos, status, veiculo_alocado, tipo_veiculo, placa_alocada, tipo_operacao")
         .eq("id", osId)
         .maybeSingle(),
       buscarEntregasDaOS(osId),
@@ -1415,6 +1435,7 @@ export async function buscarComprovanteOS(
         alvoPonto.statusLabel = ent.situacao_label || (ent.tem_pod ? "Concluída" : "Pendente");
         alvoPonto.recebedor = ent.recebedor || alvoPonto.recebedor;
         alvoPonto.documentoRecebedor = ent.documento_recebedor || alvoPonto.documentoRecebedor;
+        alvoPonto.parentesco = ent.parentesco || alvoPonto.parentesco;
         alvoPonto.dataHoraChegada = ent.data_hora_chegada || (ent as any).chegada_em || alvoPonto.dataHoraChegada || null;
         alvoPonto.dataHora = ent.data_hora_entrega || alvoPonto.dataHora;
         alvoPonto.dataHoraEntrega = ent.data_hora_entrega || alvoPonto.dataHoraEntrega || null;
@@ -1463,6 +1484,47 @@ export async function buscarComprovanteOS(
       }
     }
 
+    // ---- EVIDÊNCIAS MANUAIS DO TMS (convivem com o POD do App, sem sobrescrever) ----
+    try {
+      const manuais = await listarEvidenciasManuaisOS(osId);
+      for (const manual of manuais) {
+        const ponto = pontos.find((p) => p.sequencia === manual.sequencia);
+        if (!ponto) continue;
+        // Não sobrescreve dados já vindos do POD do App — só completa vazios.
+        if (manual.destinatario && !ponto.destinatario) ponto.destinatario = manual.destinatario;
+        if (manual.recebedor && !ponto.recebedor) ponto.recebedor = manual.recebedor;
+        if (manual.documento && !ponto.documentoRecebedor) ponto.documentoRecebedor = manual.documento;
+        if (manual.parentesco && !ponto.parentesco) ponto.parentesco = manual.parentesco;
+        if (manual.data_hora_baixa) {
+          if (!ponto.dataHora) ponto.dataHora = manual.data_hora_baixa;
+          if (!ponto.dataHoraEntrega) ponto.dataHoraEntrega = manual.data_hora_baixa;
+        }
+        if (manual.concluido) {
+          ponto.statusConcluido = true;
+          if (!ponto.statusLabel || ponto.statusLabel === "Pendente") {
+            ponto.statusLabel = "Concluída (Manual)";
+          }
+          ponto.origemManual = true;
+        }
+        (manual.fotos || []).forEach((foto, idxFoto) => {
+          if (!foto.url) return;
+          if (ponto.evidencia.some((ev) => ev.url === foto.url)) return;
+          const legenda = (foto.legenda || "").trim() || `Foto manual ${idxFoto + 1}`;
+          ponto.evidencia.push({
+            url: foto.url,
+            label: legenda,
+            legenda,
+            origem: "manual",
+            path: foto.path || null,
+            id: foto.id || null,
+          });
+        });
+        if (manual.fotos && manual.fotos.length > 0) ponto.origemManual = true;
+      }
+    } catch (e) {
+      console.warn("[ComprovantesService] Evidências manuais indisponíveis:", e);
+    }
+
     // ---- Timeline (Event Bus) ----
     const idsTimeline = [...new Set([
       ...entregas.map((e) => e.alocacao_id).filter(Boolean),
@@ -1484,9 +1546,11 @@ export async function buscarComprovanteOS(
       osId,
       numero: texto(os?.numero) || texto(numeroOsFallback) || "—",
       cliente: clienteNome || "—",
+      clienteId: clienteIdRaw && UUID_RE.test(clienteIdRaw) ? clienteIdRaw : null,
       prestadorNome,
       placa,
       veiculoTipo,
+      tipoServico: texto(os?.tipo_operacao) || null,
       status,
       pontos,
       totalConcluidas,

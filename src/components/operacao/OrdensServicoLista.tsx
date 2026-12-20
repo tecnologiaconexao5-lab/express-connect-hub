@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Search, Plus, Filter, Edit, Eye, AlertTriangle, Truck, Bike, Car, MapPin, Trash2, Calendar, Clock, ChevronDown, CheckCircle2, LocateFixed, Loader2, FileCheck, Network, BellRing, ShieldAlert, UserPlus, History, Sparkles, X, ClipboardList, Activity, XCircle, Radar, ArrowRight, Copy, type LucideIcon } from "lucide-react";
+import { Search, Plus, Filter, Edit, Eye, AlertTriangle, Truck, Bike, Car, MapPin, Trash2, Calendar, Clock, ChevronDown, CheckCircle2, LocateFixed, Loader2, FileCheck, Network, BellRing, ShieldAlert, UserPlus, History, Sparkles, X, ClipboardList, Activity, XCircle, Radar, ArrowRight, Copy, MessageCircle, type LucideIcon } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +28,7 @@ import { obterClasseBadgeDivergencia, obterLabelDivergencia } from "@/services/e
 import OrdemServicoForm, { limparRascunhoNovaOS } from "./OrdemServicoForm";
 import OrdemServicoPreview from "./OrdemServicoPreview";
 import EntregasComprovantes from "@/components/comprovantes/EntregasComprovantes";
+import EnvioProtocoloWhatsAppDialog from "@/components/comprovantes/EnvioProtocoloWhatsAppDialog";
 import RastreamentoOSDialog from "@/components/operacao/RastreamentoOSDialog";
 import RadarRedeDialog from "@/components/operacao/RadarRedeDialog";
 import FinalizarOSDialog from "@/components/operacao/FinalizarOSDialog";
@@ -145,6 +146,8 @@ const OrdensServicoLista = () => {
   const [osPreview, setOsPreview] = useState<OrdemServico | null>(null);
   // Visão DEDICADA de comprovantes/POD (não abre o formulário da OS).
   const [osComprovantes, setOsComprovantes] = useState<OrdemServico | null>(null);
+  // Envio manual do Protocolo de Entrega pelo WhatsApp.
+  const [osProtocolo, setOsProtocolo] = useState<OrdemServico | null>(null);
   // Radar da Rede (prestadores notificados/visualização/distância até a coleta).
   const [osRadar, setOsRadar] = useState<OrdemServico | null>(null);
   // Distância estimada (km) para OS sem `distancia_km` no banco.
@@ -1791,6 +1794,12 @@ const OrdensServicoLista = () => {
                                 <Eye className="mr-2 h-3.5 w-3.5" /> Visualizar OS
                               </DropdownMenuItem>
                               <DropdownMenuItem
+                                onClick={() => setOsProtocolo(os)}
+                                className="text-emerald-700 focus:text-emerald-800"
+                              >
+                                <MessageCircle className="mr-2 h-3.5 w-3.5" /> Enviar Protocolo WhatsApp
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
                                 disabled={os.status === "finalizada" || os.status === "cancelada"}
                                 title={os.status === "finalizada" || os.status === "cancelada" ? "OS finalizada/cancelada não pode ser editada" : "Editar"}
                                 onClick={() => { if (os.status === "finalizada" || os.status === "cancelada") return; setOsSelecionada(os); setModoForm("editar"); }}
@@ -2112,6 +2121,16 @@ const OrdensServicoLista = () => {
         os={osFinalizando}
         onOpenChange={(open) => { if (!open) setOsFinalizando(null); }}
         onFinalizado={() => { void fetchOrdens(); }}
+      />
+
+      {/* Envio manual do Protocolo de Entrega pelo WhatsApp (ações rápidas da OS) */}
+      <EnvioProtocoloWhatsAppDialog
+        open={!!osProtocolo}
+        onOpenChange={(open) => { if (!open) setOsProtocolo(null); }}
+        osId={osProtocolo?.id || ""}
+        numeroOs={osProtocolo?.numero}
+        clienteId={osProtocolo?.clienteId || null}
+        onEnviado={() => { void fetchOrdens(); }}
       />
 
       {/* Modal Rastreamento — telemetria real do App (portal_tracking_realtime) */}

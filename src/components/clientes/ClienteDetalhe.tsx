@@ -33,6 +33,11 @@ import {
   type ContatoAdicionalCliente,
   type TipoDestinatarioContato,
 } from "@/lib/clienteEmails";
+import {
+  MENSAGEM_PROTOCOLO_PADRAO,
+  MODO_PROTOCOLO_OPCOES,
+  validarNumeroProtocoloDigitado,
+} from "@/lib/protocoloWhatsapp";
 
 const SETORES_CONTATO_CLIENTE = [
   { value: "Operacional", label: "Operacional" },
@@ -116,6 +121,10 @@ const defaultCliente: Partial<Cliente> = {
   exigeSla: false,
   exigePortal: false,
   aceitaApi: false,
+  protocoloWhatsappModo: "manual",
+  protocoloWhatsappNumero: "",
+  protocoloWhatsappExigirFoto: true,
+  protocoloWhatsappMensagem: "",
 };
 
 const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
@@ -464,6 +473,15 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
         if (tenantData) formData.tenantId = tenantData;
       }
 
+      const numeroProtocolo = validarNumeroProtocoloDigitado(formData.protocoloWhatsappNumero);
+      if (!numeroProtocolo.valido) {
+        toast.error(numeroProtocolo.erro || "Número de WhatsApp do protocolo inválido.");
+        return;
+      }
+      if (String(formData.protocoloWhatsappNumero || "").trim() && numeroProtocolo.normalizado) {
+        formData = { ...formData, protocoloWhatsappNumero: numeroProtocolo.normalizado };
+      }
+
       const payload = isUpdate ? toClienteUpdate(formData) : toClienteInsert(formData);
 
       const { data, error } = await salvarClienteComFallback(payload, isUpdate, c.id);
@@ -531,7 +549,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
 
       {/* Abas */}
       <Tabs defaultValue="gerais" className="w-full">
-        <TabsList className="grid grid-cols-2 md:grid-cols-8 bg-muted/60 mb-6 h-auto p-1">
+        <TabsList className="grid grid-cols-2 md:grid-cols-9 bg-muted/60 mb-6 h-auto p-1">
           <TabsTrigger value="gerais" className="py-2.5">Dados Gerais</TabsTrigger>
           <TabsTrigger value="enderecos" className="py-2.5">Endereços</TabsTrigger>
           <TabsTrigger value="estrutura" className="py-2.5">Estrutura</TabsTrigger>
@@ -540,6 +558,7 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
           <TabsTrigger value="contratos" className="py-2.5">Contratos</TabsTrigger>
           <TabsTrigger value="regras_operacao" className="py-2.5">Procedimentos</TabsTrigger>
           <TabsTrigger value="geofencing" className="py-2.5">Geofencing</TabsTrigger>
+          <TabsTrigger value="protocolo" className="py-2.5">Protocolo WhatsApp</TabsTrigger>
         </TabsList>
 
         <TabsContent value="gerais" className="space-y-6">
@@ -1097,6 +1116,92 @@ const ClienteDetalhe = ({ clienteId, onBack }: Props) => {
                     A tabela de valores completa por veículo é configurada na aba "Comercial › Tabela de Valores".
                   </p>
                 </div>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="protocolo" className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base text-primary flex items-center gap-2">
+                <FileText className="w-4 h-4 text-primary" />
+                Protocolo de Entrega (WhatsApp)
+              </CardTitle>
+              <CardDescription>
+                Configure o envio do PDF oficial "Protocolo de Entrega de Mercadorias" ao cliente ao finalizar a OS.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label>Modo de envio ao finalizar OS</Label>
+                  <Select
+                    value={c.protocoloWhatsappModo || "manual"}
+                    onValueChange={(v) => handleChange("protocoloWhatsappModo", v as Cliente["protocoloWhatsappModo"])}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Selecione" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {MODO_PROTOCOLO_OPCOES.map((op) => (
+                        <SelectItem key={op.value} value={op.value}>{op.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {MODO_PROTOCOLO_OPCOES.find((o) => o.value === (c.protocoloWhatsappModo || "manual"))?.descricao}
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>WhatsApp para envio do protocolo (opcional)</Label>
+                  <Input
+                    value={c.protocoloWhatsappNumero || ""}
+                    onChange={(e) => handleChange("protocoloWhatsappNumero", e.target.value)}
+                    placeholder="Ex.: +55 11 99999-8888 (vazio = WhatsApp/telefone principal)"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Aceita DDD + número ou +55. Se vazio, usa o WhatsApp/telefone principal do cliente.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-4">
+                <Switch
+                  checked={c.protocoloWhatsappExigirFoto ?? true}
+                  onCheckedChange={(v) => handleChange("protocoloWhatsappExigirFoto", v)}
+                  className="shrink-0"
+                />
+                <div>
+                  <Label className="text-sm">Exigir ao menos 1 foto para envio automático</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Evita disparar protocolo em branco quando o ponto ainda não possui evidência fotográfica.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Mensagem padrão do WhatsApp</Label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleChange("protocoloWhatsappMensagem", MENSAGEM_PROTOCOLO_PADRAO)}
+                  >
+                    Restaurar mensagem padrão
+                  </Button>
+                </div>
+                <Textarea
+                  rows={5}
+                  value={c.protocoloWhatsappMensagem ?? ""}
+                  onChange={(e) => handleChange("protocoloWhatsappMensagem", e.target.value)}
+                  placeholder={MENSAGEM_PROTOCOLO_PADRAO}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Variáveis disponíveis: <code>{"{{cliente}}"}</code>, <code>{"{{os}}"}</code>,{" "}
+                  <code>{"{{data}}"}</code> e <code>{"{{pontos}}"}</code>. Se vazio, utiliza a mensagem padrão.
+                </p>
               </div>
             </CardContent>
           </Card>
