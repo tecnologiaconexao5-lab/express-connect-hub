@@ -17,10 +17,13 @@ import {
   type ContaBancariaFinanceira,
 } from "@/services/financeiro/configFinanceiraService";
 import {
+  ESTILOS_PDF_FATURA,
   LISTA_CONTAS_BANCARIAS_EMPRESA,
   aplicarPresetContaBancariaEmpresa,
   normalizarContaBancariaEmpresaId,
+  normalizarEstiloPdfFatura,
   obterContaBancariaEmpresa,
+  type EstiloPdfFatura,
 } from "@/services/financeiro/contasBancariasEmpresa";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -41,6 +44,7 @@ const EMPRESA_VAZIA: ConfigFinanceiraEmpresa = {
   beneficiarioCnpj: "",
   contaBancariaPadrao: obterContaBancariaEmpresa().id,
   rntrc: "",
+  estiloPdfPadrao: "padrao_cronologico",
 };
 
 const CONTA_VAZIA: ContaBancariaFinanceira = {
@@ -221,6 +225,25 @@ export const ConfigFinanceira = React.memo(function ConfigFinanceira() {
               <p className="text-[10px] text-slate-500 md:max-w-md">
                 Padrão <strong>Efí Empresas (364)</strong>; alterna para <strong>BTG Pactual</strong> sem remover a conta
                 existente em <code>contas_financeiras</code>. Os campos abaixo acompanham a conta selecionada.
+              </p>
+            </div>
+            <div className="flex flex-col md:flex-row md:items-end gap-3">
+              <div className="flex-1 max-w-sm space-y-1">
+                <Label className="text-[10px] text-muted-foreground">Estilo Padrão do PDF de Fatura</Label>
+                <Select
+                  value={normalizarEstiloPdfFatura(empresa.estiloPdfPadrao)}
+                  onValueChange={(v) => setCampoEmpresa("estiloPdfPadrao", v as EstiloPdfFatura)}
+                >
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {ESTILOS_PDF_FATURA.map((e) => (
+                      <SelectItem key={e.id} value={e.id}>{e.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <p className="text-[10px] text-slate-500 md:max-w-md">
+                Usado como padrão quando a fatura/rascunho ainda não tem estilo salvo. Pode ser alterado no modal de Fatura.
               </p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

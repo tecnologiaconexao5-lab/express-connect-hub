@@ -35,9 +35,14 @@ import {
 import { buscarContasBancariasConfig, type ContaBancariaFinanceira } from "@/services/financeiro/configFinanceiraService";
 import {
   CONTA_BANCARIA_EMPRESA_PADRAO,
+  ESTILOS_PDF_FATURA,
+  ESTILO_PDF_FATURA_PADRAO,
   LISTA_CONTAS_BANCARIAS_EMPRESA,
   normalizarContaBancariaEmpresaId,
+  normalizarEstiloPdfFatura,
+  type EstiloPdfFatura,
 } from "@/services/financeiro/contasBancariasEmpresa";
+import { enriquecerPdfFaturaInput } from "@/services/financeiro/faturaPdfEnriquecimentoService";
 import { baixarPDFFatura } from "@/utils/pdfFatura";
 import { PreviaModal } from "./FaturaPanel";
 
@@ -66,6 +71,7 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
   const [vencimento, setVencimento] = useState(mais30);
   const [parcela, setParcela] = useState("1");
   const [modelo, setModelo] = useState<ModeloFatura>("conexao_express");
+  const [estiloPdf, setEstiloPdf] = useState<EstiloPdfFatura>(ESTILO_PDF_FATURA_PADRAO);
 
   // ── Descrição / Valor / Conta / Observação interna ─────────────────────────
   const [descricao, setDescricao] = useState("");
@@ -96,6 +102,7 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
     setErro(null);
     const [emp, listaContasDb] = await Promise.all([buscarDadosEmpresaParaFatura(), buscarContasBancariasConfig()]);
     setDadosEmpresa(emp);
+    setEstiloPdf(normalizarEstiloPdfFatura(emp.estiloPdfPadrao || ESTILO_PDF_FATURA_PADRAO));
     // Presets oficiais (Efí Empresas 364 padrão + BTG Pactual) + contas do banco sem duplicar.
     const presets: ContaBancariaFinanceira[] = LISTA_CONTAS_BANCARIAS_EMPRESA.map((p) => ({
       id: p.id,
@@ -255,7 +262,7 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
       cancelado_em: null,
       cancelado_por: null,
       motivo_cancelamento: null,
-      metadata: { origem: "manual", numeroManual: numero.trim(), contaBancaria: snapshotConta, modelo, descricao },
+      metadata: { origem: "manual", numeroManual: numero.trim(), contaBancaria: snapshotConta, modelo, descricao, estiloPdf },
       itens: [{
         id: "preview-item",
         fatura_id: "preview-manual",
@@ -280,7 +287,7 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
         atualizado_em: agora,
       }],
     };
-  }, [clienteId, valorNum, modelo, descricao, dataEmissao, vencimento, observacaoInterna, numero, snapshotConta]);
+  }, [clienteId, valorNum, modelo, descricao, dataEmissao, vencimento, observacaoInterna, numero, snapshotConta, estiloPdf]);
 
   const empresaComConta = useMemo(() => {
     if (!dadosEmpresa) return null;
@@ -301,9 +308,17 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
     if (!cli && fatura.cliente_id) {
       cli = await buscarClienteParaFatura(fatura.cliente_id);
     }
-    const input = montarInputPdfFatura(fatura, empresa, cli);
+    const base = montarInputPdfFatura(fatura, empresa, cli);
+    const input = await enriquecerPdfFaturaInput({
+      ...base,
+      ...(modelo === "calvo" ? {} : { estiloPdf }),
+      empresa: {
+        ...base.empresa,
+        contaBancariaId: contaSelecionada?.id || base.empresa.contaBancariaId,
+      },
+    });
     await baixarPDFFatura(input);
-  }, [dadosCliente]);
+  }, [dadosCliente, modelo, estiloPdf, contaSelecionada]);
 
   const handleVisualizar = () => {
     if (!validar()) return;
@@ -323,6 +338,7 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
       descricao,
       valor: valorNum,
       conta: snapshotConta,
+      estiloPdf,
       observacaoInterna: observacaoInterna || null,
     });
     setSalvando(false);
@@ -350,6 +366,7 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
       descricao,
       valor: valorNum,
       conta: snapshotConta,
+      estiloPdf,
       observacaoInterna: observacaoInterna || null,
     });
     if (!res.success || !res.fatura) {
@@ -444,6 +461,23 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
                         <SelectContent>
                           <SelectItem value="conexao_express">Padrão Conexão Express</SelectItem>
                           <SelectItem value="calvo">Modelo do cliente (consolidado)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-[10px] text-muted-foreground">Estilo do PDF</Label>
+                      <Select
+                        value={estiloPdf}
+                        onValueChange={(v) => {
+                          setEstiloPdf(normalizarEstiloPdfFatura(v));
+                          if (modelo === "calvo") setModelo("conexao_express");
+                        }}
+                      >
+                        <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {ESTILOS_PDF_FATURA.map((e) => (
+                            <SelectItem key={e.id} value={e.id}>{e.label}</SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     </div>
@@ -646,6 +680,11 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
           dadosEmpresa={empresaComConta}
           dadosCliente={dadosCliente}
           modelo={modelo}
+          estiloPdf={estiloPdf}
+          onEstiloChange={(v) => {
+            setEstiloPdf(normalizarEstiloPdfFatura(v));
+            if (modelo === "calvo") setModelo("conexao_express");
+          }}
           onClose={() => setMostrarPrevia(false)}
           onBaixar={async () => {
             const f = montarFaturaSimulada();

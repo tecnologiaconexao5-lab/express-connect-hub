@@ -34,7 +34,13 @@ import {
   type ContaBancariaFinanceira,
 } from "./configFinanceiraService";
 import type { PdfFaturaInput } from "@/utils/pdfFatura";
-import { resolverContaBancariaEmpresa } from "./contasBancariasEmpresa";
+import {
+  DADOS_INSTITUCIONAIS_CONEXAO,
+  ESTILO_PDF_FATURA_PADRAO,
+  normalizarEstiloPdfFatura,
+  resolverContaBancariaEmpresa,
+  type EstiloPdfFatura,
+} from "./contasBancariasEmpresa";
 
 export type { Fatura, FaturaItem, FaturaComItens, FaturaStatus, ModeloFatura, CriarFaturaInput, AdicionarItemFaturaInput } from "./faturaTypes";
 
@@ -533,6 +539,7 @@ export interface DadosEmpresaFatura {
   beneficiario?: string;
   pixTipo?: string;
   rntrc?: string;
+  estiloPdfPadrao?: EstiloPdfFatura;
 }
 
 export interface DadosClienteFatura {
@@ -672,6 +679,7 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
   let digito = "";
   let tipoConta = "";
   let pixTipo = "";
+  let estiloPdfPadrao: EstiloPdfFatura = ESTILO_PDF_FATURA_PADRAO;
 
   // ── FONTE 1: config_financeira_empresa (Config. Financeiras — cadastro completo)
   try {
@@ -699,6 +707,7 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
       codigoBanco = cfg.codigoBanco || "";
       digito = cfg.digito || "";
       tipoConta = cfg.tipoConta || "";
+      estiloPdfPadrao = normalizarEstiloPdfFatura(cfg.estiloPdfPadrao);
     }
   } catch {
     // fallback abaixo
@@ -760,18 +769,18 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
   });
 
   return {
-    razaoSocial: razaoSocial || empresaConfig.razaoSocial,
-    nomeFantasia: nomeFantasia || empresaConfig.nomeFantasia,
-    cnpj: cnpj || empresaConfig.cnpj,
-    ie: ie || empresaConfig.inscricaoEstadual,
-    inscricaoMunicipal,
-    endereco: endereco || empresaConfig.endereco,
-    cidade: cidade || empresaConfig.cidade,
-    uf: uf || empresaConfig.uf,
+    razaoSocial: razaoSocial || DADOS_INSTITUCIONAIS_CONEXAO.razaoSocial || empresaConfig.razaoSocial,
+    nomeFantasia: nomeFantasia || DADOS_INSTITUCIONAIS_CONEXAO.marca || empresaConfig.nomeFantasia,
+    cnpj: cnpj || DADOS_INSTITUCIONAIS_CONEXAO.cnpj || empresaConfig.cnpj,
+    ie: ie || DADOS_INSTITUCIONAIS_CONEXAO.ie || empresaConfig.inscricaoEstadual,
+    inscricaoMunicipal: inscricaoMunicipal || DADOS_INSTITUCIONAIS_CONEXAO.im,
+    endereco: endereco || DADOS_INSTITUCIONAIS_CONEXAO.endereco || empresaConfig.endereco,
+    cidade: cidade || "São Caetano do Sul",
+    uf: uf || "SP",
     cep: cep || empresaConfig.cep,
-    telefone: telefone || empresaConfig.telefone,
-    email: email || empresaConfig.email,
-    emailFinanceiro: emailFinanceiro || "financeiro@conexaoexpress.com.br",
+    telefone: telefone || DADOS_INSTITUCIONAIS_CONEXAO.telefone || empresaConfig.telefone,
+    email: email || DADOS_INSTITUCIONAIS_CONEXAO.emailFinanceiro || empresaConfig.email,
+    emailFinanceiro: emailFinanceiro || DADOS_INSTITUCIONAIS_CONEXAO.emailFinanceiro || "financeiro@conexaoexpress.com.br",
     banco: contaResolvida.banco || banco,
     agencia: contaResolvida.agencia || agencia,
     conta: contaResolvida.conta || conta,
@@ -786,6 +795,7 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
     beneficiario: contaResolvida.favorecido,
     pixTipo: contaResolvida.pixTipo || pixTipo,
     rntrc: contaResolvida.rntrc || rntrcConfig,
+    estiloPdfPadrao,
   };
 }
 
@@ -872,6 +882,9 @@ export function montarPreviaFatura(
     valorBase: number; valorAdicionais: number; valorDescontos: number;
     kmExcedente: number; pedagioCliente: number; ajudanteCliente: number;
     diariaCliente: number; saidasAdicionaisCliente: number;
+    faturaItemId?: string;
+    alocacaoId?: string | null;
+    osId?: string | null;
   }[];
   subtotal: number;
   acrescimos: number;
@@ -905,6 +918,9 @@ export function montarPreviaFatura(
       ajudanteCliente: i.ajudante_cliente,
       diariaCliente: i.diaria_cliente,
       saidasAdicionaisCliente: i.saidas_adicionais_cliente,
+      faturaItemId: i.id,
+      alocacaoId: i.alocacao_id,
+      osId: i.os_id,
     };
   });
   // F38-MANUAL — fatura manual usa número informado pelo usuário (metadata.numeroManual)
@@ -1020,6 +1036,7 @@ export interface CriarFaturaManualInput {
   valor: number;
   conta?: ContaBancariaSnapshot | null;
   observacaoInterna?: string | null;
+  estiloPdf?: EstiloPdfFatura;
 }
 
 export interface AtualizarFaturaManualInput {
@@ -1113,6 +1130,7 @@ export async function criarFaturaManual(input: CriarFaturaManualInput): Promise<
     contaBancaria: input.conta || null,
     modelo: modeloSugerido,
     descricao: input.descricao || "",
+    ...(input.estiloPdf ? { estiloPdf: normalizarEstiloPdfFatura(input.estiloPdf) } : {}),
   };
   if (numeroManual) metadata.numeroManual = numeroManual;
   await supabase.from("faturas").update({ metadata }).eq("id", res.fatura.id);
@@ -1295,6 +1313,8 @@ export async function cancelarFaturaManualEmitida(faturaId: string, motivo?: str
   cliente: DadosClienteFatura | null
 ): PdfFaturaInput {
   const previa = montarPreviaFatura(fatura, empresa, cliente);
+  const estiloMeta = fatura.metadata?.estiloPdf ?? fatura.metadata?.estilo_pdf;
+  const estiloPdf = estiloMeta ? normalizarEstiloPdfFatura(String(estiloMeta)) : undefined;
   const conta = (fatura.metadata?.contaBancaria && typeof fatura.metadata.contaBancaria === "object")
     ? (fatura.metadata.contaBancaria as ContaBancariaSnapshot)
     : null;
@@ -1303,6 +1323,7 @@ export async function cancelarFaturaManualEmitida(faturaId: string, motivo?: str
     : "1";
   return {
     modelo: fatura.modelo || "conexao_express",
+    ...(estiloPdf ? { estiloPdf } : {}),
     numero: previa.numero,
     numeroCliente: fatura.numero_cliente ?? null,
     descricao: previa.descricao || "",

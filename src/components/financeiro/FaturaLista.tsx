@@ -33,6 +33,13 @@ import {
   type FaturaComItens,
 } from "@/services/financeiro/faturaService";
 import { baixarPDFFatura } from "@/utils/pdfFatura";
+import { enriquecerPdfFaturaInput } from "@/services/financeiro/faturaPdfEnriquecimentoService";
+import {
+  ESTILOS_PDF_FATURA,
+  ESTILO_PDF_FATURA_PADRAO,
+  normalizarEstiloPdfFatura,
+  type EstiloPdfFatura,
+} from "@/services/financeiro/contasBancariasEmpresa";
 import { FaturaPanel } from "./FaturaPanel";
 import { FaturaManualDialog } from "./FaturaManualDialog";
 
@@ -77,6 +84,7 @@ export function FaturaLista({ ano }: { ano?: number } = {}) {
   const [confirmCancelar, setConfirmCancelar] = useState<Fatura | null>(null);
   const [motivoCancelamento, setMotivoCancelamento] = useState("");
   const [processando, setProcessando] = useState(false);
+  const [estiloPdf, setEstiloPdf] = useState<EstiloPdfFatura>(ESTILO_PDF_FATURA_PADRAO);
 
   const carregar = useCallback(async () => {
     setLoading(true);
@@ -226,7 +234,13 @@ export function FaturaLista({ ano }: { ano?: number } = {}) {
     const emp = await buscarDadosEmpresaParaFatura();
     const cli = await buscarClienteParaFatura(detalhe.cliente_id || "");
     // F38-MANUAL — montador oficial aplica número manual + snapshot de conta
-    const pdf = montarInputPdfFatura(detalhe, emp, cli);
+    const pdfBase = montarInputPdfFatura(detalhe, emp, cli);
+    const estiloSalvo = (detalhe.metadata as Record<string, unknown> | null)?.estiloPdf;
+    const estiloAplicar = normalizarEstiloPdfFatura(String(estiloSalvo || estiloPdf));
+    const pdf = await enriquecerPdfFaturaInput({
+      ...pdfBase,
+      ...(detalhe.modelo === "calvo" && !estiloSalvo ? {} : { estiloPdf: estiloAplicar }),
+    });
     await baixarPDFFatura(pdf);
   };
 
@@ -244,7 +258,20 @@ export function FaturaLista({ ano }: { ano?: number } = {}) {
                 {filtradas.length} fatura(s) · origem oficial faturas + fatura_itens
               </CardDescription>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Estilo PDF</span>
+                <Select value={estiloPdf} onValueChange={(v) => setEstiloPdf(normalizarEstiloPdfFatura(v))}>
+                  <SelectTrigger className="h-8 w-[190px] text-xs" aria-label="Estilo do PDF de Fatura">
+                    <SelectValue placeholder="Estilo do PDF" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ESTILOS_PDF_FATURA.map((e) => (
+                      <SelectItem key={e.id} value={e.id}>{e.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <Button size="sm" className="h-8 text-xs bg-[#F97316] hover:bg-[#EA580C]" onClick={() => setAbrirManual(true)}>
                 <Plus className="w-3.5 h-3.5 mr-1" /> Nova Fatura Manual
               </Button>

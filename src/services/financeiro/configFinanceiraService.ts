@@ -19,7 +19,10 @@ import {
 import {
   CONTAS_BANCARIAS_EMPRESA,
   CONTA_BANCARIA_EMPRESA_PADRAO,
+  ESTILO_PDF_FATURA_PADRAO,
   normalizarContaBancariaEmpresaId,
+  normalizarEstiloPdfFatura,
+  type EstiloPdfFatura,
 } from "./contasBancariasEmpresa";
 
 // ── Dados financeiros da empresa ──────────────────────────────────────────────
@@ -50,6 +53,8 @@ export interface ConfigFinanceiraEmpresa {
   contaBancariaPadrao?: string;
   /** RNTRC opcional (pode ser omitido). */
   rntrc?: string;
+  /** Estilo padrão dos PDFs de fatura (padrao_cronologico | por_prestador | analitico_comprovantes). */
+  estiloPdfPadrao?: EstiloPdfFatura;
 }
 
 const PRESET_EFI = CONTAS_BANCARIAS_EMPRESA.efi_empresas_364;
@@ -79,6 +84,7 @@ export const CONFIG_FINANCEIRA_EMPRESA_DEFAULT: ConfigFinanceiraEmpresa = {
   beneficiarioCnpj: "",
   contaBancariaPadrao: CONTA_BANCARIA_EMPRESA_PADRAO,
   rntrc: "",
+  estiloPdfPadrao: ESTILO_PDF_FATURA_PADRAO,
 };
 
 function normalizarConfigFinanceiraEmpresa(val: Record<string, unknown>): ConfigFinanceiraEmpresa {
@@ -98,6 +104,7 @@ function normalizarConfigFinanceiraEmpresa(val: Record<string, unknown>): Config
     pix: base.pix || preset.pix,
     beneficiario: base.beneficiario || preset.favorecido,
     rntrc: base.rntrc || preset.rntrc || "",
+    estiloPdfPadrao: normalizarEstiloPdfFatura(base.estiloPdfPadrao),
   };
 }
 

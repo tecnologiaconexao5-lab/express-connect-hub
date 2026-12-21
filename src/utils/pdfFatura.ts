@@ -20,6 +20,18 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { getLogoWithFallback, drawLogoSafe } from "@/lib/pdfLogoSupport";
 import { loadLogo } from "@/lib/pdf/foundation";
+import {
+  carregarEvidenciasParalelo,
+  carregarLogoFaturaOtimizada,
+  type ImagemOtimizadaPdf,
+} from "@/lib/pdf/imagemPdf";
+import {
+  DADOS_INSTITUCIONAIS_CONEXAO,
+  ESTILO_PDF_FATURA_PADRAO,
+  normalizarEstiloPdfFatura,
+  obterDadosBancariosOficiaisFatura,
+  type EstiloPdfFatura,
+} from "@/services/financeiro/contasBancariasEmpresa";
 import type { DadosEmpresaFatura, DadosClienteFatura } from "@/services/financeiro/faturaService";
 import type { ModeloFatura } from "@/services/financeiro/faturaTypes";
 
@@ -28,6 +40,14 @@ const orangeRGB: [number, number, number] = [249, 115, 22];
 const slate500: [number, number, number] = [100, 116, 139];
 const slate700: [number, number, number] = [51, 65, 85];
 const lightBg: [number, number, number] = [248, 250, 252];
+
+export interface EvidenciaFaturaPDF {
+  url: string;
+  label?: string | null;
+  paradaId?: string | null;
+  alocacaoId?: string | null;
+  dataHora?: string | null;
+}
 
 export interface ItemPDFFatura {
   data: string;
@@ -48,10 +68,28 @@ export interface ItemPDFFatura {
   saidasAdicionaisCliente?: number;
   nfse?: string;
   cte?: string;
+  // PROMPT 3 — dados reais da operação para os 3 estilos
+  faturaItemId?: string;
+  alocacaoId?: string | null;
+  osId?: string | null;
+  paradaId?: string | null;
+  prestadorId?: string | null;
+  prestadorNome?: string | null;
+  modal?: string | null;
+  regiaoRota?: string | null;
+  paradasQtd?: number | null;
+  identificador?: string | null;
+  documentoFiscal?: string | null;
+  statusRecebedor?: string | null;
+  recebedor?: string | null;
+  outrosAdicionais?: number;
+  evidencias?: EvidenciaFaturaPDF[];
 }
 
 export interface PdfFaturaInput {
   modelo: ModeloFatura;
+  /** Estilo do PDF de faturamento (Prompt 3). Ausente = modelo legado. */
+  estiloPdf?: EstiloPdfFatura | string;
   /** Nº Conexão (global) — aparece apenas como número da fatura (coluna FATURA/rodapé). */
   numero: string;
   /** Nº Cliente — interno do TMS; NÃO é renderizado no PDF do cliente (FATURA-CLIENTE-01). */
@@ -728,11 +766,1153 @@ async function gerarPdfCalvo(input: PdfFaturaInput): Promise<jsPDF> {
   return doc;
 }
 
-/** Gera o PDF da Fatura conforme o modelo escolhido. */
+// ═══════════════════════════════════════════════════════════════════════════════
+// PROMPT 3 — 3 ESTILOS OFICIAIS DE PDF DE FATURAMENTO (Conexão Express)
+// Paleta roxo institucional (#3B1464) + laranja Conexão (#F97316)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const purpleRGB: [number, number, number] = [59, 20, 100];
+const purpleDarkRGB: [number, number, number] = [45, 12, 78];
+const orangeSoftRGB: [number, number, number] = [255, 237, 213];
+const graySoftRGB: [number, number, number] = [241, 245, 249];
+const greenRGB: [number, number, number] = [22, 163, 74];
+const redRGB: [number, number, number] = [220, 38, 38];
+
+export interface TotaisFaturaPdf {
+  subtotalCentavos: number;
+  adicionaisCentavos: number;
+  descontosCentavos: number;
+  totalCentavos: number;
+  subtotal: number;
+  adicionais: number;
+  descontos: number;
+  total: number;
+}
+
+const paraCentavosPdf = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+};
+
+const deCentavosPdf = (c: number): number => Math.round(c) / 100;
+
+/** Totais canônicos em centavos: Subtotal + Adicionais − Descontos === Total. */
+export function calcularTotaisFaturaPDF(
+  input: Pick<PdfFaturaInput, "itens" | "subtotal" | "acrescimos" | "descontos" | "total">
+): TotaisFaturaPdf {
+  if (!input.itens || input.itens.length === 0) {
+    const subtotalC = paraCentavosPdf(input.subtotal);
+    const adicionaisC = paraCentavosPdf(input.acrescimos);
+    const descontosC = paraCentavosPdf(input.descontos);
+    const totalC = subtotalC + adicionaisC - descontosC;
+    return {
+      subtotalCentavos: subtotalC,
+      adicionaisCentavos: adicionaisC,
+      descontosCentavos: descontosC,
+      totalCentavos: totalC,
+      subtotal: deCentavosPdf(subtotalC),
+      adicionais: deCentavosPdf(adicionaisC),
+      descontos: deCentavosPdf(descontosC),
+      total: deCentavosPdf(totalC),
+    };
+  }
+  const subtotalC = input.itens.reduce(
+    (s, i) => s + paraCentavosPdf(i.valorBase != null ? i.valorBase : i.valor),
+    0
+  );
+  const adicionaisC = input.itens.reduce(
+    (s, i) => s + paraCentavosPdf(i.valorAdicionais) + paraCentavosPdf(i.kmExcedente),
+    0
+  );
+  const descontosC = input.itens.reduce((s, i) => s + paraCentavosPdf(i.valorDescontos), 0);
+  const totalC = subtotalC + adicionaisC - descontosC;
+  return {
+    subtotalCentavos: subtotalC,
+    adicionaisCentavos: adicionaisC,
+    descontosCentavos: descontosC,
+    totalCentavos: totalC,
+    subtotal: deCentavosPdf(subtotalC),
+    adicionais: deCentavosPdf(adicionaisC),
+    descontos: deCentavosPdf(descontosC),
+    total: deCentavosPdf(totalC),
+  };
+}
+
+export interface DecomposicaoItemFaturaPdf {
+  freteBase: number;
+  kmExcedente: number;
+  pedagio: number;
+  ajudante: number;
+  diaria: number;
+  saidasAdicionais: number;
+  outrosAdicionais: number;
+  descontos: number;
+  total: number;
+  totalCentavos: number;
+}
+
+/** Decomposição canônica por item (centavos): rubricas fecham exatamente no total. */
+export function calcularDecomposicaoItemFaturaPDF(item: ItemPDFFatura): DecomposicaoItemFaturaPdf {
+  const baseC = paraCentavosPdf(item.valorBase != null ? item.valorBase : item.valor);
+  const kmC = paraCentavosPdf(item.kmExcedente);
+  const pedagioC = paraCentavosPdf(item.pedagioCliente);
+  const ajudanteC = paraCentavosPdf(item.ajudanteCliente);
+  const diariaC = paraCentavosPdf(item.diariaCliente);
+  const saidasC = paraCentavosPdf(item.saidasAdicionaisCliente);
+  const adicionaisNaoKmC = paraCentavosPdf(item.valorAdicionais);
+  const detalhadosC = pedagioC + ajudanteC + diariaC + saidasC;
+  const outrosC =
+    item.outrosAdicionais != null
+      ? paraCentavosPdf(item.outrosAdicionais)
+      : Math.max(0, adicionaisNaoKmC - detalhadosC);
+  const descontosC = paraCentavosPdf(item.valorDescontos);
+  const totalC = baseC + kmC + pedagioC + ajudanteC + diariaC + saidasC + outrosC - descontosC;
+  return {
+    freteBase: deCentavosPdf(baseC),
+    kmExcedente: deCentavosPdf(kmC),
+    pedagio: deCentavosPdf(pedagioC),
+    ajudante: deCentavosPdf(ajudanteC),
+    diaria: deCentavosPdf(diariaC),
+    saidasAdicionais: deCentavosPdf(saidasC),
+    outrosAdicionais: deCentavosPdf(outrosC),
+    descontos: deCentavosPdf(descontosC),
+    total: deCentavosPdf(totalC),
+    totalCentavos: totalC,
+  };
+}
+
+export interface GrupoPrestadorFaturaPdf {
+  chave: string;
+  prestadorId: string | null;
+  prestadorNome: string;
+  modalidade: string;
+  itens: ItemPDFFatura[];
+  subtotalCentavos: number;
+  subtotal: number;
+}
+
+/** Agrupa itens por prestador real (prestador_id; fallback nome canônico). */
+export function agruparItensFaturaPorPrestador(itens: ItemPDFFatura[]): GrupoPrestadorFaturaPdf[] {
+  const grupos = new Map<string, GrupoPrestadorFaturaPdf>();
+  for (const item of itens || []) {
+    const nome = limparTexto(item.prestadorNome || "") || "Prestador não informado";
+    const prestadorId = item.prestadorId ? String(item.prestadorId) : null;
+    const chave = prestadorId ? `id:${prestadorId}` : `nome:${nome.toUpperCase()}`;
+    let grupo = grupos.get(chave);
+    if (!grupo) {
+      grupo = {
+        chave,
+        prestadorId,
+        prestadorNome: nome,
+        modalidade: limparTexto(item.modal || "") || "—",
+        itens: [],
+        subtotalCentavos: 0,
+        subtotal: 0,
+      };
+      grupos.set(chave, grupo);
+    }
+    grupo.itens.push(item);
+    if (grupo.modalidade === "—" && item.modal) grupo.modalidade = limparTexto(item.modal);
+    grupo.subtotalCentavos += paraCentavosPdf(item.valor);
+    grupo.subtotal = deCentavosPdf(grupo.subtotalCentavos);
+  }
+  return Array.from(grupos.values()).sort((a, b) =>
+    a.prestadorNome.localeCompare(b.prestadorNome, "pt-BR", { sensitivity: "base" })
+  );
+}
+
+/** Seleciona evidências estritamente vinculadas à alocação/parada do item. */
+export function selecionarEvidenciasDoItem(
+  evidencias: EvidenciaFaturaPDF[] | null | undefined,
+  item: { alocacaoId?: string | null; paradaId?: string | null }
+): EvidenciaFaturaPDF[] {
+  const alocItem = (item.alocacaoId || "").trim();
+  const paradaItem = (item.paradaId || "").trim();
+  return (evidencias || []).filter((ev) => {
+    if (!ev || !ev.url) return false;
+    const alocEv = (ev.alocacaoId || "").trim();
+    if (alocItem) {
+      if (alocEv !== alocItem) return false;
+    } else if (alocEv) {
+      return false;
+    }
+    if (paradaItem) {
+      const paradaEv = (ev.paradaId || "").trim();
+      if (paradaEv !== paradaItem) return false;
+    }
+    return true;
+  });
+}
+
+export interface RetanguloPdf {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Geometria do cabeçalho: título/número e badge ocupam áreas separadas. */
+export function calcularLayoutCabecalhoFatura(pageWidth: number, margin: number) {
+  const blocoDirW = Math.min(240, pageWidth - margin * 2);
+  const xDir = pageWidth - margin - blocoDirW;
+  const blocoBadgeW = Math.min(190, blocoDirW);
+  const xBadge = pageWidth - margin - blocoBadgeW;
+  return {
+    titulo: { x: xDir, y: 20, w: blocoDirW, h: 16 },
+    numero: { x: xDir, y: 38, w: blocoDirW, h: 16 },
+    emissao: { x: xDir, y: 56, w: blocoDirW, h: 14 },
+    badgeStatus: { x: xBadge, y: 74, w: blocoBadgeW, h: 16 },
+    vencimento: { x: xBadge, y: 94, w: blocoBadgeW, h: 16 },
+  };
+}
+
+export function retangulosSobrepostos(a: RetanguloPdf, b: RetanguloPdf): boolean {
+  return !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+}
+
+function textoStatusFaturaPdf(input: PdfFaturaInput): string {
+  const s = limparTexto(input.statusComercial || "").toLowerCase();
+  if (s.includes("rascunho")) return "RASCUNHO";
+  if (s.includes("aguardando")) return "AGUARDANDO APROVAÇÃO";
+  if (s.includes("aprovada")) return "APROVADA";
+  if (s.includes("cancelada")) return "CANCELADA";
+  if (s.includes("emitida")) return "EMITIDA";
+  return input.numero && input.numero !== "Rascunho" ? "EMITIDA" : "RASCUNHO";
+}
+
+function corStatusFaturaPdf(status: string): { bg: [number, number, number]; fg: [number, number, number]; border: [number, number, number] } {
+  if (status === "CANCELADA") return { bg: [254, 226, 226], fg: redRGB, border: [252, 165, 165] };
+  if (status === "AGUARDANDO APROVAÇÃO") return { bg: orangeSoftRGB, fg: [154, 52, 18], border: orangeRGB };
+  if (status === "APROVADA") return { bg: [237, 233, 254], fg: purpleRGB, border: [196, 181, 253] };
+  if (status === "EMITIDA") return { bg: [220, 252, 231], fg: greenRGB, border: [134, 239, 172] };
+  return { bg: graySoftRGB, fg: slate700, border: [203, 213, 225] };
+}
+
+interface DadosPagamentoPdf {
+  contaBancariaId: string;
+  favorecido: string;
+  banco: string;
+  agencia: string;
+  conta: string;
+  pix: string;
+  rotuloPix: string;
+}
+
+function resolverDadosPagamentoFaturaPdf(input: PdfFaturaInput): DadosPagamentoPdf {
+  const emp = input.empresa;
+  const id = emp?.contaBancariaId;
+  if (id === "btg_pactual" || id === "efi_empresas_364") {
+    const of = obterDadosBancariosOficiaisFatura(id);
+    return { ...of };
+  }
+  const bancoTxt = String(emp?.banco || "").toUpperCase();
+  if (bancoTxt.includes("BTG")) {
+    const of = obterDadosBancariosOficiaisFatura("btg_pactual");
+    return { ...of };
+  }
+  if (emp?.banco && (emp.agencia || emp.conta)) {
+    return {
+      contaBancariaId: id || "custom",
+      favorecido: emp.beneficiario || DADOS_INSTITUCIONAIS_CONEXAO.razaoSocial,
+      banco: emp.banco,
+      agencia: emp.agencia || "—",
+      conta: emp.contaCompleta || `${emp.conta || ""}${emp.digito ? `-${emp.digito}` : ""}`,
+      pix: emp.pix || "—",
+      rotuloPix: "PIX",
+    };
+  }
+  const of = obterDadosBancariosOficiaisFatura("efi_empresas_364");
+  return { ...of };
+}
+
+function fmtDataCurta(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const limpo = String(iso).slice(0, 10);
+  const m = limpo.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return `${m[3]}/${m[2]}/${m[1].slice(2)}`;
+  const d = new Date(iso + (iso.length === 10 ? "T12:00:00" : ""));
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("pt-BR").replace(/\/(\d{4})$/, (_a, y) => `/${String(y).slice(2)}`);
+}
+
+function periodoFaturaTexto(input: PdfFaturaInput): string {
+  const ini = input.competenciaInicio || input.data;
+  const fim = input.competenciaFim || input.competenciaInicio || input.data;
+  if (!ini || !fim) return "—";
+  const dIni = new Date(ini + (ini.length === 10 ? "T12:00:00" : ""));
+  const dFim = new Date(fim + (fim.length === 10 ? "T12:00:00" : ""));
+  if (Number.isNaN(dIni.getTime()) || Number.isNaN(dFim.getTime())) return `${fmtData(ini)} a ${fmtData(fim)}`;
+  const dd = (d: Date) => String(d.getDate()).padStart(2, "0");
+  const mm = (d: Date) => String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = (d: Date) => String(d.getFullYear());
+  const inicioTxt = `${dd(dIni)}/${mm(dIni)}`;
+  const fimTxt = dIni.getFullYear() === dFim.getFullYear() ? `${dd(dFim)}/${mm(dFim)}/${yyyy(dFim)}` : `${dd(dFim)}/${mm(dFim)}/${yyyy(dFim)}`;
+  return `${inicioTxt} a ${fimTxt}`;
+}
+
+function cortarTextoPdf(doc: jsPDF, texto: string, maxWidth: number, fontSize?: number): string {
+  const limpo = limparTexto(texto || "");
+  if (!limpo) return "—";
+  if (fontSize) doc.setFontSize(fontSize);
+  if (doc.getTextWidth(limpo) <= maxWidth) return limpo;
+  let t = limpo;
+  while (t.length > 1 && doc.getTextWidth(`${t}…`) > maxWidth) t = t.slice(0, -1);
+  return `${t}…`;
+}
+
+function somarParadasItens(itens: ItemPDFFatura[]): number | null {
+  let total = 0;
+  let tem = false;
+  for (const i of itens || []) {
+    if (i.paradasQtd != null && Number.isFinite(Number(i.paradasQtd))) {
+      total += Number(i.paradasQtd);
+      tem = true;
+    }
+  }
+  return tem ? total : null;
+}
+
+function identificadorFaturaItem(item: ItemPDFFatura): string {
+  const direto = limparTexto(item.identificador || item.numeroOS || (item.os && item.os !== "—" ? item.os : ""));
+  if (direto) return direto;
+  const rom = limparTexto(item.romaneio);
+  if (rom) return `OC ${rom}`;
+  const desc = limparTexto(item.descricao);
+  const prefixo = desc.split(" — ")[0] || desc;
+  if (/^(OS-|ALOC-|OC\b|ROMANEIO\b)/i.test(prefixo)) return prefixo;
+  return "—";
+}
+
+function rotaParadasFatura(item: ItemPDFFatura): string {
+  const regiao = limparTexto(item.regiaoRota || "");
+  const paradas = item.paradasQtd != null && Number.isFinite(Number(item.paradasQtd))
+    ? Number(item.paradasQtd)
+    : null;
+  if (regiao && paradas != null) return `${regiao} — ${paradas} parada${paradas === 1 ? "" : "s"}`;
+  if (regiao) return regiao;
+  if (paradas != null) return `${paradas} parada${paradas === 1 ? "" : "s"}`;
+  return "—";
+}
+
+function drawLogoFaturaOficial(
+  doc: jsPDF,
+  logo: ImagemOtimizadaPdf | null,
+  x: number,
+  y: number,
+  maxW: number,
+  maxH: number
+) {
+  if (logo?.dataUrl) {
+    try {
+      const ratio = (logo.largura || 640) / (logo.altura || 427);
+      let w = maxW;
+      let h = w / ratio;
+      if (h > maxH) {
+        h = maxH;
+        w = h * ratio;
+      }
+      doc.addImage(logo.dataUrl, logo.formato, x, y, w, h, undefined, "FAST");
+      return;
+    } catch {
+      // fallback textual abaixo
+    }
+  }
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(15);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text(DADOS_INSTITUCIONAIS_CONEXAO.marca, x, y + maxH / 2);
+}
+
+function drawCabecalhoOficialFatura(
+  doc: jsPDF,
+  input: PdfFaturaInput,
+  logo: ImagemOtimizadaPdf | null,
+  opts: { subtitulo?: string; tipoNumeracao?: "FATURA" | "EXTRATO"; corDivisoria?: [number, number, number] }
+): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const contentWidth = pageWidth - margin * 2;
+
+  // faixa superior roxa discreta
+  doc.setFillColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.rect(0, 0, pageWidth, 6, "F");
+
+  // logo oficial otimizado à esquerda
+  drawLogoFaturaOficial(doc, logo, margin, 18, 100, 46);
+
+  // marca + tagline
+  const marcaX = margin + 110;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13.5);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text(DADOS_INSTITUCIONAIS_CONEXAO.marca, marcaX, 40);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.4);
+  doc.setTextColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+  doc.text(DADOS_INSTITUCIONAIS_CONEXAO.tagline, marcaX, 53);
+  if (opts.subtitulo) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+    doc.text(opts.subtitulo, marcaX, 68);
+  } else {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+    doc.text(DADOS_INSTITUCIONAIS_CONEXAO.emailFinanceiro, marcaX, 67);
+  }
+
+  // bloco direito — título, número, emissão, status e vencimento em áreas separadas
+  const layout = calcularLayoutCabecalhoFatura(pageWidth, margin);
+  const numero = input.numero && input.numero !== "Rascunho" ? input.numero : "RASCUNHO";
+  const titulo = opts.tipoNumeracao === "EXTRATO"
+    ? `FATURA / BORDERÔ Nº ${numero}`
+    : `FATURA Nº ${numero}`;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10.5);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text(cortarTextoPdf(doc, titulo, layout.titulo.w), layout.titulo.x + layout.titulo.w, layout.titulo.y + 11, { align: "right" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+  doc.text(`Emissão: ${fmtData(input.data)}`, layout.emissao.x + layout.emissao.w, layout.emissao.y + 10, { align: "right" });
+
+  // badge de status isolado (nunca sobrepõe título/número)
+  const status = textoStatusFaturaPdf(input);
+  const cores = corStatusFaturaPdf(status);
+  doc.setFillColor(cores.bg[0], cores.bg[1], cores.bg[2]);
+  doc.setDrawColor(cores.border[0], cores.border[1], cores.border[2]);
+  doc.setLineWidth(0.6);
+  doc.roundedRect(layout.badgeStatus.x, layout.badgeStatus.y, layout.badgeStatus.w, layout.badgeStatus.h, 4, 4, "FD");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.6);
+  doc.setTextColor(cores.fg[0], cores.fg[1], cores.fg[2]);
+  doc.text(status, layout.badgeStatus.x + layout.badgeStatus.w / 2, layout.badgeStatus.y + 10.5, { align: "center" });
+
+  // pílula de vencimento com borda laranja
+  doc.setFillColor(orangeSoftRGB[0], orangeSoftRGB[1], orangeSoftRGB[2]);
+  doc.setDrawColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+  doc.setLineWidth(0.6);
+  doc.roundedRect(layout.vencimento.x, layout.vencimento.y, layout.vencimento.w, layout.vencimento.h, 4, 4, "FD");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(154, 52, 18);
+  doc.text(`Vencimento: ${fmtData(input.vencimento)}`, layout.vencimento.x + layout.vencimento.w / 2, layout.vencimento.y + 10.5, { align: "center" });
+
+  // linha institucional única (sem RNTRC)
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.4);
+  doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+  const linhaInst = [
+    `CNPJ: ${DADOS_INSTITUCIONAIS_CONEXAO.cnpj}`,
+    `IE: ${DADOS_INSTITUCIONAIS_CONEXAO.ie}`,
+    `IM: ${DADOS_INSTITUCIONAIS_CONEXAO.im}`,
+    DADOS_INSTITUCIONAIS_CONEXAO.endereco,
+    DADOS_INSTITUCIONAIS_CONEXAO.telefone,
+  ].join(" | ");
+  doc.text(linhaInst, margin, 116, { maxWidth: contentWidth });
+
+  const corDiv = opts.corDivisoria || orangeRGB;
+  doc.setDrawColor(corDiv[0], corDiv[1], corDiv[2]);
+  doc.setLineWidth(1.1);
+  doc.line(margin, 124, pageWidth - margin, 124);
+  doc.setLineWidth(0.1);
+  return 138;
+}
+
+function drawCabecalhoContinuacaoFatura(doc: jsPDF, input: PdfFaturaInput, corDiv: [number, number, number]) {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  doc.setFillColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.rect(0, 0, pageWidth, 8, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text(`${DADOS_INSTITUCIONAIS_CONEXAO.marca} — Fatura ${input.numero && input.numero !== "Rascunho" ? input.numero : "RASCUNHO"} (continuação)`, margin, 24);
+  doc.setDrawColor(corDiv[0], corDiv[1], corDiv[2]);
+  doc.setLineWidth(0.6);
+  doc.line(margin, 30, pageWidth - margin, 30);
+  doc.setLineWidth(0.1);
+}
+
+function aplicarRodapeOficialFatura(
+  doc: jsPDF,
+  input: PdfFaturaInput,
+  opts: { mostrarTagline?: boolean } = {}
+) {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 40;
+  const total = doc.getNumberOfPages();
+  for (let i = 1; i <= total; i++) {
+    doc.setPage(i);
+    const footerY = pageHeight - 26;
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.4);
+    doc.line(margin, footerY - 8, pageWidth - margin, footerY - 8);
+    doc.setLineWidth(0.1);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.8);
+    doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+    if (opts.mostrarTagline !== false) {
+      doc.text(
+        `${DADOS_INSTITUCIONAIS_CONEXAO.marca} — ${DADOS_INSTITUCIONAIS_CONEXAO.tagline}`,
+        margin,
+        footerY,
+        { maxWidth: pageWidth - margin * 2 - 100 }
+      );
+    } else {
+      doc.text(DADOS_INSTITUCIONAIS_CONEXAO.marca, margin, footerY);
+    }
+    doc.setFont("helvetica", "bold");
+    doc.text(`Página ${i} de ${total}`, pageWidth - margin, footerY, { align: "right" });
+  }
+}
+
+function drawResumoColunasFatura(
+  doc: jsPDF,
+  y: number,
+  colunas: Array<{ titulo: string; valor: string; destaque?: boolean; subtitulo?: string }>
+): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const gap = 8;
+  const largura = (pageWidth - margin * 2 - gap * (colunas.length - 1)) / colunas.length;
+  const altura = 54;
+  colunas.forEach((col, idx) => {
+    const x = margin + idx * (largura + gap);
+    if (col.destaque) {
+      doc.setFillColor(orangeSoftRGB[0], orangeSoftRGB[1], orangeSoftRGB[2]);
+      doc.setDrawColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+      doc.setLineWidth(0.7);
+    } else {
+      doc.setFillColor(lightBg[0], lightBg[1], lightBg[2]);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.4);
+    }
+    doc.roundedRect(x, y, largura, altura, 4, 4, "FD");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.4);
+    doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+    doc.text(col.titulo.toUpperCase(), x + 7, y + 13);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(col.destaque ? 12 : 9);
+    doc.setTextColor(col.destaque ? 154 : slate700[0], col.destaque ? 52 : slate700[1], col.destaque ? 18 : slate700[2]);
+    doc.text(cortarTextoPdf(doc, col.valor, largura - 14), x + 7, y + 29);
+    if (col.subtitulo) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(6.8);
+      doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+      doc.text(cortarTextoPdf(doc, col.subtitulo, largura - 14), x + 7, y + 43);
+    }
+  });
+  doc.setLineWidth(0.1);
+  return y + altura + 16;
+}
+
+function drawTituloBarraLaranja(doc: jsPDF, x: number, y: number, titulo: string): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  doc.setFillColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+  doc.rect(x, y - 1, 3.2, 13, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.2);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text(titulo, x + 8, y + 8.5);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.4);
+  doc.line(x, y + 16, pageWidth - margin, y + 16);
+  doc.setLineWidth(0.1);
+  return y + 24;
+}
+
+function garantirEspacoFatura(
+  doc: jsPDF,
+  y: number,
+  altura: number,
+  input: PdfFaturaInput,
+  corDiv: [number, number, number]
+): number {
+  const pageHeight = doc.internal.pageSize.getHeight();
+  if (y + altura <= pageHeight - 64) return y;
+  doc.addPage();
+  drawCabecalhoContinuacaoFatura(doc, input, corDiv);
+  return 44;
+}
+
+function prepararResumoFatura(input: PdfFaturaInput) {
+  const dc = input.dadosCliente;
+  const nome = limparTexto(dc?.razaoSocial || dc?.nomeFantasia || input.cliente || "");
+  const cnpj = dc?.cnpj || input.clienteCnpj || "";
+  const cidade = dc?.cidade && dc?.uf ? `${dc.cidade}/${dc.uf}` : (dc?.cidade || "");
+  const sub = [cnpj ? `CNPJ/CPF: ${cnpj}` : "", cidade].filter(Boolean).join(" · ");
+  const paradas = somarParadasItens(input.itens);
+  return {
+    clientePrincipal: nome || "Cliente não informado",
+    clienteSub: sub,
+    periodo: periodoFaturaTexto(input),
+    qtdViagens: `${input.itens.length} viagem${input.itens.length === 1 ? "" : "s"}`,
+    paradasTexto: paradas == null ? "—" : `${paradas} parada${paradas === 1 ? "" : "s"}`,
+    emissao: fmtData(input.data),
+  };
+}
+
+function drawQuadroTotaisFatura(
+  doc: jsPDF,
+  input: PdfFaturaInput,
+  y: number
+): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const totais = calcularTotaisFaturaPDF(input);
+  const boxW = 255;
+  const linhas: Array<{ label: string; valor: string; destaque?: boolean }> = [
+    { label: "Subtotal dos Serviços", valor: fmt(totais.subtotal) },
+    { label: "Adicionais (KM / Pedágio / Espera / Taxas)", valor: fmt(totais.adicionais) },
+  ];
+  if (totais.descontos > 0) linhas.push({ label: "Descontos", valor: `- ${fmt(totais.descontos)}` });
+  linhas.push({ label: "TOTAL LÍQUIDO A PAGAR", valor: fmt(totais.total), destaque: true });
+  const alturaLinha = 15;
+  const boxH = linhas.length * alturaLinha + 12;
+  y = garantirEspacoFatura(doc, y, boxH + 8, input, orangeRGB);
+  const boxX = pageWidth - margin - boxW;
+  linhas.forEach((l, idx) => {
+    const rowY = y + 6 + idx * alturaLinha;
+    if (l.destaque) {
+      doc.setFillColor(orangeSoftRGB[0], orangeSoftRGB[1], orangeSoftRGB[2]);
+      doc.setDrawColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+      doc.setLineWidth(0.7);
+      doc.roundedRect(boxX - 5, rowY - 3, boxW + 5, 17, 3, 3, "FD");
+      doc.setLineWidth(0.1);
+    }
+    doc.setFont("helvetica", l.destaque ? "bold" : "normal");
+    doc.setFontSize(l.destaque ? 8.8 : 7.6);
+    doc.setTextColor(l.destaque ? 154 : slate700[0], l.destaque ? 52 : slate700[1], l.destaque ? 18 : slate700[2]);
+    doc.text(l.label, boxX, rowY + 7);
+    doc.text(l.valor, pageWidth - margin, rowY + 7, { align: "right" });
+  });
+  return y + boxH + 14;
+}
+
+function drawFaixaPagamentoFatura(doc: jsPDF, input: PdfFaturaInput, y: number): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const contentWidth = pageWidth - margin * 2;
+  const pag = resolverDadosPagamentoFaturaPdf(input);
+  const linhas = [
+    `Favorecido: ${pag.favorecido}  |  Banco: ${pag.banco}  |  Ag: ${pag.agencia}  |  CC PJ: ${pag.conta}  |  ${pag.rotuloPix}: ${pag.pix}`,
+  ];
+  const altura = 46;
+  y = garantirEspacoFatura(doc, y, altura + 8, input, orangeRGB);
+  doc.setFillColor(graySoftRGB[0], graySoftRGB[1], graySoftRGB[2]);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.4);
+  doc.roundedRect(margin, y, contentWidth, altura, 4, 4, "FD");
+  doc.setFillColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+  doc.rect(margin, y, 4, altura, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.2);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text("DADOS PARA PAGAMENTO", margin + 12, y + 14);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.4);
+  doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+  doc.text(linhas[0], margin + 12, y + 27, { maxWidth: contentWidth - 22 });
+  doc.setFontSize(6.6);
+  doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+  doc.text(
+    `Dúvidas / Financeiro: ${DADOS_INSTITUCIONAIS_CONEXAO.telefone}  ·  ${DADOS_INSTITUCIONAIS_CONEXAO.emailFinanceiro}`,
+    margin + 12,
+    y + 39
+  );
+  doc.setLineWidth(0.1);
+  return y + altura + 14;
+}
+
+function drawAssinaturasFatura(doc: jsPDF, input: PdfFaturaInput, y: number): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const gap = 30;
+  const largura = (pageWidth - margin * 2 - gap) / 2;
+  y = garantirEspacoFatura(doc, y, 58, input, orangeRGB);
+  doc.setDrawColor(slate700[0], slate700[1], slate700[2]);
+  doc.setLineWidth(0.6);
+  doc.line(margin, y + 24, margin + largura, y + 24);
+  doc.line(margin + largura + gap, y + 24, pageWidth - margin, y + 24);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.2);
+  doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+  doc.text("Conexão Express — Financeiro", margin + largura / 2, y + 36, { align: "center" });
+  doc.text("Aceite / Conferência do Cliente", margin + largura + gap + largura / 2, y + 36, { align: "center" });
+  doc.setLineWidth(0.1);
+  return y + 48;
+}
+
+// ── ESTILO 1 — PADRÃO CRONOLÓGICO ──────────────────────────────────────────────
+async function gerarPdfPadraoCronologico(input: PdfFaturaInput): Promise<jsPDF> {
+  const doc = new jsPDF("portrait", "pt", "a4");
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const logo = await carregarLogoFaturaOtimizada({
+    logoBase64: input.logoBase64,
+    logoPath: input.empresa?.logoPath,
+  });
+  let y = drawCabecalhoOficialFatura(doc, input, logo, {
+    tipoNumeracao: "FATURA",
+    corDivisoria: orangeRGB,
+  });
+  const resumo = prepararResumoFatura(input);
+  y = drawResumoColunasFatura(doc, y, [
+    { titulo: "Cliente / Tomador", valor: resumo.clientePrincipal, subtitulo: resumo.clienteSub },
+    { titulo: "Período de Apuração", valor: resumo.periodo },
+    { titulo: "Qtd. Lançamentos", valor: resumo.qtdViagens },
+    { titulo: "Total de Paradas", valor: resumo.paradasTexto, destaque: true },
+  ]);
+  y = drawTituloBarraLaranja(doc, margin, y, "RELAÇÃO CRONOLÓGICA — RASTREABILIDADE & DOC. FISCAL");
+
+  autoTable(doc, {
+    startY: y,
+    head: [[
+      "DATA",
+      "RASTREABILIDADE (REF. DO CLIENTE)",
+      "DOC. FISCAL (NF-E / CT-E)",
+      "NOME DO PRESTADOR",
+      "MODAL",
+      "ROTA (REGIÃO / PARADAS)",
+      "VALOR (R$)",
+    ]],
+    body: input.itens.map((item) => [
+      fmtDataCurta(item.data),
+      cortarTextoPdf(doc, identificadorFaturaItem(item), 92, 7),
+      cortarTextoPdf(doc, item.documentoFiscal || item.cte || item.nfse || "—", 72, 7),
+      cortarTextoPdf(doc, item.prestadorNome || "—", 92, 7),
+      cortarTextoPdf(doc, item.modal || "—", 50, 7),
+      cortarTextoPdf(doc, rotaParadasFatura(item), 84, 7),
+      fmt(item.valor),
+    ]),
+    theme: "striped",
+    showHead: "everyPage",
+    headStyles: {
+      fillColor: purpleRGB,
+      textColor: [255, 255, 255],
+      fontSize: 6.6,
+      halign: "center",
+      valign: "middle",
+      cellPadding: 4,
+      lineColor: orangeRGB,
+      lineWidth: 0.6,
+    },
+    bodyStyles: { fontSize: 7, textColor: slate700, valign: "middle", cellPadding: 3.6 },
+    alternateRowStyles: { fillColor: [250, 247, 255] },
+    columnStyles: {
+      0: { cellWidth: 46, halign: "center" },
+      1: { cellWidth: 98, halign: "left" },
+      2: { cellWidth: 78, halign: "left" },
+      3: { cellWidth: 92, halign: "left" },
+      4: { cellWidth: 50, halign: "center" },
+      5: { cellWidth: 86, halign: "left" },
+      6: { cellWidth: 63, halign: "right", fontStyle: "bold" },
+    },
+    margin: { left: margin, right: margin, top: 44, bottom: 56 },
+    didDrawPage: (data) => {
+      if (data.pageNumber > 1) drawCabecalhoContinuacaoFatura(doc, input, orangeRGB);
+    },
+  });
+
+  const last1 = (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable;
+  y = (last1?.finalY ?? y) + 10;
+  doc.setFont("helvetica", "italic");
+  doc.setFontSize(6.4);
+  doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+  doc.text(
+    "* A coluna Rastreabilidade exibe o identificador adotado pelo cliente na operação: O.S (Ordem de Serviço), Aloc (Alocação), O.C (Ordem de Carregamento) ou Romaneio.",
+    margin,
+    y,
+    { maxWidth: pageWidth - margin * 2 }
+  );
+  y += 18;
+  y = drawQuadroTotaisFatura(doc, input, y);
+  y = drawFaixaPagamentoFatura(doc, input, y);
+  drawAssinaturasFatura(doc, input, y);
+  aplicarRodapeOficialFatura(doc, input);
+  return doc;
+}
+
+// ── ESTILO 2 — EXTRATO EXECUTIVO POR PRESTADOR ────────────────────────────────
+async function gerarPdfPorPrestador(input: PdfFaturaInput): Promise<jsPDF> {
+  const doc = new jsPDF("portrait", "pt", "a4");
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const logo = await carregarLogoFaturaOtimizada({
+    logoBase64: input.logoBase64,
+    logoPath: input.empresa?.logoPath,
+  });
+  let y = drawCabecalhoOficialFatura(doc, input, logo, {
+    subtitulo: "EXTRATO EXECUTIVO POR PRESTADOR",
+    tipoNumeracao: "EXTRATO",
+    corDivisoria: purpleRGB,
+  });
+  const resumo = prepararResumoFatura(input);
+  y = drawResumoColunasFatura(doc, y, [
+    { titulo: "Cliente / Tomador", valor: resumo.clientePrincipal, subtitulo: resumo.clienteSub },
+    { titulo: "Período de Apuração", valor: resumo.periodo },
+    { titulo: "Data de Emissão", valor: resumo.emissao },
+  ]);
+  y = drawTituloBarraLaranja(doc, margin, y, "DETALHAMENTO AGRUPADO POR PRESTADOR");
+
+  const grupos = agruparItensFaturaPorPrestador(input.itens);
+  const totalGeral = calcularTotaisFaturaPDF(input);
+
+  for (const grupo of grupos) {
+    y = garantirEspacoFatura(doc, y, 88, input, purpleRGB);
+    // faixa superior roxa escura do prestador
+    const bandH = 20;
+    doc.setFillColor(purpleDarkRGB[0], purpleDarkRGB[1], purpleDarkRGB[2]);
+    doc.rect(margin, y, pageWidth - margin * 2, bandH, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      cortarTextoPdf(doc, `PRESTADOR: ${grupo.prestadorNome}`, pageWidth - margin * 2 - 190),
+      margin + 7,
+      y + 13
+    );
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.4);
+    doc.text(
+      cortarTextoPdf(doc, `Modalidade: ${grupo.modalidade} | ${grupo.itens.length} atendimento${grupo.itens.length === 1 ? "" : "s"}`, 185),
+      pageWidth - margin - 7,
+      y + 13,
+      { align: "right" }
+    );
+    y += bandH;
+
+    autoTable(doc, {
+      startY: y,
+      head: [["DATA", "Nº OS / OC ALOC", "ROTA / DESCRIÇÃO", "STATUS / RECEBEDOR", "VALOR (R$)"]],
+      body: grupo.itens.map((item) => [
+        fmtDataCurta(item.data),
+        cortarTextoPdf(doc, identificadorFaturaItem(item), 102, 7.2),
+        cortarTextoPdf(doc, item.servicoTrajeto || item.descricao || item.regiaoRota || "Serviço de transporte", 172, 7.2),
+        cortarTextoPdf(doc, item.statusRecebedor || item.recebedor || "—", 102, 7.2),
+        fmt(item.valor),
+      ]),
+      theme: "grid",
+      showHead: "everyPage",
+      headStyles: {
+        fillColor: purpleRGB,
+        textColor: [255, 255, 255],
+        fontSize: 6.8,
+        halign: "center",
+        valign: "middle",
+        cellPadding: 4,
+      },
+      bodyStyles: { fontSize: 7.2, textColor: slate700, valign: "middle", cellPadding: 3.6 },
+      alternateRowStyles: { fillColor: [248, 245, 255] },
+      columnStyles: {
+        0: { cellWidth: 48, halign: "center" },
+        1: { cellWidth: 102, halign: "left" },
+        2: { cellWidth: 188, halign: "left" },
+        3: { cellWidth: 107, halign: "left" },
+        4: { cellWidth: 67, halign: "right", fontStyle: "bold" },
+      },
+      margin: { left: margin, right: margin, top: 44, bottom: 56 },
+      didDrawPage: (data) => {
+        if (data.pageNumber > 1) drawCabecalhoContinuacaoFatura(doc, input, purpleRGB);
+      },
+    });
+
+    const lastGroup = (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable;
+    y = (lastGroup?.finalY ?? y) + 7;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+    doc.text(`Subtotal — ${grupo.prestadorNome}`, margin, y + 6);
+    doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+    doc.text(fmt(grupo.subtotal), pageWidth - margin, y + 6, { align: "right" });
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.4);
+    doc.line(margin, y + 11, pageWidth - margin, y + 11);
+    y += 22;
+  }
+
+  // total geral da fatura
+  y = garantirEspacoFatura(doc, y, 44, input, purpleRGB);
+  doc.setFillColor(orangeSoftRGB[0], orangeSoftRGB[1], orangeSoftRGB[2]);
+  doc.setDrawColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.setLineWidth(0.9);
+  doc.roundedRect(margin, y, pageWidth - margin * 2, 30, 4, 4, "FD");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text(
+    `TOTAL GERAL DA FATURA (${input.itens.length} OS / OC Aloc)`,
+    margin + 10,
+    y + 19
+  );
+  doc.setFontSize(11);
+  doc.setTextColor(154, 52, 18);
+  doc.text(fmt(totalGeral.total), pageWidth - margin - 10, y + 19, { align: "right" });
+  doc.setLineWidth(0.1);
+  y += 46;
+
+  // dados para pagamento em 2 colunas
+  const pag = resolverDadosPagamentoFaturaPdf(input);
+  const pagH = 106;
+  y = garantirEspacoFatura(doc, y, pagH + 16, input, purpleRGB);
+  doc.setFillColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+  doc.rect(margin, y - 1, 3.2, 12, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text("DADOS PARA PAGAMENTO", margin + 8, y + 8);
+  y += 18;
+  const colW = (pageWidth - margin * 2 - 12) / 2;
+  const esquerdaX = margin;
+  const direitaX = margin + colW + 12;
+  doc.setFillColor(lightBg[0], lightBg[1], lightBg[2]);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.4);
+  doc.roundedRect(esquerdaX, y, colW, pagH - 18, 4, 4, "FD");
+  doc.roundedRect(direitaX, y, colW, pagH - 18, 4, 4, "FD");
+  const linhasTransf = [
+    ["Favorecido", pag.favorecido],
+    ["Banco", pag.banco],
+    ["Ag", pag.agencia],
+    ["CC", pag.conta],
+  ];
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.6);
+  doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.text("TRANSFERÊNCIA BANCÁRIA", esquerdaX + 8, y + 14);
+  doc.text("PIX INSTANTÂNEO", direitaX + 8, y + 14);
+  linhasTransf.forEach(([label, valor], idx) => {
+    const ly = y + 28 + idx * 14;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.2);
+    doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+    doc.text(`${label}:`, esquerdaX + 8, ly);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+    doc.text(cortarTextoPdf(doc, valor, colW - 70), esquerdaX + 62, ly);
+  });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.2);
+  doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+  doc.text("Chave Pix:", direitaX + 8, y + 32);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+  doc.text(cortarTextoPdf(doc, pag.pix, colW - 16), direitaX + 8, y + 46);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.2);
+  doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+  doc.text(`(${pag.rotuloPix})`, direitaX + 8, y + 58);
+  doc.text(`Dúvidas / Financeiro: ${DADOS_INSTITUCIONAIS_CONEXAO.telefone}`, direitaX + 8, y + 74);
+  doc.setLineWidth(0.1);
+
+  aplicarRodapeOficialFatura(doc, input, { mostrarTagline: false });
+  return doc;
+}
+
+// ── ESTILO 3 — DEMONSTRATIVO ANALÍTICO & COMPROVANTES ─────────────────────────
+async function gerarPdfAnaliticoComprovantes(input: PdfFaturaInput): Promise<jsPDF> {
+  const doc = new jsPDF("portrait", "pt", "a4");
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 40;
+  const contentWidth = pageWidth - margin * 2;
+  const logo = await carregarLogoFaturaOtimizada({
+    logoBase64: input.logoBase64,
+    logoPath: input.empresa?.logoPath,
+  });
+
+  // URLs de comprovantes estritamente isoladas por item (alocação/parada).
+  const evidenciasPorItem = input.itens.map((item) =>
+    selecionarEvidenciasDoItem(item.evidencias || [], {
+      alocacaoId: item.alocacaoId,
+      paradaId: item.paradaId,
+    })
+  );
+  const todasUrls = evidenciasPorItem.flatMap((lista) => lista.map((e) => e.url));
+  const imagens = await carregarEvidenciasParalelo(todasUrls);
+
+  let y = drawCabecalhoOficialFatura(doc, input, logo, {
+    tipoNumeracao: "FATURA",
+    corDivisoria: orangeRGB,
+  });
+  const resumo = prepararResumoFatura(input);
+  y = drawResumoColunasFatura(doc, y, [
+    { titulo: "Cliente / Tomador", valor: resumo.clientePrincipal, subtitulo: resumo.clienteSub },
+    { titulo: "Período de Apuração", valor: resumo.periodo },
+    { titulo: "Qtd. Lançamentos", valor: resumo.qtdViagens },
+    { titulo: "Total de Paradas", valor: resumo.paradasTexto, destaque: true },
+  ]);
+  y = drawTituloBarraLaranja(doc, margin, y, "DEMONSTRATIVO ANALÍTICO & COMPROVANTES");
+
+  input.itens.forEach((item, idx) => {
+    const decomp = calcularDecomposicaoItemFaturaPDF(item);
+    const evidencias = evidenciasPorItem[idx];
+    y = garantirEspacoFatura(doc, y, 120, input, orangeRGB);
+
+    // faixa do serviço
+    doc.setFillColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+    doc.rect(margin, y, contentWidth, 18, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      cortarTextoPdf(doc, `${identificadorFaturaItem(item)} — ${fmtDataCurta(item.data)}`, contentWidth - 140),
+      margin + 7,
+      y + 12
+    );
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.2);
+    doc.text(
+      cortarTextoPdf(doc, `${item.prestadorNome || "—"}${item.modal ? ` · ${item.modal}` : ""}`, 130),
+      pageWidth - margin - 7,
+      y + 12,
+      { align: "right" }
+    );
+    y += 24;
+
+    // decomposição em centavos (2 colunas de rubricas)
+    const linhas: Array<[string, string]> = [
+      ["Frete / Base", fmt(decomp.freteBase)],
+      ["KM excedente", fmt(decomp.kmExcedente)],
+      ["Pedágio", fmt(decomp.pedagio)],
+      ["Ajudante", fmt(decomp.ajudante)],
+      ["Diária", fmt(decomp.diaria)],
+      ["Saídas adicionais", fmt(decomp.saidasAdicionais)],
+      ["Outros adicionais", fmt(decomp.outrosAdicionais)],
+      ["Descontos", decomp.descontos > 0 ? `- ${fmt(decomp.descontos)}` : fmt(0)],
+    ];
+    const colLargura = contentWidth / 2;
+    const boxH = 16 + 4 * 13 + 4;
+    doc.setFillColor(lightBg[0], lightBg[1], lightBg[2]);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.4);
+    doc.roundedRect(margin, y, contentWidth, boxH, 4, 4, "FD");
+    linhas.forEach(([label, valor], i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const lx = margin + 8 + col * colLargura;
+      const ly = y + 15 + row * 13;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.2);
+      doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+      doc.text(label, lx, ly);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+      doc.text(valor, lx + colLargura - 18, ly, { align: "right" });
+    });
+    y += boxH + 2;
+    doc.setFillColor(orangeSoftRGB[0], orangeSoftRGB[1], orangeSoftRGB[2]);
+    doc.setDrawColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+    doc.setLineWidth(0.6);
+    doc.roundedRect(margin, y, contentWidth, 18, 0, 0, "FD");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.2);
+    doc.setTextColor(154, 52, 18);
+    doc.text("Total do Serviço", margin + 8, y + 12);
+    doc.text(fmt(decomp.total), pageWidth - margin - 8, y + 12, { align: "right" });
+    doc.setLineWidth(0.1);
+    y += 28;
+
+    // comprovantes/PODs estritamente vinculados ao item
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.6);
+    doc.setTextColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+    doc.text("COMPROVANTES / EVIDÊNCIAS", margin, y);
+    y += 8;
+    if (evidencias.length === 0) {
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(7);
+      doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+      doc.text("Nenhum comprovante anexado para este serviço.", margin, y + 6);
+      y += 24;
+    } else {
+      const colW = (contentWidth - 12) / 2;
+      const cardH = 102;
+      for (let i = 0; i < evidencias.length; i += 2) {
+        y = garantirEspacoFatura(doc, y, cardH + 8, input, orangeRGB);
+        const par = evidencias.slice(i, i + 2);
+        par.forEach((ev, j) => {
+          const x = margin + j * (colW + 12);
+          doc.setDrawColor(226, 232, 240);
+          doc.setLineWidth(0.4);
+          doc.roundedRect(x, y, colW, cardH, 4, 4, "S");
+          const img = imagens.get(ev.url) || null;
+          const boxImgW = colW - 12;
+          const boxImgH = 66;
+          if (img?.dataUrl) {
+            try {
+              const ratio = (img.largura || 1000) / (img.altura || 750);
+              let w = boxImgW;
+              let h = w / ratio;
+              if (h > boxImgH) {
+                h = boxImgH;
+                w = h * ratio;
+              }
+              doc.addImage(
+                img.dataUrl,
+                img.formato,
+                x + 6 + (boxImgW - w) / 2,
+                y + 6 + (boxImgH - h) / 2,
+                w,
+                h,
+                undefined,
+                "FAST"
+              );
+            } catch {
+              doc.setFillColor(graySoftRGB[0], graySoftRGB[1], graySoftRGB[2]);
+              doc.rect(x + 6, y + 6, boxImgW, boxImgH, "F");
+            }
+          } else {
+            doc.setFillColor(graySoftRGB[0], graySoftRGB[1], graySoftRGB[2]);
+            doc.rect(x + 6, y + 6, boxImgW, boxImgH, "F");
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(6.6);
+            doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+            doc.text("Imagem não disponível", x + colW / 2, y + 40, { align: "center" });
+          }
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(7);
+          doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+          doc.text(cortarTextoPdf(doc, ev.label || "Comprovante", colW - 12), x + 6, y + 84);
+          if (ev.dataHora) {
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(6.2);
+            doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+            doc.text(cortarTextoPdf(doc, fmtDataHora(ev.dataHora), colW - 12), x + 6, y + 95);
+          }
+        });
+        y += cardH + 8;
+      }
+    }
+    doc.setLineWidth(0.1);
+    y += 4;
+  });
+
+  // total geral + pagamento
+  y = drawQuadroTotaisFatura(doc, input, y);
+  y = drawFaixaPagamentoFatura(doc, input, y);
+  aplicarRodapeOficialFatura(doc, input, { mostrarTagline: true });
+  return doc;
+}
+
+/** Gera o PDF da Fatura conforme o estilo/modelo escolhido. */
 export async function gerarPDFFatura(input: PdfFaturaInput): Promise<jsPDF> {
+  const estilo = input.estiloPdf ? normalizarEstiloPdfFatura(String(input.estiloPdf)) : null;
+  if (estilo === "padrao_cronologico") return gerarPdfPadraoCronologico(input);
+  if (estilo === "por_prestador") return gerarPdfPorPrestador(input);
+  if (estilo === "analitico_comprovantes") return gerarPdfAnaliticoComprovantes(input);
   if (input.modelo === "calvo") return gerarPdfCalvo(input);
   return gerarPdfConexaoExpress(input);
 }
+
+// Mantém referência explícita ao estilo padrão para consumidores/testes.
+export { ESTILO_PDF_FATURA_PADRAO };
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TMS-S04C — RELATÓRIO INDIVIDUAL DE FATURAMENTO DO CLIENTE

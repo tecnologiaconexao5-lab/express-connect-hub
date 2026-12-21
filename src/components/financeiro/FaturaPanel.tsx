@@ -45,10 +45,15 @@ import { baixarPDFFatura, type PdfFaturaInput } from "@/utils/pdfFatura";
 import { resolverDestinatariosCliente } from "@/lib/clienteEmails";
 import {
   CONTA_BANCARIA_EMPRESA_PADRAO,
+  ESTILOS_PDF_FATURA,
+  ESTILO_PDF_FATURA_PADRAO,
   LISTA_CONTAS_BANCARIAS_EMPRESA,
   obterContaBancariaEmpresa,
   normalizarContaBancariaEmpresaId,
+  normalizarEstiloPdfFatura,
+  type EstiloPdfFatura,
 } from "@/services/financeiro/contasBancariasEmpresa";
+import { enriquecerPdfFaturaInput } from "@/services/financeiro/faturaPdfEnriquecimentoService";
 import {
   decomporItemFatura,
   paraCentavos,
@@ -234,6 +239,8 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   const [modelo, setModelo] = useState<ModeloFatura>("conexao_express");
   const [descricao, setDescricao] = useState("");
   const [contaBancariaId, setContaBancariaId] = useState<string>(CONTA_BANCARIA_EMPRESA_PADRAO);
+  const [estiloPdf, setEstiloPdf] = useState<EstiloPdfFatura>(ESTILO_PDF_FATURA_PADRAO);
+  const estiloDefinidoPorFaturaRef = useRef(false);
   
   const numeroTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dadosEmpresa, setDadosEmpresa] = useState<DadosEmpresaFatura | null>(null);
@@ -261,6 +268,9 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
     const emp = await buscarDadosEmpresaParaFatura();
     setDadosEmpresa(emp);
     if (emp.contaBancariaId) setContaBancariaId(normalizarContaBancariaEmpresaId(emp.contaBancariaId));
+    if (!estiloDefinidoPorFaturaRef.current) {
+      setEstiloPdf(normalizarEstiloPdfFatura(emp.estiloPdfPadrao || ESTILO_PDF_FATURA_PADRAO));
+    }
   }, []);
 
   const carregar = useCallback(async (faturaId: string, clienteId: string) => {
@@ -286,6 +296,14 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
         | { id?: string }
         | undefined;
       if (snapshotConta?.id) setContaBancariaId(normalizarContaBancariaEmpresaId(snapshotConta.id));
+      const estiloMeta = (f.metadata as Record<string, unknown> | null)?.estiloPdf
+        ?? (f.metadata as Record<string, unknown> | null)?.estilo_pdf;
+      if (estiloMeta) {
+        estiloDefinidoPorFaturaRef.current = true;
+        setEstiloPdf(normalizarEstiloPdfFatura(String(estiloMeta)));
+      } else {
+        estiloDefinidoPorFaturaRef.current = false;
+      }
       // F38-MANUAL — usa o cliente da própria fatura (corrige edição a partir da lista)
       const cli = await buscarClienteParaFatura(f.cliente_id || clienteId || "");
       setDadosCliente(cli);
@@ -466,6 +484,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
     const contaSel = obterContaBancariaEmpresa(contaBancariaId);
     novoMetadata = {
       ...(novoMetadata || {}),
+      estiloPdf,
       contaBancaria: {
         id: contaSel.id,
         banco: contaSel.banco,
@@ -626,9 +645,10 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
     // número manual; depois aplica as edições ao vivo do painel.
     const base = montarInputPdfFatura(fatura, dadosEmpresa, dadosCliente);
     const contaSel = obterContaBancariaEmpresa(contaBancariaId);
-    return {
+    const comEstilo: PdfFaturaInput = {
       ...base,
       modelo,
+      ...(modelo === "calvo" ? {} : { estiloPdf }),
       descricao: descricao || base.descricao || "",
       data: dataEmissao || base.data,
       vencimento: vencimento || base.vencimento,
@@ -646,9 +666,11 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
         codigoBanco: contaSel.codigoBanco,
         contaBancariaId: contaSel.id,
         contaBancariaLabel: contaSel.label,
+        estiloPdfPadrao: estiloPdf,
       },
     };
-  }, [fatura, dadosEmpresa, dadosCliente, modelo, descricao, dataEmissao, vencimento, contaBancariaId]);
+    return enriquecerPdfFaturaInput(comEstilo);
+  }, [fatura, dadosEmpresa, dadosCliente, modelo, descricao, dataEmissao, vencimento, contaBancariaId, estiloPdf]);
 
   const handleBaixarPDF = async () => {
     const pdf = await montarPdfInput();
@@ -783,8 +805,29 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
               )}
 
               {fatura && !cancelada && (
-                <div className="rounded-lg border bg-slate-50/60 p-3 flex flex-col md:flex-row md:items-center gap-3">
-                  <div className="space-y-1 md:w-72">
+                <div className="rounded-lg border bg-slate-50/60 p-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-[10px] text-muted-foreground">Estilo do PDF de Fatura</Label>
+                    <Select
+                      value={estiloPdf}
+                      onValueChange={(v) => {
+                        setEstiloPdf(normalizarEstiloPdfFatura(v));
+                        if (modelo === "calvo") setModelo("conexao_express");
+                      }}
+                      disabled={processandoStatus || emitindo}
+                    >
+                      <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {ESTILOS_PDF_FATURA.map((e) => (
+                          <SelectItem key={e.id} value={e.id}>{e.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[10px] text-slate-500">
+                      {ESTILOS_PDF_FATURA.find((e) => e.id === estiloPdf)?.descricao}
+                    </p>
+                  </div>
+                  <div className="space-y-1">
                     <Label className="text-[10px] text-muted-foreground">Conta Bancária para Pagamento (PDF)</Label>
                     <Select
                       value={normalizarContaBancariaEmpresaId(contaBancariaId)}
@@ -798,12 +841,12 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                         ))}
                       </SelectContent>
                     </Select>
+                    <p className="text-[10px] text-slate-500">
+                      Padrão <strong>Efí Empresas (364)</strong> — Ag. {obterContaBancariaEmpresa(contaBancariaId).agencia} ·
+                      {" "}CC {obterContaBancariaEmpresa(contaBancariaId).contaCompleta} · PIX {obterContaBancariaEmpresa(contaBancariaId).pix}.
+                      {" "}Alternativa: BTG Pactual. {emitida ? "Fatura emitida: seleção travada." : ""}
+                    </p>
                   </div>
-                  <p className="text-[10px] text-slate-500 flex-1">
-                    Padrão <strong>Efí Empresas (364)</strong> — Ag. {obterContaBancariaEmpresa(contaBancariaId).agencia} ·
-                    {" "}CC {obterContaBancariaEmpresa(contaBancariaId).contaCompleta} · PIX {obterContaBancariaEmpresa(contaBancariaId).pix}.
-                    {" "}Alternativa: BTG Pactual. {emitida ? "Fatura emitida: seleção travada." : ""}
-                  </p>
                 </div>
               )}
 
@@ -1038,6 +1081,11 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
           dadosEmpresa={dadosEmpresa}
           dadosCliente={dadosCliente}
           modelo={modelo}
+          estiloPdf={estiloPdf}
+          onEstiloChange={(v) => {
+            setEstiloPdf(normalizarEstiloPdfFatura(v));
+            if (modelo === "calvo") setModelo("conexao_express");
+          }}
           onClose={() => setMostrarPrevia(false)}
           onBaixar={handleBaixarPDF}
         />
@@ -1151,12 +1199,14 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
 }
 
 export function PreviaModal({
-  fatura, dadosEmpresa, dadosCliente, modelo, onClose, onBaixar,
+  fatura, dadosEmpresa, dadosCliente, modelo, estiloPdf, onEstiloChange, onClose, onBaixar,
 }: {
   fatura: FaturaComItens;
   dadosEmpresa: DadosEmpresaFatura | null;
   dadosCliente: DadosClienteFatura | null;
   modelo: ModeloFatura;
+  estiloPdf?: EstiloPdfFatura;
+  onEstiloChange?: (v: EstiloPdfFatura) => void;
   onClose: () => void;
   onBaixar: () => void;
 }) {
@@ -1186,9 +1236,9 @@ export function PreviaModal({
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-y-auto">
-        <DialogHeader>
-          <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-xl bg-[#F97316]/10 flex items-center justify-center">
+        <DialogHeader className="pr-10">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="w-9 h-9 rounded-xl bg-[#F97316]/10 flex items-center justify-center shrink-0">
               <FileText className="w-4 h-4 text-[#F97316]" />
             </div>
             <div>
@@ -1198,13 +1248,27 @@ export function PreviaModal({
               </DialogDescription>
               <div className="mt-1">
                 <Badge variant="outline" className="text-[9px] bg-[#F97316]/10 text-[#F97316] border-[#F97316]/20">
-                  Modelo de faturamento do cliente
+                  {modelo === "calvo" ? "Modelo legado do cliente (Calvo)" : (ESTILOS_PDF_FATURA.find((e) => e.id === estiloPdf)?.label || "Padrão Cronológico")}
                 </Badge>
               </div>
             </div>
-            <Button variant="outline" size="sm" className="ml-auto h-8 text-[11px]" onClick={onBaixar}>
-              <Printer className="w-3.5 h-3.5 mr-1" /> Baixar PDF
-            </Button>
+            <div className="ml-auto flex items-center gap-2">
+              {onEstiloChange && modelo !== "calvo" && (
+                <Select value={estiloPdf || ESTILO_PDF_FATURA_PADRAO} onValueChange={(v) => onEstiloChange(normalizarEstiloPdfFatura(v))}>
+                  <SelectTrigger className="h-8 w-[190px] text-[11px]" aria-label="Estilo do PDF de Fatura">
+                    <SelectValue placeholder="Estilo do PDF" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ESTILOS_PDF_FATURA.map((e) => (
+                      <SelectItem key={e.id} value={e.id}>{e.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <Button variant="outline" size="sm" className="h-8 text-[11px]" onClick={onBaixar}>
+                <Printer className="w-3.5 h-3.5 mr-1" /> Baixar PDF
+              </Button>
+            </div>
           </div>
         </DialogHeader>
 
