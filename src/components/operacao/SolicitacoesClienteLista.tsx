@@ -33,6 +33,12 @@ import {
 } from "lucide-react";
 import { emRiscoSlaPendente } from "@/services/operacao/osAlocacaoPendenteService";
 import { resumoRotaOS, type EnderecoResumoRota } from "@/lib/resumoRotaOS";
+import {
+  ENDERECO_NAO_INFORMADO,
+  mapearCotacaoPublica,
+  type SolicitacaoSiteItem,
+} from "@/services/operacao/solicitacoesSiteService";
+import { STATUS_LEADS_TRIAGEM } from "@/services/cotacoes/cotacaoPublicaService";
 
 /**
  * Solicitações Cliente (Operação)
@@ -173,7 +179,7 @@ interface OSExternaRow {
 
 interface Solicitacao {
   key: string;
-  tipo: "os" | "pedido";
+  tipo: "os" | "pedido" | "cotacao";
   id: string;
   numero: string;
   origem: OrigemSolicitacao;
@@ -222,7 +228,7 @@ export default function SolicitacoesClienteLista() {
   const carregar = async () => {
     setLoading(true);
     try {
-      const [osCotacao, osPortal, pedidosPortal] = await Promise.all([
+      const [osCotacao, osPortal, pedidosPortal, cotacoesPublicas] = await Promise.all([
         supabase
           .from("ordens_servico")
           .select(SELECT_OS_EXTERNA)
@@ -244,6 +250,13 @@ export default function SolicitacoesClienteLista() {
           .is("os_vinculada_id", null)
           .order("created_at", { ascending: false })
           .limit(100),
+        // Fonte real do link público /cotacao-express (mesmo antes da conversão em OS).
+        supabase
+          .from("cotacoes_publicas")
+          .select("*")
+          .in("status", STATUS_LEADS_TRIAGEM)
+          .order("created_at", { ascending: false })
+          .limit(500),
       ]);
 
       const osMap = new Map<string, OSExternaRow>();
@@ -298,7 +311,8 @@ export default function SolicitacoesClienteLista() {
           cliente: nomeClienteOS(row),
           coleta: localidade(coleta),
           destino: localidade(destino),
-          rotaResumo: resumoRotaOS(enderecos as EnderecoResumoRota[]).texto,
+          rotaResumo:
+            resumoRotaOS(enderecos as EnderecoResumoRota[]).texto || ENDERECO_NAO_INFORMADO,
           descricao:
             textoOuTraco(row.carga_descricao) !== "—"
               ? textoOuTraco(row.carga_descricao)
@@ -332,10 +346,11 @@ export default function SolicitacoesClienteLista() {
             [pedido.coleta_cidade, pedido.coleta_uf].filter(Boolean).join("/") || "—",
           destino:
             [pedido.entrega_cidade, pedido.entrega_uf].filter(Boolean).join("/") || "—",
-          rotaResumo: resumoRotaOS([
-            { cidade: pedido.coleta_cidade, uf: pedido.coleta_uf },
-            { cidade: pedido.entrega_cidade, uf: pedido.entrega_uf },
-          ]).texto,
+          rotaResumo:
+            resumoRotaOS([
+              { cidade: pedido.coleta_cidade, uf: pedido.coleta_uf },
+              { cidade: pedido.entrega_cidade, uf: pedido.entrega_uf },
+            ]).texto || ENDERECO_NAO_INFORMADO,
           descricao: textoOuTraco(pedido.descricao),
           volumes: Number(pedido.volumes || 0),
           peso: Number(pedido.peso || 0),
@@ -355,7 +370,44 @@ export default function SolicitacoesClienteLista() {
         .map(dePedido)
         .filter((item): item is Solicitacao => Boolean(item));
 
-      const todas = [...osRows.map(deOS), ...dePedidos].sort(
+      const osCotacaoIds = new Set(
+        osRows
+          .map((row) => String((row.carga || {}).origem_cotacao || "").trim())
+          .filter(Boolean),
+      );
+      const deCotacao = (row: Record<string, unknown>): Solicitacao => {
+        const item: SolicitacaoSiteItem = mapearCotacaoPublica(row);
+        return {
+          key: `cotacao-${item.id}`,
+          tipo: "cotacao",
+          id: item.id,
+          numero: item.numero,
+          origem: "cotacao_express",
+          cliente: item.cliente,
+          coleta: item.coleta,
+          destino: item.destino,
+          rotaResumo: item.rotaResumo || ENDERECO_NAO_INFORMADO,
+          descricao: item.descricao,
+          volumes: 0,
+          peso: 0,
+          prioridade: "normal",
+          veiculo: item.veiculo,
+          status: item.status,
+          statusLabel: item.statusLabel,
+          statusCss: item.statusCss,
+          createdAt: item.createdAt,
+          osId: null,
+          pedido: null,
+          riscoSla: emRiscoSlaPendente("pendente", item.createdAt),
+        };
+      };
+      const cotacoesPublicasLista = (
+        (cotacoesPublicas.data as unknown as Record<string, unknown>[]) || []
+      )
+        .map(deCotacao)
+        .filter((item) => !osCotacaoIds.has(item.id));
+
+      const todas = [...osRows.map(deOS), ...dePedidos, ...cotacoesPublicasLista].sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       );
       setSolicitacoes(todas);
@@ -592,6 +644,16 @@ export default function SolicitacoesClienteLista() {
                               onClick={() => navigate(`/operacao?tab=os&os=${s.osId}`)}
                             >
                               <ExternalLink className="w-3 h-3 mr-1" /> Abrir OS
+                            </Button>
+                          )}
+                          {s.tipo === "cotacao" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() => navigate(`/comercial?tab=leads&cotacao=${s.id}`)}
+                            >
+                              <ExternalLink className="w-3 h-3 mr-1" /> Abrir Cotação
                             </Button>
                           )}
                           {s.tipo === "pedido" && pedido && (

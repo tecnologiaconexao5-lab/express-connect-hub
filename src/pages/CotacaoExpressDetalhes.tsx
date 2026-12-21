@@ -208,6 +208,16 @@ export default function CotacaoExpressDetalhes() {
               O link pode ter sido substituído por uma versão mais recente. Fale conosco no
               WhatsApp para reenviarmos.
             </p>
+            <a
+              href={`https://wa.me/${WHATSAPP_CENTRAL_COTACAO}?text=${encodeURIComponent(
+                "Olá! Precisei abrir o link da minha cotação e ele não foi encontrado. Pode me ajudar?",
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#25D366] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#1ebe5a]"
+            >
+              <MessageCircle className="h-4 w-4" /> Falar no WhatsApp
+            </a>
           </div>
         </main>
       </div>
@@ -448,7 +458,32 @@ export default function CotacaoExpressDetalhes() {
             )}
           </Button>
           {erro && (
-            <p className="mt-2 text-center text-xs font-semibold text-red-500">{erro}</p>
+            <div
+              role="alert"
+              className="mt-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-center text-xs font-semibold text-red-600"
+            >
+              <p>{erro}</p>
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void enviar()}
+                  disabled={enviando}
+                  className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-60"
+                >
+                  {enviando ? "Tentando..." : "Tentar novamente"}
+                </button>
+                <a
+                  href={`https://wa.me/${WHATSAPP_CENTRAL_COTACAO}?text=${encodeURIComponent(
+                    `Olá! Tive um problema para enviar os detalhes da minha cotação${primeiroNome ? ` (${primeiroNome})` : ""}. Pode me ajudar?`,
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#1ebe5a]"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" /> Falar no WhatsApp
+                </a>
+              </div>
+            </div>
           )}
         </div>
       </div>

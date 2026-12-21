@@ -41,6 +41,7 @@ import {
   Clock,
   Gauge,
   MapPin,
+  MessageCircle,
   Navigation,
   Package,
   Plus,
@@ -79,6 +80,12 @@ const MENSAGEM_CALCULO = "Deixa comigo — calculando a rota e o melhor preço �
 
 const MENSAGEM_ERRO_CALCULO =
   "Ops, não conseguimos calcular essa rota agora. Confira os endereços e tente de novo.";
+
+const WHATSAPP_CENTRAL_COTACAO =
+  (import.meta.env.VITE_WHATSAPP_CENTRAL as string | undefined) || "5511913254847";
+
+const linkWhatsAppAjuda = (mensagem: string): string =>
+  `https://wa.me/${WHATSAPP_CENTRAL_COTACAO}?text=${encodeURIComponent(mensagem)}`;
 
 /** Margem operacional embutida no tempo exibido ao cliente (min). */
 const MARGEM_OPERACIONAL_MINUTOS = 30;
@@ -556,6 +563,8 @@ export default function CotacaoExpress() {
         status: STATUS_AGUARDANDO_APROVACAO,
         precificacao: preco,
         pontosRota: pontos,
+        veiculo: recomendacao?.nome || preco.rotulo_veiculo,
+        observacoes: descricao,
       });
       if (res.ok && res.dado) {
         setCotacaoId(res.dado);
@@ -652,6 +661,8 @@ export default function CotacaoExpress() {
           status: STATUS_AGUARDANDO_APROVACAO,
           precificacao,
           pontosRota: pontos,
+          veiculo: recomendacao?.nome || precificacao.rotulo_veiculo,
+          observacoes: descricao,
         });
         if (!res.ok || !res.dado) {
           setErro(res.erro || "Não foi possível registrar agora. Tente novamente.");
@@ -1382,16 +1393,64 @@ export default function CotacaoExpress() {
             </motion.div>
           </AnimatePresence>
 
-          {/* Erros */}
+          {/* Erros — nunca mostrar sucesso falso quando o envio falha */}
           {erro && etapa !== 8 && (
-            <p className="rounded-xl bg-red-50 px-3 py-2 text-center text-xs font-semibold text-red-600 print:hidden">
-              {erro}
-            </p>
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-center text-xs font-semibold text-red-700 print:hidden"
+            >
+              <p>{erro}</p>
+              {etapa === 9 && (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void aprovar()}
+                    disabled={processando}
+                    className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-60"
+                  >
+                    {processando ? "Tentando..." : "Tentar novamente"}
+                  </button>
+                  <a
+                    href={linkWhatsAppAjuda(
+                      `Olá! Não consegui enviar minha cotação pelo site${primeiroNome ? ` (${primeiroNome})` : ""}. Pode me ajudar?`,
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#1ebe5a]"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" /> Chamar no WhatsApp
+                  </a>
+                </div>
+              )}
+            </div>
           )}
           {avisoCadastro && etapa === 9 && (
-            <p className="rounded-xl bg-amber-50 px-3 py-2 text-center text-xs font-semibold text-amber-700 print:hidden">
-              {avisoCadastro}
-            </p>
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs font-semibold text-amber-800 print:hidden"
+            >
+              <p>{avisoCadastro}</p>
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void aprovar()}
+                  disabled={processando}
+                  className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-60"
+                >
+                  {processando ? "Tentando..." : "Tentar novamente"}
+                </button>
+                <a
+                  href={linkWhatsAppAjuda(
+                    `Olá! Não consegui enviar minha cotação pelo site${primeiroNome ? ` (${primeiroNome})` : ""}. Pode me ajudar?`,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#1ebe5a]"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" /> Chamar no WhatsApp
+                </a>
+              </div>
+            </div>
           )}
         </div>
       </main>
@@ -1537,3 +1596,4 @@ function formatarDuracao(minutos: number): string {
   const m = Math.round(minutos % 60);
   return m === 0 ? `${h}h` : `${h}h ${m}min`;
 }
+

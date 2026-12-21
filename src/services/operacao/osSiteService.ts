@@ -18,6 +18,8 @@ interface OSsiteRow {
   carga?: unknown;
   enderecos?: unknown;
   observacoes_gerais?: string | null;
+  origem?: string | null;
+  destino?: string | null;
   created_at?: string | null;
   clientes?: { nome_fantasia?: string | null; razao_social?: string | null } | null;
 }
@@ -34,10 +36,12 @@ export interface OSSiteResumo {
   /** "BairroOrigem-SIGLA ➡️ BairroDestino-SIGLA" (ou múltiplos destinos). */
   rotaResumo: string;
   paradas: number;
+  /** Id da cotação pública que originou a OS (carga.origem_cotacao). */
+  origemCotacao?: string;
 }
 
 const SELECT_OS_SITE =
-  "id, numero, cliente, status, prestador, carga, enderecos, observacoes_gerais, created_at, clientes(nome_fantasia, razao_social)";
+  "id, numero, cliente, status, prestador, carga, enderecos, observacoes_gerais, origem, destino, created_at, clientes(nome_fantasia, razao_social)";
 
 const mapear = (row: OSsiteRow): OSSiteResumo | null => {
   const id = row.id ? String(row.id) : "";
@@ -52,9 +56,23 @@ const mapear = (row: OSsiteRow): OSSiteResumo | null => {
     carga: row.carga,
     observacoes: row.observacoes_gerais,
   });
-  const rota = resumoRotaOS(
-    Array.isArray(row.enderecos) ? (row.enderecos as EnderecoResumoRota[]) : [],
-  );
+  const enderecos = Array.isArray(row.enderecos)
+    ? (row.enderecos as EnderecoResumoRota[])
+    : [];
+  const rota = resumoRotaOS(enderecos);
+  const origemTexto = String(row.origem || "").trim();
+  const destinoTexto = String(row.destino || "").trim();
+  let rotaResumo = rota.texto.trim();
+  if (!rotaResumo && (origemTexto || destinoTexto)) {
+    rotaResumo =
+      origemTexto && destinoTexto
+        ? `${origemTexto} ➡️ ${destinoTexto}`
+        : origemTexto || destinoTexto;
+  }
+  const carga =
+    row.carga && typeof row.carga === "object"
+      ? (row.carga as Record<string, unknown>)
+      : {};
 
   return {
     id,
@@ -65,8 +83,9 @@ const mapear = (row: OSsiteRow): OSSiteResumo | null => {
     agendada: agendamento.agendada,
     agendamento: agendamento.dataHora,
     createdAt: row.created_at || "",
-    rotaResumo: rota.texto,
+    rotaResumo,
     paradas: rota.paradas,
+    origemCotacao: carga.origem_cotacao ? String(carga.origem_cotacao) : undefined,
   };
 };
 

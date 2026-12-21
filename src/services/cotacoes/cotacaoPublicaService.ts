@@ -38,6 +38,13 @@ export interface MetadataCotacao {
   precificacao?: PrecificacaoCotacao | null;
   rota?: { pontos: PontoRotaCotacao[]; km?: number; duracao_min?: number } | null;
   origem?: string;
+  /** Modal/veículo indicado na Fase 1 (para o card e o comercial). */
+  modal?: string;
+  veiculo?: string;
+  /** Observações do pedido (descrição/detalhes da Fase 2). */
+  observacoes?: string;
+  origem_endereco?: string;
+  destino_endereco?: string;
   /** Blindagem operacional — cliente cancelou antes de confirmar no WhatsApp. */
   cancelado_pelo_cliente?: boolean;
   cancelado_em?: string;
@@ -127,6 +134,10 @@ export interface CriarCotacaoFase1Input {
   precificacao?: PrecificacaoCotacao | null;
   /** Coordenadas das paradas usadas no cálculo da rota. */
   pontosRota?: PontoRotaCotacao[] | null;
+  /** Rótulo/tipo de veículo indicado (modal) — persistido em metadata. */
+  veiculo?: string;
+  /** Observações livres do pedido — persistidas em metadata. */
+  observacoes?: string;
 }
 
 // ------------------------------------------------------------
@@ -180,7 +191,7 @@ const erroDe = (mensagem: string): string => mensagem;
 
 /** Monta o `metadata` (precificação + rota) persistido junto da Fase 1. */
 export function montarMetadataCotacao(
-  input: Pick<CriarCotacaoFase1Input, "precificacao" | "pontosRota">,
+  input: Pick<CriarCotacaoFase1Input, "precificacao" | "pontosRota" | "veiculo" | "observacoes">,
 ): MetadataCotacao {
   const metadata: MetadataCotacao = { origem: "cotacao-express" };
   if (input.precificacao) metadata.precificacao = input.precificacao;
@@ -190,7 +201,20 @@ export function montarMetadataCotacao(
       km: input.precificacao?.distancia_km ?? null,
       duracao_min: input.precificacao?.duracao_min ?? null,
     };
+    metadata.origem_endereco = input.pontosRota[0]?.endereco || "";
+    metadata.destino_endereco =
+      input.pontosRota[input.pontosRota.length - 1]?.endereco || "";
   }
+  const modal =
+    input.veiculo ||
+    input.precificacao?.rotulo_veiculo ||
+    input.precificacao?.tipo_veiculo ||
+    "";
+  if (modal) {
+    metadata.veiculo = modal;
+    metadata.modal = input.precificacao?.tipo_veiculo || modal;
+  }
+  if (input.observacoes) metadata.observacoes = input.observacoes.trim();
   return metadata;
 }
 
@@ -198,9 +222,52 @@ export function montarMetadataCotacao(
 // FASE 1 — criação (INSERT anônimo)
 // ------------------------------------------------------------
 
+function rpcIndisponivel(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const msg = String(error.message || "").toLowerCase();
+  return (
+    error.code === "PGRST202" ||
+    error.code === "404" ||
+    msg.includes("could not find the function") ||
+    msg.includes("schema cache") ||
+    (msg.includes("function public.") && msg.includes("does not exist"))
+  );
+}
+
+const STATUS_PERMITIDOS: StatusCotacao[] = [
+  STATUS_PENDENTE,
+  STATUS_AGUARDANDO_APROVACAO,
+  STATUS_AGUARDANDO_DETALHES,
+  STATUS_PRONTO_PARA_OS,
+  STATUS_CANCELADA_PELO_CLIENTE,
+];
+
+const uidCotacao = (): string => {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  return `cot-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
+
 export async function criarCotacaoFase1(
   input: CriarCotacaoFase1Input,
 ): Promise<ResultadoCotacao<string>> {
+  const nome = input.nome_cliente.trim();
+  const telefone = input.telefone.trim();
+  const descricao = input.carga_descricao.trim();
+  if (nome.length < 2) return { ok: false, erro: erroDe("Informe seu nome para continuar.") };
+  if (telefone.replace(/\D/g, "").length < 10) {
+    return { ok: false, erro: erroDe("Informe um WhatsApp com DDD.") };
+  }
+  if (descricao.length < 3) {
+    return { ok: false, erro: erroDe("Descreva brevemente o que será transportado.") };
+  }
+  if (
+    input.carga_peso !== null &&
+    input.carga_peso !== undefined &&
+    (!Number.isFinite(Number(input.carga_peso)) || Number(input.carga_peso) <= 0)
+  ) {
+    return { ok: false, erro: erroDe("Informe um peso estimado válido em kg.") };
+  }
+
   const paradas = montarParadasFase1(input.paradas, input.paradasTipos, input.paradasDetalhes);
   if (paradas.length < 2) {
     return { ok: false, erro: erroDe("Informe ao menos a retirada e 1 entrega.") };
@@ -209,31 +276,61 @@ export async function criarCotacaoFase1(
     return { ok: false, erro: erroDe(`Limite de ${MAX_PARADAS_COTACAO} paradas.`) };
   }
 
-  const { data, error } = await supabase
-    .from(TABELA_COTACOES)
-    .insert([
-      {
-        status: input.status || STATUS_PENDENTE,
-        nome_cliente: input.nome_cliente.trim(),
-        telefone: input.telefone.trim(),
-        carga_descricao: input.carga_descricao.trim(),
-        carga_peso: input.carga_peso,
-        carga_dimensoes: input.carga_dimensoes.trim() || null,
-        carga_volumes: input.carga_volumes ?? null,
-        paradas,
-        data_desejada: input.data_desejada || null,
-        hora_desejada: input.hora_desejada || null,
-        detalhes: [],
-        metadata: montarMetadataCotacao(input),
-      },
-    ])
-    .select("id")
-    .single();
-
-  if (error || !data) {
-    return { ok: false, erro: error?.message || erroDe("Não foi possível enviar a cotação.") };
+  const status = input.status || STATUS_PENDENTE;
+  if (!STATUS_PERMITIDOS.includes(status)) {
+    return { ok: false, erro: erroDe("Status de cotação inválido.") };
   }
-  return { ok: true, dado: String((data as { id: unknown }).id) };
+
+  const novoId = uidCotacao();
+  const metadata = montarMetadataCotacao(input);
+  metadata.origem_endereco = metadata.origem_endereco || paradas[0]?.endereco || "";
+  metadata.destino_endereco =
+    metadata.destino_endereco || paradas[paradas.length - 1]?.endereco || "";
+  if (!metadata.observacoes) metadata.observacoes = descricao;
+
+  const payload = {
+    id: novoId,
+    status,
+    nome_cliente: nome,
+    telefone,
+    carga_descricao: descricao,
+    carga_peso: input.carga_peso,
+    carga_dimensoes: input.carga_dimensoes.trim() || null,
+    carga_volumes: input.carga_volumes ?? null,
+    paradas,
+    data_desejada: input.data_desejada || null,
+    hora_desejada: input.hora_desejada || null,
+    detalhes: [],
+    metadata,
+  };
+
+  // Caminho seguro (após migration): RPC SECURITY DEFINER com validações
+  // explícitas — não depende de leitura pública (SELECT) para anon.
+  const rpc = await supabase.rpc("f_criar_cotacao_publica", { p_payload: payload });
+  if (!rpc.error) {
+    const resp = (rpc.data && typeof rpc.data === "object" ? rpc.data : {}) as Record<
+      string,
+      unknown
+    >;
+    if (resp.success === false) {
+      return {
+        ok: false,
+        erro: String(resp.message || erroDe("Não foi possível enviar a cotação.")),
+      };
+    }
+    return { ok: true, dado: String(resp.id || novoId) };
+  }
+  if (!rpcIndisponivel(rpc.error)) {
+    return { ok: false, erro: rpc.error.message || erroDe("Não foi possível enviar a cotação.") };
+  }
+
+  // Fallback compatível (antes da migration): INSERT mínimo estrito, com id
+  // gerado no cliente e SEM `.select()` — não exige SELECT público para anon.
+  const { error } = await supabase.from(TABELA_COTACOES).insert([payload]);
+  if (error) {
+    return { ok: false, erro: error.message || erroDe("Não foi possível enviar a cotação.") };
+  }
+  return { ok: true, dado: novoId };
 }
 
 // ------------------------------------------------------------
@@ -265,6 +362,26 @@ export async function aprovarCotacao(
   };
   if (input.dataDesejada) payload.data_desejada = input.dataDesejada;
   if (input.horaDesejada) payload.hora_desejada = input.horaDesejada;
+
+  const rpc = await supabase.rpc("f_aprovar_cotacao_publica", {
+    p_id: cotacaoId,
+    p_valor: Math.round(input.valor * 100) / 100,
+    p_data: input.dataDesejada || null,
+    p_hora: input.horaDesejada || null,
+  });
+  if (!rpc.error) {
+    const resp = (rpc.data && typeof rpc.data === "object" ? rpc.data : {}) as Record<
+      string,
+      unknown
+    >;
+    if (resp.success === false) {
+      return { ok: false, erro: String(resp.message || "Não foi possível aprovar agora.") };
+    }
+    return { ok: true };
+  }
+  if (!rpcIndisponivel(rpc.error)) {
+    return { ok: false, erro: rpc.error.message };
+  }
 
   const { error } = await supabase
     .from(TABELA_COTACOES)
@@ -348,6 +465,22 @@ export async function buscarCotacao(
 ): Promise<ResultadoCotacao<CotacaoPublica>> {
   if (!id) return { ok: false, erro: erroDe("Cotação não informada.") };
 
+  const rpc = await supabase.rpc("f_obter_cotacao_publica", { p_id: id });
+  if (!rpc.error) {
+    if (!rpc.data) return { ok: false, erro: erroDe("Cotação não encontrada.") };
+    const row =
+      rpc.data && typeof rpc.data === "object"
+        ? ((rpc.data as Record<string, unknown>).cotacao ?? rpc.data)
+        : null;
+    if (!row || typeof row !== "object") {
+      return { ok: false, erro: erroDe("Cotação não encontrada.") };
+    }
+    return { ok: true, dado: normalizarCotacao(row as Record<string, unknown>) };
+  }
+  if (!rpcIndisponivel(rpc.error)) {
+    return { ok: false, erro: rpc.error.message };
+  }
+
   const { data, error } = await supabase
     .from(TABELA_COTACOES)
     .select("*")
@@ -424,7 +557,7 @@ export async function converterCotacaoEmOrcamentoEOS(
   };
 }
 
-function normalizarCotacao(row: Record<string, unknown>): CotacaoPublica {
+export function normalizarCotacao(row: Record<string, unknown>): CotacaoPublica {
   const paradas = Array.isArray(row.paradas) ? (row.paradas as ParadaCotacao[]) : [];
   const detalhes = Array.isArray(row.detalhes) ? (row.detalhes as DetalheParadaCotacao[]) : [];
   const metadata =
@@ -464,6 +597,28 @@ export async function salvarDetalhesFase2(
   detalhes: DetalheParadaCotacao[],
 ): Promise<ResultadoCotacao<CotacaoPublica>> {
   if (!id) return { ok: false, erro: erroDe("Cotação não informada.") };
+
+  const rpc = await supabase.rpc("f_salvar_detalhes_cotacao_publica", {
+    p_id: id,
+    p_detalhes: detalhes,
+  });
+  if (!rpc.error) {
+    const resp = (rpc.data && typeof rpc.data === "object" ? rpc.data : {}) as Record<
+      string,
+      unknown
+    >;
+    if (resp.success === false) {
+      return { ok: false, erro: String(resp.message || "Não foi possível salvar agora.") };
+    }
+    const row = (resp.cotacao ?? rpc.data) as Record<string, unknown> | null;
+    if (!row || typeof row !== "object") {
+      return { ok: false, erro: erroDe("Cotação não encontrada.") };
+    }
+    return { ok: true, dado: normalizarCotacao(row) };
+  }
+  if (!rpcIndisponivel(rpc.error)) {
+    return { ok: false, erro: rpc.error.message };
+  }
 
   const { data, error } = await supabase
     .from(TABELA_COTACOES)

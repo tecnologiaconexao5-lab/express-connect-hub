@@ -17,6 +17,7 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import { reservarAlertaSolicitacaoSite } from "@/services/operacao/solicitacoesSiteService";
 
 type PayloadCotacao = Record<string, unknown>;
 
@@ -67,10 +68,14 @@ export function useCotacoesPublicasRealtime({
           const chave = `nova:${id}`;
           if (avisados.current.has(chave)) return;
           avisados.current.add(chave);
+          // Dedup com o provider global (polling + realtime): o alerta/toast
+          // é emitido uma única vez por cotação.
+          if (!reservarAlertaSolicitacaoSite(`cotacao:${id}`)) return;
 
           const nome = nova.nome_cliente ? String(nova.nome_cliente) : "Cliente";
           const paradas = contarParadas(nova.paradas);
           const data = nova.data_desejada ? String(nova.data_desejada) : "";
+          const hora = nova.hora_desejada ? String(nova.hora_desejada) : "";
           const preco = precoDaLinha(nova);
           const statusNovo = String(nova.status || "");
           const valorTxt = preco !== null ? ` · ${formatarBrl(preco)}` : "";
@@ -78,16 +83,27 @@ export function useCotacoesPublicasRealtime({
             statusNovo === "Pendente de Aprovação pelo Cliente"
               ? `· proposta de ${formatarBrl(preco ?? 0)} enviada ao cliente`
               : `· ${paradas} endereço(s)${data ? ` · coleta em ${data}` : ""}${valorTxt}`;
+          const rotaTxt = Array.isArray(nova.paradas) && nova.paradas.length > 0
+            ? (() => {
+                const lista = nova.paradas as Array<{ endereco?: string }>;
+                const origem = String(lista[0]?.endereco || "").trim();
+                const destino = String(lista[lista.length - 1]?.endereco || "").trim();
+                if (origem && destino && origem !== destino) return ` · ${origem} → ${destino}`;
+                return origem ? ` · ${origem}` : "";
+              })()
+            : "";
+          const horarioTxt = hora ? ` · Horário: ${hora}` : "";
+          const abrir = () => onAbrirCotacao(id, nova.orcamento_id ? String(nova.orcamento_id) : null);
 
           toast.warning("🚨 Nova Cotação Web (Pré-cadastro)!", {
             id: chave,
-            description: `${nome} ${rotuloStatus}`,
+            description: `${nome}${rotaTxt}${horarioTxt} ${rotuloStatus}`,
             duration: 60000,
             action: {
-              label: "Abrir",
-              onClick: () => onAbrirCotacao(id, nova.orcamento_id ? String(nova.orcamento_id) : null),
+              label: "Ver agora",
+              onClick: abrir,
             },
-            onClick: () => onAbrirCotacao(id, nova.orcamento_id ? String(nova.orcamento_id) : null),
+            onClick: abrir,
           });
         },
       )

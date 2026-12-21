@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { confirmAction } from "@/lib/confirmDialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useSolicitacoesSite } from "@/contexts/SolicitacoesSiteContext";
 
 interface Props {
   expanded: boolean;
@@ -17,6 +18,8 @@ interface SidebarItemComponentProps {
   collapsed: boolean;
   open: boolean;
   onToggle: () => void;
+  badgeCount?: number;
+  getChildBadge?: (path: string) => number;
 }
 
 // TMS-LAYOUT-01 — subitem com recuo consistente, truncamento e tooltip para labels longos
@@ -24,10 +27,12 @@ const SidebarSubItemComponent = ({
   child,
   active,
   onNavigate,
+  badge,
 }: {
   child: { title: string; path: string };
   active: boolean;
   onNavigate: (path: string) => void;
+  badge?: number;
 }) => (
   <button
     onClick={() => onNavigate(child.path)}
@@ -40,6 +45,11 @@ const SidebarSubItemComponent = ({
     )}
   >
     <span className="flex-1 truncate">{child.title}</span>
+    {(badge ?? 0) > 0 && (
+      <span className="min-w-5 h-5 shrink-0 rounded-full bg-orange-500 px-1.5 text-[10px] font-bold text-white flex items-center justify-center">
+        {(badge ?? 0) > 99 ? "99+" : badge}
+      </span>
+    )}
   </button>
 );
 
@@ -48,6 +58,8 @@ const SidebarItemComponent = ({
   collapsed,
   open,
   onToggle,
+  badgeCount = 0,
+  getChildBadge,
 }: SidebarItemComponentProps) => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -103,6 +115,16 @@ const SidebarItemComponent = ({
         )}>
           {item.title}
         </span>
+        {collapsed && badgeCount > 0 && (
+          <span className="absolute -top-1 right-1 min-w-4 h-4 px-1 rounded-full bg-orange-500 text-[9px] font-bold text-white flex items-center justify-center">
+            {badgeCount > 99 ? "99+" : badgeCount}
+          </span>
+        )}
+        {!collapsed && badgeCount > 0 && (
+          <span className="min-w-5 h-5 shrink-0 rounded-full bg-orange-500 px-1.5 text-[10px] font-bold text-white flex items-center justify-center">
+            {badgeCount > 99 ? "99+" : badgeCount}
+          </span>
+        )}
         {hasChildren && (
           <ChevronDown
             className={cn(
@@ -121,6 +143,7 @@ const SidebarItemComponent = ({
               child={child}
               active={location.pathname + location.search === child.path}
               onNavigate={handleNavigate}
+              badge={getChildBadge ? getChildBadge(child.path) : 0}
             />
           ))}
         </div>
@@ -134,6 +157,12 @@ const AppSidebar = ({ expanded }: Props) => {
   const [searchTerm, setSearchTerm] = useState("");
   const { user } = useAuth();
   const location = useLocation();
+  const solicitacoesSite = useSolicitacoesSite();
+  const badgeSolicitacoes = solicitacoesSite?.total ?? 0;
+  const getChildBadge = useCallback(
+    (path: string) => (path === "/operacao?tab=solicitacoes" ? badgeSolicitacoes : 0),
+    [badgeSolicitacoes],
+  );
 
   const items = useMemo(() => getVisibleSidebarItems(user), [user]);
 
@@ -223,6 +252,8 @@ const AppSidebar = ({ expanded }: Props) => {
             collapsed={collapsed}
             open={openPath === item.path}
             onToggle={() => handleToggle(item.path)}
+            badgeCount={item.path === "/operacao" ? badgeSolicitacoes : 0}
+            getChildBadge={getChildBadge}
           />
         ))}
       </nav>

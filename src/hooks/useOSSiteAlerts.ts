@@ -15,6 +15,7 @@ import {
   listarOSSite,
   type OSSiteResumo,
 } from "@/services/operacao/osSiteService";
+import { reservarAlertaSolicitacaoSite } from "@/services/operacao/solicitacoesSiteService";
 
 export interface NotificacaoOSSite {
   id: string;
@@ -89,6 +90,8 @@ export function useOSSiteAlerts({ onAbrirOS, habilitado = true }: Opcoes) {
     setNotificacoes((prev) => [notificacao, ...prev].slice(0, 30));
 
     if (!notificar) return;
+    // Dedup com o provider global (mesmo toast id os-site-*).
+    if (!reservarAlertaSolicitacaoSite(`os:${os.id}`)) return;
 
     const acao = {
       label: "Abrir OS",

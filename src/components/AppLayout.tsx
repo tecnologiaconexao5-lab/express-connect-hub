@@ -4,6 +4,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useCotacoesPublicasRealtime } from "@/hooks/useCotacoesPublicasRealtime";
 import { useNovaOSAlerta } from "@/hooks/useNovaOSAlerta";
 import { useRastreioWhatsAppAuto } from "@/hooks/useRastreioWhatsAppAuto";
+import { SolicitacoesSiteProvider } from "@/contexts/SolicitacoesSiteContext";
 import AppSidebar from "./AppSidebar";
 import AppTopbar from "./AppTopbar";
 
@@ -74,22 +75,24 @@ const AppLayout = () => {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden">
-      <div
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        className="shrink-0 relative"
-        style={{ width: 64 }}
-      >
-        <AppSidebar expanded={expanded} />
+    <SolicitacoesSiteProvider habilitado={Boolean(user)}>
+      <div className="flex h-screen overflow-hidden">
+        <div
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+          className="shrink-0 relative"
+          style={{ width: 64 }}
+        >
+          <AppSidebar expanded={expanded} />
+        </div>
+        <div className="flex-1 flex flex-col overflow-hidden">
+          <AppTopbar />
+          <main className="flex-1 overflow-y-auto bg-background p-6 custom-scrollbar">
+            <Outlet />
+          </main>
+        </div>
       </div>
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <AppTopbar />
-        <main className="flex-1 overflow-y-auto bg-background p-6 custom-scrollbar">
-          <Outlet />
-        </main>
-      </div>
-    </div>
+    </SolicitacoesSiteProvider>
   );
 };
 

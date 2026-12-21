@@ -340,7 +340,12 @@ export function rotuloPontoRota(endereco?: EnderecoResumoRota | null): string {
   }
 
   const sigla = siglaCidade(cidade, uf);
-  if (!sigla) return bairro;
+  if (!sigla) {
+    const bruto = String(endereco.endereco || endereco.logradouro || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return bairro || bruto || "Endereço não informado";
+  }
   return bairro ? `${bairro}-${sigla}` : sigla;
 }
 
@@ -370,7 +375,10 @@ export function rotuloPontoRotaDetalhado(endereco?: EnderecoResumoRota | null): 
   }
   if (bairro) return uf ? `${bairro} ${uf}` : bairro;
   if (cidade) return uf ? `${cidade}-${uf}` : cidade;
-  return uf || String(endereco.endereco || endereco.logradouro || "").trim();
+  const bruto = String(endereco.endereco || endereco.logradouro || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return bruto || uf || "Endereço não informado";
 }
 
 /** Igual a `resumoRotaOS`, mas com bairro + cidade nas duas pontas. */

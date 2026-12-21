@@ -7,7 +7,7 @@ import {
   LayoutDashboard, ClipboardList, Database, Car, DollarSign,
   FileSignature, UserPlus, BrainCircuit, Library, Award,
   Umbrella, MessageSquare, Users, Smartphone, ShieldCheck,
-  Network, Zap
+  Network, Zap, type LucideIcon
 } from "lucide-react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
@@ -17,9 +17,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { contarNaoLidasTorre, inscreverMensagensTorre } from "@/services/operacaoChatService";
 import { useOSSiteAlerts } from "@/hooks/useOSSiteAlerts";
+import { useSolicitacoesSite } from "@/contexts/SolicitacoesSiteContext";
 
 // Mapeamento completo de rotas reais (validadas em App.tsx) → título + ícone para o breadcrumb
-const ROTA_TITULOS: Record<string, { titulo: string; icone: any }> = {
+const ROTA_TITULOS: Record<string, { titulo: string; icone: LucideIcon }> = {
   "/":                          { titulo: "Dashboard",                 icone: LayoutDashboard },
   "/dashboard":                 { titulo: "Dashboard Executivo",       icone: LayoutDashboard },
   "/torre-controle":            { titulo: "Torre de Controle",         icone: Radio },
@@ -55,9 +56,9 @@ const ROTA_TITULOS: Record<string, { titulo: string; icone: any }> = {
   "/roteirizador":              { titulo: "Roteirizador",              icone: Truck },
 };
 
-function getBreadcrumb(path: string): { titulo: string; icone: any }[] {
+function getBreadcrumb(path: string): { titulo: string; icone: LucideIcon }[] {
   const parts = path.split("/").filter(Boolean);
-  const items: { titulo: string; icone: any }[] = [{ titulo: "Home", icone: Home }];
+  const items: { titulo: string; icone: LucideIcon }[] = [{ titulo: "Home", icone: Home }];
   if (parts.length > 0) {
     const base = "/" + parts[0];
     const info = ROTA_TITULOS[base] || { titulo: parts[0], icone: FileText };
@@ -76,7 +77,9 @@ const AppTopbar = () => {
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
-  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searchResults, setSearchResults] = useState<
+    { tipo: string; titulo: string; sub: string; path: string }[]
+  >([]);
   // ALERTAS REAIS — novas OS criadas pela Cotação Express (Realtime + polling).
   const abrirOSSite = useCallback(
     (osId: string) => navigate(`/operacao?tab=os&os=${osId}`),
@@ -86,6 +89,10 @@ const AppTopbar = () => {
     onAbrirOS: abrirOSSite,
     habilitado: Boolean(user),
   });
+  const solicitacoesSite = useSolicitacoesSite();
+  const totalSolicitacoesSite = solicitacoesSite?.total ?? 0;
+  const novasSolicitacoesSite = solicitacoesSite?.novas ?? 0;
+  const badgeNotificacoes = totalSolicitacoesSite + naoLidas;
   // A22 — badge real de mensagens operacionais não lidas (motorista → Torre)
   const [mensagensNaoLidas, setMensagensNaoLidas] = useState(0);
 
@@ -248,9 +255,20 @@ const AppTopbar = () => {
         {/* Notifications */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button className="relative p-2 rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors duration-150 ease-out">
+            <button
+              className="relative p-2 rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors duration-150 ease-out"
+              title={
+                totalSolicitacoesSite > 0
+                  ? `${totalSolicitacoesSite} solicitação(ões) de cliente aguardando`
+                  : "Notificações"
+              }
+            >
               <Bell className="w-4 h-4" />
-              {naoLidas > 0 && <span className="absolute top-0.5 right-0.5 w-4 h-4 flex items-center justify-center text-[9px] font-bold text-white bg-red-500 rounded-full">{naoLidas}</span>}
+              {badgeNotificacoes > 0 && (
+                <span className="absolute top-0.5 right-0.5 min-w-4 h-4 flex items-center justify-center px-1 text-[9px] font-bold text-white bg-red-500 rounded-full">
+                  {badgeNotificacoes > 99 ? "99+" : badgeNotificacoes}
+                </span>
+              )}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-80 rounded-2xl border-slate-200 shadow-xl">
@@ -259,8 +277,60 @@ const AppTopbar = () => {
               {naoLidas > 0 && <Button variant="ghost" size="sm" onClick={marcarLidas} className="h-6 text-[10px] font-medium">Marcar lidas</Button>}
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
+            {totalSolicitacoesSite > 0 && (
+              <>
+                <DropdownMenuItem
+                  className="cursor-pointer items-center gap-2 bg-orange-50/70 p-3"
+                  onClick={() => {
+                    solicitacoesSite?.marcarTodasVistas();
+                    navigate("/operacao?tab=solicitacoes");
+                  }}
+                >
+                  <Bell className="w-4 h-4 text-orange-600" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-bold text-orange-900">
+                      Abrir fila de solicitações
+                    </p>
+                    <p className="text-[11px] text-orange-700">
+                      {totalSolicitacoesSite} aguardando despacho
+                      {novasSolicitacoesSite > 0
+                        ? ` · ${novasSolicitacoesSite} nova(s)`
+                        : ""}
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-orange-500" />
+                </DropdownMenuItem>
+                {(solicitacoesSite?.solicitacoes || []).slice(0, 5).map((s) => (
+                  <DropdownMenuItem
+                    key={s.chave}
+                    className="p-3 border-b border-slate-50 cursor-pointer items-start"
+                    onClick={() => {
+                      solicitacoesSite?.marcarVista(s.chave);
+                      if (s.tipo === "os" && s.osId) navigate(`/operacao?tab=os&os=${s.osId}`);
+                      else navigate("/operacao?tab=solicitacoes");
+                    }}
+                  >
+                    <div className="flex items-start gap-3 w-full">
+                      <Truck className="mt-0.5 w-4 h-4 text-orange-500" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold leading-tight text-slate-800 truncate">
+                          {s.cliente}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                          {s.rotaResumo || "Endereço não informado"}
+                        </p>
+                        <span className="text-[10px] text-slate-400 font-medium uppercase">
+                          {s.statusLabel}
+                        </span>
+                      </div>
+                    </div>
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+              </>
+            )}
             <div className="max-h-[300px] overflow-y-auto">
-              {notifs.length === 0 && (
+              {notifs.length === 0 && totalSolicitacoesSite === 0 && (
                 <p className="p-6 text-center text-xs text-slate-400">Nenhuma nova OS de cliente no momento.</p>
               )}
               {notifs.map(n => (
