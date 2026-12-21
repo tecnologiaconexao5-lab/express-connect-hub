@@ -8,12 +8,14 @@ const comp = (over: Partial<ComposicaoRow> = {}): ComposicaoRow => ({
 });
 
 describe("TMS-FIN-MARGEM-01 — Margem Operacional (400 corrigido)", () => {
-  it("A) componente NAO usa embed PostgREST os:ordens_servico!inner", () => {
+  it("A) componente unificado (wrapper MargemPorOS) NAO usa embed PostgREST os:ordens_servico!inner", () => {
     const src = fs.readFileSync(path.resolve(process.cwd(), "src/components/financeiro/MargemOperacional.tsx"), "utf8");
     expect(src.includes("ordens_servico!inner")).toBe(false);
     expect(src.includes("os:ordens_servico")).toBe(false);
-    // confirmou consulta em etapas por os_id
-    expect(src.includes('.in("id", osIds)')).toBe(true);
+    // PROMPT 2 — unificado via MargemPorOS + motor canônico
+    expect(src.includes("MargemPorOS")).toBe(true);
+    const comp = fs.readFileSync(path.resolve(process.cwd(), "src/components/financeiro/MargemPorOS.tsx"), "utf8");
+    expect(comp.includes("carregarMargensCanonicas")).toBe(true);
   });
 
   it("B/C/D) resolve OS (numero), cliente e prestador corretos", () => {
@@ -91,10 +93,10 @@ describe("TMS-FIN-MARGEM-01 — Margem Operacional (400 corrigido)", () => {
     expect(out[0].os_numero).toBe("OS-os1".slice(0, 3) + "os1".slice(0, 5));
   });
 
-  it("L) componente trata erro backend (setError em catch)", () => {
-    const src = fs.readFileSync(path.resolve(process.cwd(), "src/components/financeiro/MargemOperacional.tsx"), "utf8");
-    expect(src.includes("setError(")).toBe(true);
+  it("L) componente trata erro backend (catch + toast)", () => {
+    const src = fs.readFileSync(path.resolve(process.cwd(), "src/components/financeiro/MargemPorOS.tsx"), "utf8");
     expect(src.includes("catch")).toBe(true);
     expect(src.includes("Erro ao carregar dados")).toBe(true);
+    expect(src.includes("toast.error")).toBe(true);
   });
 });

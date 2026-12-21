@@ -16,6 +16,13 @@ import {
   type ConfigFinanceiraEmpresa,
   type ContaBancariaFinanceira,
 } from "@/services/financeiro/configFinanceiraService";
+import {
+  LISTA_CONTAS_BANCARIAS_EMPRESA,
+  aplicarPresetContaBancariaEmpresa,
+  normalizarContaBancariaEmpresaId,
+  obterContaBancariaEmpresa,
+} from "@/services/financeiro/contasBancariasEmpresa";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const EMPRESA_VAZIA: ConfigFinanceiraEmpresa = {
   razaoSocial: "", nomeFantasia: "Conexão Express", cnpj: "", ie: "",
@@ -23,8 +30,17 @@ const EMPRESA_VAZIA: ConfigFinanceiraEmpresa = {
   telefone: "", email: "",
   emailFinanceiro: "financeiro@conexaoexpress.com.br",
   logoClaro: "/logos/logo-conexao-branco.png", logoColorido: "/logos/logo-conexao-colorido.png",
-  banco: "", codigoBanco: "", agencia: "", conta: "", digito: "",
-  tipoConta: "Conta Corrente", pix: "", beneficiario: "", beneficiarioCnpj: "",
+  banco: obterContaBancariaEmpresa().banco,
+  codigoBanco: obterContaBancariaEmpresa().codigoBanco,
+  agencia: obterContaBancariaEmpresa().agencia,
+  conta: obterContaBancariaEmpresa().conta,
+  digito: obterContaBancariaEmpresa().digito,
+  tipoConta: obterContaBancariaEmpresa().tipoConta,
+  pix: obterContaBancariaEmpresa().pix,
+  beneficiario: obterContaBancariaEmpresa().favorecido,
+  beneficiarioCnpj: "",
+  contaBancariaPadrao: obterContaBancariaEmpresa().id,
+  rntrc: "",
 };
 
 const CONTA_VAZIA: ContaBancariaFinanceira = {
@@ -120,6 +136,15 @@ export const ConfigFinanceira = React.memo(function ConfigFinanceira() {
     setEmpresa((prev) => ({ ...prev, [campo]: valor }));
   };
 
+  const selecionarContaBancariaPadrao = (id: string) => {
+    setEmpresa((prev) =>
+      aplicarPresetContaBancariaEmpresa(
+        prev as unknown as Record<string, unknown>,
+        normalizarContaBancariaEmpresaId(id)
+      ) as unknown as ConfigFinanceiraEmpresa
+    );
+  };
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground text-sm">
@@ -175,6 +200,39 @@ export const ConfigFinanceira = React.memo(function ConfigFinanceira() {
             <div className="space-y-1">
               <Label className="text-[10px] text-muted-foreground">Logo Colorido</Label>
               <Input className="h-9 text-xs" value={empresa.logoColorido} onChange={(e) => setCampoEmpresa("logoColorido", e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-4 rounded-lg border bg-slate-50/60 p-3 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-end gap-3">
+              <div className="flex-1 max-w-sm space-y-1">
+                <Label className="text-[10px] text-muted-foreground">Conta Bancária Padrão para Faturamento</Label>
+                <Select
+                  value={normalizarContaBancariaEmpresaId(empresa.contaBancariaPadrao)}
+                  onValueChange={selecionarContaBancariaPadrao}
+                >
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {LISTA_CONTAS_BANCARIAS_EMPRESA.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <p className="text-[10px] text-slate-500 md:max-w-md">
+                Padrão <strong>Efí Empresas (364)</strong>; alterna para <strong>BTG Pactual</strong> sem remover a conta
+                existente em <code>contas_financeiras</code>. Os campos abaixo acompanham a conta selecionada.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <Campo label="Favorecido" value={empresa.beneficiario || ""} onChange={(v) => setCampoEmpresa("beneficiario", v)} />
+              <Campo label="Banco" value={empresa.banco || ""} onChange={(v) => setCampoEmpresa("banco", v)} />
+              <Campo label="Código do Banco" value={empresa.codigoBanco || ""} onChange={(v) => setCampoEmpresa("codigoBanco", v)} />
+              <Campo label="Agência" value={empresa.agencia || ""} onChange={(v) => setCampoEmpresa("agencia", v)} />
+              <Campo label="Conta" value={empresa.conta || ""} onChange={(v) => setCampoEmpresa("conta", v)} />
+              <Campo label="Dígito" value={empresa.digito || ""} onChange={(v) => setCampoEmpresa("digito", v)} />
+              <Campo label="PIX" value={empresa.pix || ""} onChange={(v) => setCampoEmpresa("pix", v)} />
+              <Campo label="Tipo de Conta" value={empresa.tipoConta || ""} onChange={(v) => setCampoEmpresa("tipoConta", v)} />
+              <Campo label="RNTRC (opcional)" value={empresa.rntrc || ""} onChange={(v) => setCampoEmpresa("rntrc", v)} placeholder="Opcional / omitido" />
             </div>
           </div>
           <div className="flex justify-end mt-3">

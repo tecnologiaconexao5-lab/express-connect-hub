@@ -277,7 +277,7 @@ const labelStatusGenerico = (status?: string | null): string => {
   return STATUS_CC_LABEL[status] || status;
 };
 
-export default function PagamentoPrestadores() {
+export default function PagamentoPrestadores({ ano }: { ano?: number } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   // REFORMULACAO-UI-PAGAMENTOS — "Fila de Liquidação" é a visão primária.
   const [aba, setAba] = useState(searchParams.get("aba") || "fila");
@@ -385,27 +385,27 @@ export default function PagamentoPrestadores() {
   const [acaoPagamentoAviso, setAcaoPagamentoAviso] = useState<string | null>(null);
 
   const mesAtualStr = useMemo(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() + mesOffset);
+    const agora = new Date();
+    const d = new Date(ano ?? agora.getFullYear(), agora.getMonth() + mesOffset, 1);
     return d.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "America/Sao_Paulo" });
-  }, [mesOffset]);
+  }, [mesOffset, ano]);
 
   const mesAtualCodigo = useMemo(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() + mesOffset);
+    const agora = new Date();
+    const d = new Date(ano ?? agora.getFullYear(), agora.getMonth() + mesOffset, 1);
     return d.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 7);
-  }, [mesOffset]);
+  }, [mesOffset, ano]);
 
   useEffect(() => {
-    const now = new Date();
-    now.setMonth(now.getMonth() + mesOffset);
-    const inicio = new Date(now.getFullYear(), now.getMonth(), 1);
-    const fim = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    const agora = new Date();
+    const ref = new Date(ano ?? agora.getFullYear(), agora.getMonth() + mesOffset, 1);
+    const inicio = new Date(ref.getFullYear(), ref.getMonth(), 1);
+    const fim = new Date(ref.getFullYear(), ref.getMonth() + 1, 0);
     const iniStr = inicio.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
     const fimStr = fim.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
     setDataInicio(iniStr);
     setDataFim(fimStr);
-  }, [mesOffset]);
+  }, [mesOffset, ano]);
 
   useEffect(() => {
     setPagePeriodo(1);

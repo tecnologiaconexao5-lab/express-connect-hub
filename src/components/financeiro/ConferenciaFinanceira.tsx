@@ -1020,7 +1020,7 @@ function DossieFinanceiroSheet({
   );
 }
 
-export default function ConferenciaFinanceira() {
+export default function ConferenciaFinanceira({ ano }: { ano?: number } = {}) {
   const [itens, setItens] = useState<CentralItemFinanceiro[]>([]);
   const [loading, setLoading] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
@@ -1395,7 +1395,21 @@ export default function ConferenciaFinanceira() {
     setLoading(true);
     setErro(null);
     try {
-      const lista = await buscarCentralFinanceiro({ ...filtros, busca });
+      // PROMPT 2 — filtro de ano/competência (interseção com período personalizado).
+      const filtrosAno: CentralFiltros = ano
+        ? {
+            ...filtros,
+            dataInicio:
+              filtros.dataInicio && filtros.dataInicio >= `${ano}-01-01`
+                ? filtros.dataInicio
+                : `${ano}-01-01`,
+            dataFim:
+              filtros.dataFim && filtros.dataFim <= `${ano}-12-31`
+                ? filtros.dataFim
+                : `${ano}-12-31`,
+          }
+        : filtros;
+      const lista = await buscarCentralFinanceiro({ ...filtrosAno, busca });
       setItens(lista);
       // FIN-UX-02A — qualquer mudança de filtros/busca/período retorna à página 1
       setPagina(1);
@@ -1406,12 +1420,12 @@ export default function ConferenciaFinanceira() {
     } finally {
       setLoading(false);
     }
-  }, [filtros, busca]);
+  }, [filtros, busca, ano]);
 
   useEffect(() => {
     carregar();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ano]);
 
   const totais = useMemo(() => {
     return {

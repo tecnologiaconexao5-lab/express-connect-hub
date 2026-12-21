@@ -593,7 +593,7 @@ function ModalBaixaPagar({ lancamento, onConfirm, onClose }: ModalBaixaPagarProp
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-export default function ContasPagar() {
+export default function ContasPagar({ ano }: { ano?: number } = {}) {
   const [lancamentos, setLancamentos] = useState<LancamentoPagar[]>([]);
   const [showNovo, setShowNovo] = useState(false);
   const [showFiltros, setShowFiltros] = useState(false);
@@ -619,16 +619,17 @@ export default function ContasPagar() {
   const [numParcelas, setNumParcelas] = useState(1);
   const [showCadastroFornecedor, setShowCadastroFornecedor] = useState(false);
 
-  // ── Mês / Período ──
+  // ── Mês / Período (respeita o ano selecionado) ──
   const [mesOffset, setMesOffset] = useState(0);
+  useEffect(() => { setMesOffset(0); }, [ano]);
   const mesRef = useMemo(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() + mesOffset);
-    return d;
-  }, [mesOffset]);
+    const agora = new Date();
+    return new Date(ano ?? agora.getFullYear(), agora.getMonth() + mesOffset, 1);
+  }, [mesOffset, ano]);
   const mesAtualStr = useMemo(() => {
+    if (ano && mesOffset === 0) return `Ano ${ano}`;
     return mesRef.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "America/Sao_Paulo" });
-  }, [mesRef]);
+  }, [mesRef, ano, mesOffset]);
   const mesAtualCodigo = useMemo(() => {
     return mesRef.toLocaleDateString("sv-SE", { month: "numeric", year: "numeric", timeZone: "America/Sao_Paulo" }).slice(0, 7);
   }, [mesRef]);
@@ -641,6 +642,7 @@ export default function ContasPagar() {
 
   // ── Helpers de período ──
   const periodoMes = useMemo(() => {
+    if (ano && mesOffset === 0) return { inicio: `${ano}-01-01`, fim: `${ano}-12-31` };
     const y = mesRef.getFullYear();
     const m = mesRef.getMonth();
     const inicio = new Date(y, m, 1);
@@ -649,7 +651,7 @@ export default function ContasPagar() {
       inicio: inicio.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }),
       fim: fim.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }),
     };
-  }, [mesRef]);
+  }, [mesRef, ano, mesOffset]);
 
   const periodoEfetivo = useMemo(() => {
     if (filtros.dataInicio && filtros.dataFim) {
@@ -662,7 +664,12 @@ export default function ContasPagar() {
   useEffect(() => {
     fetchLancamentos();
     fetchPagoMes();
-  }, [periodoEfetivo.inicio, periodoEfetivo.fim]);
+  }, [periodoEfetivo.inicio, periodoEfetivo.fim, ano]);
+
+  const dataCompetenciaPagar = (r: Record<string, unknown>): string => {
+    const bruto = String(r.competencia || r.data_emissao || r.created_at || r.data_vencimento || r.vencimento || "");
+    return bruto.slice(0, 10);
+  };
 
   const fetchLancamentos = async () => {
     try {
@@ -670,13 +677,22 @@ export default function ContasPagar() {
       let query = supabase
         .from("financeiro_pagar")
         .select("*")
-        .eq("is_teste", false)
-        .gte("data_vencimento", periodoEfetivo.inicio)
-        .lte("data_vencimento", periodoEfetivo.fim);
+        .eq("is_teste", false);
+      if (!ano) {
+        query = query
+          .gte("data_vencimento", periodoEfetivo.inicio)
+          .lte("data_vencimento", periodoEfetivo.fim);
+      }
       const { data, error } = await query.order("data_vencimento", { ascending: true });
       if (error) throw error;
-      if (data && data.length > 0) {
-        setLancamentos(data.map((r: any) => {
+      const linhasFiltradas = ano
+        ? ((data || []) as Array<Record<string, unknown>>).filter((r) => {
+            const d = dataCompetenciaPagar(r);
+            return !!d && d >= periodoEfetivo.inicio && d <= periodoEfetivo.fim;
+          })
+        : ((data || []) as Array<Record<string, unknown>>);
+      if (linhasFiltradas.length > 0) {
+        setLancamentos(linhasFiltradas.map((r: any) => {
           const statusDb = mapStatusPagar(r.status);
           const se = calcularStatusEfetivo({
             statusPersistido: r.status,
@@ -730,13 +746,11 @@ export default function ContasPagar() {
     }
   };
 
-  // FIN-MASTER-361 — pago no mês: soma baixas não estornadas do mês atual
+  // FIN-MASTER-361 — pago no período selecionado: baixas não estornadas
   const fetchPagoMes = async () => {
     try {
-      const mesAtual = new Date().toISOString().slice(0, 7);
-      const dataInicioMes = `${mesAtual}-01`;
-      const proximoMes = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1)
-        .toISOString().split("T")[0];
+      const dataInicioMes = periodoEfetivo.inicio;
+      const proximoMes = periodoEfetivo.fim;
 
       const { data: baixasData, error: baixasError } = await supabase
         .from("financeiro_baixas")
@@ -744,7 +758,7 @@ export default function ContasPagar() {
         .eq("titulo_tabela", "financeiro_pagar")
         .eq("estornada", false)
         .gte("data_baixa", dataInicioMes)
-        .lt("data_baixa", proximoMes);
+        .lte("data_baixa", proximoMes);
 
       if (baixasError) throw baixasError;
 

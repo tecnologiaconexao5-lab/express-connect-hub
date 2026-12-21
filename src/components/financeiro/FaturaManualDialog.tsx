@@ -33,6 +33,11 @@ import {
   type FaturaComItens,
 } from "@/services/financeiro/faturaService";
 import { buscarContasBancariasConfig, type ContaBancariaFinanceira } from "@/services/financeiro/configFinanceiraService";
+import {
+  CONTA_BANCARIA_EMPRESA_PADRAO,
+  LISTA_CONTAS_BANCARIAS_EMPRESA,
+  normalizarContaBancariaEmpresaId,
+} from "@/services/financeiro/contasBancariasEmpresa";
 import { baixarPDFFatura } from "@/utils/pdfFatura";
 import { PreviaModal } from "./FaturaPanel";
 
@@ -89,12 +94,37 @@ export function FaturaManualDialog({ open, onOpenChange, onFaturaSalva }: Fatura
   const carregarBase = useCallback(async () => {
     setCarregando(true);
     setErro(null);
-    const [emp, listaContas] = await Promise.all([buscarDadosEmpresaParaFatura(), buscarContasBancariasConfig()]);
+    const [emp, listaContasDb] = await Promise.all([buscarDadosEmpresaParaFatura(), buscarContasBancariasConfig()]);
     setDadosEmpresa(emp);
-    setContas(listaContas || []);
-    const principal = (listaContas || []).find((c) => c.ativa !== false && c.principal === true)
-      || (listaContas || []).find((c) => c.ativa !== false)
-      || (listaContas || [])[0];
+    // Presets oficiais (Efí Empresas 364 padrão + BTG Pactual) + contas do banco sem duplicar.
+    const presets: ContaBancariaFinanceira[] = LISTA_CONTAS_BANCARIAS_EMPRESA.map((p) => ({
+      id: p.id,
+      nome: p.label,
+      banco: p.banco,
+      codigoBanco: p.codigoBanco,
+      agencia: p.agencia,
+      conta: p.conta,
+      digito: p.digito,
+      pix: p.pix,
+      titular: p.favorecido,
+      titularCnpj: "",
+      tipo: p.tipoConta,
+      ativa: true,
+      principal: p.id === CONTA_BANCARIA_EMPRESA_PADRAO,
+    }));
+    const dbSemDuplicar = (listaContasDb || []).filter((c) =>
+      !presets.some((p) =>
+        p.banco.toLowerCase() === String(c.banco || "").toLowerCase() ||
+        (p.conta && p.conta === String(c.conta || "").trim())
+      )
+    );
+    const listaContas = [...presets, ...dbSemDuplicar];
+    setContas(listaContas);
+    const idPadrao = normalizarContaBancariaEmpresaId(emp.contaBancariaId);
+    const principal = listaContas.find((c) => c.id === idPadrao)
+      || listaContas.find((c) => c.ativa !== false && c.principal === true)
+      || listaContas.find((c) => c.ativa !== false)
+      || listaContas[0];
     setContaSelecionada(principal || null);
     setContaId(principal?.id || "");
     setCarregando(false);

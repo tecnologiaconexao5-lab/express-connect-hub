@@ -140,6 +140,44 @@ export function calcularDRE(
 
 export type PeriodoDre = "mensal" | "trimestral" | "anual" | "personalizado";
 
+/** Normaliza competência para data ISO (YYYY-MM-DD). Aceita YYYY-MM, ISO/timestamp. */
+export function normalizarCompetenciaData(valor: unknown): string | null {
+  const s = String(valor ?? "").trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}$/.test(s)) return `${s}-01`;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** Competência econômica da receita: vencimento → emissão → pagamento. */
+export function competenciaReceber(r: { data_vencimento?: unknown; data_emissao?: unknown; data_pagamento?: unknown }): string | null {
+  return (
+    normalizarCompetenciaData(r.data_vencimento) ||
+    normalizarCompetenciaData(r.data_emissao) ||
+    normalizarCompetenciaData(r.data_pagamento)
+  );
+}
+
+/** Competência da despesa: campo competencia → vencimento → emissão. */
+export function competenciaPagar(p: { competencia?: unknown; data_vencimento?: unknown; data_emissao?: unknown }): string | null {
+  return (
+    normalizarCompetenciaData(p.competencia) ||
+    normalizarCompetenciaData(p.data_vencimento) ||
+    normalizarCompetenciaData(p.data_emissao)
+  );
+}
+
+/** Competência do custo do prestador: competencia → data_competencia. */
+export function competenciaPrestador(p: { competencia?: unknown; data_competencia?: unknown }): string | null {
+  return normalizarCompetenciaData(p.competencia) || normalizarCompetenciaData(p.data_competencia);
+}
+
+export function dentroJanelaCompetencia(data: string | null, inicio: string, fim: string): boolean {
+  return !!data && data >= inicio && data <= fim;
+}
+
 /** Calcula janelas de competência atual e anterior a partir de uma referência (YYYY-MM). */
 export function periodoParaDatas(
   periodo: PeriodoDre,

@@ -34,6 +34,7 @@ import {
   type ContaBancariaFinanceira,
 } from "./configFinanceiraService";
 import type { PdfFaturaInput } from "@/utils/pdfFatura";
+import { resolverContaBancariaEmpresa } from "./contasBancariasEmpresa";
 
 export type { Fatura, FaturaItem, FaturaComItens, FaturaStatus, ModeloFatura, CriarFaturaInput, AdicionarItemFaturaInput } from "./faturaTypes";
 
@@ -522,6 +523,16 @@ export interface DadosEmpresaFatura {
   conta: string;
   pix: string;
   logoPath: string;
+  /** Conta bancária selecionada para faturamento (Efí padrão / BTG alternativa). */
+  contaBancariaId?: string;
+  contaBancariaLabel?: string;
+  codigoBanco?: string;
+  digito?: string;
+  contaCompleta?: string;
+  tipoConta?: string;
+  beneficiario?: string;
+  pixTipo?: string;
+  rntrc?: string;
 }
 
 export interface DadosClienteFatura {
@@ -654,6 +665,13 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
   let agencia = "";
   let conta = "";
   let pix = "";
+  let contaBancariaPadrao: string | undefined;
+  let beneficiarioConfig = "";
+  let rntrcConfig = "";
+  let codigoBanco = "";
+  let digito = "";
+  let tipoConta = "";
+  let pixTipo = "";
 
   // ── FONTE 1: config_financeira_empresa (Config. Financeiras — cadastro completo)
   try {
@@ -675,6 +693,12 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
       agencia = cfg.agencia || "";
       conta = cfg.conta || "";
       pix = cfg.pix || "";
+      contaBancariaPadrao = cfg.contaBancariaPadrao;
+      beneficiarioConfig = cfg.beneficiario || "";
+      rntrcConfig = cfg.rntrc || "";
+      codigoBanco = cfg.codigoBanco || "";
+      digito = cfg.digito || "";
+      tipoConta = cfg.tipoConta || "";
     }
   } catch {
     // fallback abaixo
@@ -726,6 +750,15 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
 
   // ── FONTE 4: empresaConfig (hardcoded — último recurso)
   const { empresaConfig } = await import("@/utils/empresaConfig");
+
+  // Conta bancária de faturamento: Efí Empresas (364) por padrão; BTG Pactual quando
+  // selecionado em Config. Financeiras. Não altera a conta existente em contas_financeiras.
+  const contaResolvida = resolverContaBancariaEmpresa({
+    contaBancariaPadrao,
+    beneficiario: beneficiarioConfig,
+    rntrc: rntrcConfig,
+  });
+
   return {
     razaoSocial: razaoSocial || empresaConfig.razaoSocial,
     nomeFantasia: nomeFantasia || empresaConfig.nomeFantasia,
@@ -739,11 +772,20 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
     telefone: telefone || empresaConfig.telefone,
     email: email || empresaConfig.email,
     emailFinanceiro: emailFinanceiro || "financeiro@conexaoexpress.com.br",
-    banco,
-    agencia,
-    conta,
-    pix,
+    banco: contaResolvida.banco || banco,
+    agencia: contaResolvida.agencia || agencia,
+    conta: contaResolvida.conta || conta,
+    pix: contaResolvida.pix || pix,
     logoPath: "/logos/logo-conexao-colorido.png",
+    contaBancariaId: contaResolvida.id,
+    contaBancariaLabel: contaResolvida.label,
+    codigoBanco: contaResolvida.codigoBanco || codigoBanco,
+    digito: contaResolvida.digito || digito,
+    contaCompleta: contaResolvida.contaCompleta,
+    tipoConta: contaResolvida.tipoConta || tipoConta,
+    beneficiario: contaResolvida.favorecido,
+    pixTipo: contaResolvida.pixTipo || pixTipo,
+    rntrc: contaResolvida.rntrc || rntrcConfig,
   };
 }
 

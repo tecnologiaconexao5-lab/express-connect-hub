@@ -44,6 +44,12 @@ import {
 import { baixarPDFFatura, type PdfFaturaInput } from "@/utils/pdfFatura";
 import { resolverDestinatariosCliente } from "@/lib/clienteEmails";
 import {
+  CONTA_BANCARIA_EMPRESA_PADRAO,
+  LISTA_CONTAS_BANCARIAS_EMPRESA,
+  obterContaBancariaEmpresa,
+  normalizarContaBancariaEmpresaId,
+} from "@/services/financeiro/contasBancariasEmpresa";
+import {
   decomporItemFatura,
   paraCentavos,
   type ComposicaoFinanceira,
@@ -227,6 +233,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   const [observacaoEditada, setObservacaoEditada] = useState(false);
   const [modelo, setModelo] = useState<ModeloFatura>("conexao_express");
   const [descricao, setDescricao] = useState("");
+  const [contaBancariaId, setContaBancariaId] = useState<string>(CONTA_BANCARIA_EMPRESA_PADRAO);
   
   const numeroTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dadosEmpresa, setDadosEmpresa] = useState<DadosEmpresaFatura | null>(null);
@@ -253,6 +260,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   const carregarEmpresa = useCallback(async () => {
     const emp = await buscarDadosEmpresaParaFatura();
     setDadosEmpresa(emp);
+    if (emp.contaBancariaId) setContaBancariaId(normalizarContaBancariaEmpresaId(emp.contaBancariaId));
   }, []);
 
   const carregar = useCallback(async (faturaId: string, clienteId: string) => {
@@ -274,6 +282,10 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
       setObservacaoEditada(false);
       setModelo(f.modelo || "conexao_express");
       setDescricao(f.descricao || "");
+      const snapshotConta = (f.metadata as Record<string, unknown> | null)?.contaBancaria as
+        | { id?: string }
+        | undefined;
+      if (snapshotConta?.id) setContaBancariaId(normalizarContaBancariaEmpresaId(snapshotConta.id));
       // F38-MANUAL — usa o cliente da própria fatura (corrige edição a partir da lista)
       const cli = await buscarClienteParaFatura(f.cliente_id || clienteId || "");
       setDadosCliente(cli);
@@ -451,6 +463,17 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
       const { numeroManual, ...rest } = novoMetadata;
       novoMetadata = Object.keys(rest).length ? rest : null;
     }
+    const contaSel = obterContaBancariaEmpresa(contaBancariaId);
+    novoMetadata = {
+      ...(novoMetadata || {}),
+      contaBancaria: {
+        id: contaSel.id,
+        banco: contaSel.banco,
+        agencia: contaSel.agencia,
+        conta: contaSel.contaCompleta,
+        pix: contaSel.pix,
+      },
+    };
 
     const res = await atualizarFatura(fatura.id, {
       vencimento: vencimento || null,
@@ -602,14 +625,30 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
     // F38-MANUAL — reutiliza o montador oficial aplicando snapshot de conta +
     // número manual; depois aplica as edições ao vivo do painel.
     const base = montarInputPdfFatura(fatura, dadosEmpresa, dadosCliente);
+    const contaSel = obterContaBancariaEmpresa(contaBancariaId);
     return {
       ...base,
       modelo,
       descricao: descricao || base.descricao || "",
       data: dataEmissao || base.data,
       vencimento: vencimento || base.vencimento,
+      empresa: {
+        ...base.empresa,
+        banco: contaSel.banco,
+        agencia: contaSel.agencia,
+        conta: contaSel.conta,
+        digito: contaSel.digito,
+        contaCompleta: contaSel.contaCompleta,
+        pix: contaSel.pix,
+        pixTipo: contaSel.pixTipo,
+        tipoConta: contaSel.tipoConta,
+        beneficiario: contaSel.favorecido,
+        codigoBanco: contaSel.codigoBanco,
+        contaBancariaId: contaSel.id,
+        contaBancariaLabel: contaSel.label,
+      },
     };
-  }, [fatura, dadosEmpresa, dadosCliente, modelo, descricao, dataEmissao, vencimento]);
+  }, [fatura, dadosEmpresa, dadosCliente, modelo, descricao, dataEmissao, vencimento, contaBancariaId]);
 
   const handleBaixarPDF = async () => {
     const pdf = await montarPdfInput();
@@ -740,6 +779,31 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
               {!clienteNome && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
                   Este serviço não possui cliente vinculado. Informe o cliente no lançamento para poder emitir a fatura.
+                </div>
+              )}
+
+              {fatura && !cancelada && (
+                <div className="rounded-lg border bg-slate-50/60 p-3 flex flex-col md:flex-row md:items-center gap-3">
+                  <div className="space-y-1 md:w-72">
+                    <Label className="text-[10px] text-muted-foreground">Conta Bancária para Pagamento (PDF)</Label>
+                    <Select
+                      value={normalizarContaBancariaEmpresaId(contaBancariaId)}
+                      onValueChange={(v) => setContaBancariaId(normalizarContaBancariaEmpresaId(v))}
+                      disabled={emitida || processandoStatus || emitindo}
+                    >
+                      <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {LISTA_CONTAS_BANCARIAS_EMPRESA.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <p className="text-[10px] text-slate-500 flex-1">
+                    Padrão <strong>Efí Empresas (364)</strong> — Ag. {obterContaBancariaEmpresa(contaBancariaId).agencia} ·
+                    {" "}CC {obterContaBancariaEmpresa(contaBancariaId).contaCompleta} · PIX {obterContaBancariaEmpresa(contaBancariaId).pix}.
+                    {" "}Alternativa: BTG Pactual. {emitida ? "Fatura emitida: seleção travada." : ""}
+                  </p>
                 </div>
               )}
 

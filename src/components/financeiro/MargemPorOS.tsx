@@ -1,5 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
-import { supabase } from "@/lib/supabase";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,201 +6,117 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Separator } from "@/components/ui/separator";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
 import { MargemGate } from "@/components/auth/MargemGate";
 import {
   DollarSign, TrendingUp, TrendingDown, Percent, FileText,
-  RefreshCw, Search, SlidersHorizontal, Printer
+  RefreshCw, SlidersHorizontal, Printer, Eye, AlertTriangle
 } from "lucide-react";
 import { toast } from "sonner";
 import { gerarPDFProfissional } from "@/utils/pdfGenerator";
 import {
-  calcularMargemOs,
-  calcularIndicadores,
-  type MargemOsInput,
-  type LinhaMargemOs,
-  type IndicadoresMargem,
-} from "@/services/financeiro/margemOsService";
+  carregarMargensCanonicas,
+  calcularIndicadoresMargemCanonica,
+  type LinhaMargemCanonica,
+} from "@/services/financeiro/margemCanonicaService";
 
 // ============================================================================
-// F0-I — Margem por OS com fontes reais (sem composicao_financeira_os).
-//   Receita = financeiro_receber por os_id/os_vinculadas (real) OU valor
-//             operacional confirmado de ordens_servico.valor_cliente (prevista).
-//   Custo   = pagamentos_prestadores.valor_liquido (impacto_dre) por os_id/os_numero.
-//   Outros  = financeiro_pagar vinculado à OS (sem repasses de prestador).
-//   Margem R$ = Receita − Custo − Outros;  Margem % = Margem/Receita×100.
+// PROMPT 2 — Margem por OS/ALOCAÇÃO unificada (motor canônico Prompt 1).
+//   Receita Real       = composição canônica CLIENTE (base + KM + adicionais − descontos)
+//   Custo Real         = composição canônica PRESTADOR (base + adicionais/KM)
+//   Impostos/Deduções  = imposto_valor + seguro_valor explícitos (se existirem)
+//   Margem Líquida     = Receita − Custo Prestador − Deduções
 // ============================================================================
 
 const fmtBRL = (v: number) => (v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const fmtPct = (v: number) => `${(v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
 const fmtData = (d?: string | null) => d ? new Date(d + "T12:00:00").toLocaleDateString("pt-BR") : "-";
 
-const STATUS_LABEL: Record<string, string> = {
-  real: "Real",
-  prevista: "Prevista",
-  pendente: "Pendente",
-};
-
-export default function MargemPorOS() {
+export default function MargemPorOS({ ano }: { ano?: number }) {
   const { podeVerMargem } = usePermissaoFinanceira();
-  const [linhas, setLinhas] = useState<LinhaMargemOs[]>([]);
-  const [filtradas, setFiltradas] = useState<LinhaMargemOs[]>([]);
-  const [indicadores, setIndicadores] = useState<IndicadoresMargem | null>(null);
+  const [linhas, setLinhas] = useState<LinhaMargemCanonica[]>([]);
   const [loading, setLoading] = useState(false);
   const [showFiltros, setShowFiltros] = useState(false);
-  const [clientes, setClientes] = useState<string[]>([]);
-  const [prestadores, setPrestadores] = useState<string[]>([]);
-  const [statusOsList, setStatusOsList] = useState<string[]>([]);
+  const [detalhe, setDetalhe] = useState<LinhaMargemCanonica | null>(null);
   const [filtros, setFiltros] = useState({
     dataInicial: "",
     dataFinal: "",
     cliente: "todos",
     prestador: "todos",
     busca: "",
-    status: "todas", // prevista | real | pendente
-    margem: "todas", // positiva | negativa
-    statusOs: "todas",
+    margem: "todas",
   });
 
   const carregarDados = useCallback(async () => {
     setLoading(true);
     try {
-      // OS master (fonte de cada operação)
-      let q = supabase
-        .from("ordens_servico")
-        .select(`
-          id, numero, cliente, prestador, valor_cliente, data, status,
-          clientes!cliente(id, nome_fantasia, razao_social),
-          prestadores!prestador(id, nome_completo)
-        `)
-        .order("data", { ascending: false })
-        .limit(500);
-      if (filtros.dataInicial) q = q.gte("data", filtros.dataInicial);
-      if (filtros.dataFinal) q = q.lte("data", filtros.dataFinal);
-      const { data: osData, error: errOs } = await q;
-      if (errOs) throw errOs;
-
-      // Receita (fonte única) e custos — no período, mas sem limite de paginação
-      const [recR, pgtR, pagR] = await Promise.all([
-        supabase.from("financeiro_receber").select("id, os_id, os_vinculadas, valor, status"),
-        supabase.from("pagamentos_prestadores").select("id, os_id, os_numero, valor_liquido, impacto_dre"),
-        supabase.from("financeiro_pagar").select("id, os_id, descricao, valor"),
-      ]);
-
-      const receber = recR.data || [];
-      const pagtos = pgtR.data || [];
-      const pagar = pagR.data || [];
-
-      const linhasBrutas: LinhaMargemOs[] = (osData || []).map((os: any) => {
-        const osId = os.id;
-        const osNumero = os.numero || "";
-
-        // Receita: faturamento/receber por os_id ou os_vinculadas (contém numero)
-        const receitasOs = receber.filter((r: any) =>
-          (r.os_id && String(r.os_id) === osId) ||
-          (r.os_vinculadas && String(r.os_vinculadas).includes(osNumero))
-        );
-        const receitaFaturada = receitasOs.reduce((s: number, r: any) => s + (Number(r.valor) || 0), 0);
-
-        let receita = 0;
-        let receitaFonte: MargemOsInput["receitaFonte"] = "sem_receita";
-        if (receitaFaturada > 0) {
-          receita = receitaFaturada;
-          receitaFonte = "faturamento"; // real
-        } else if (Number(os.valor_cliente) > 0) {
-          receita = Number(os.valor_cliente);
-          receitaFonte = "operacional"; // prevista
-        }
-
-        // Custo prestador: valor_liquido (impacto_dre) por os_id ou os_numero
-        const custoPrestador = pagtos
-          .filter((p: any) => !!p.impacto_dre && (p.os_id === osId || (p.os_numero && String(p.os_numero) === osNumero)))
-          .reduce((s: number, p: any) => s + (Number(p.valor_liquido) || 0), 0);
-
-        // Outros custos vinculados à OS (fora pagamentos_prestadores, sem repasse)
-        const outrosCustos = pagar
-          .filter((p: any) => p.os_id === osId && !String(p.descricao || "").toLowerCase().startsWith("repasse"))
-          .reduce((s: number, p: any) => s + (Number(p.valor) || 0), 0);
-
-        return calcularMargemOs({
-          osId,
-          osNumero,
-          data: os.data || null,
-          clienteNome: os.clientes?.nome_fantasia || os.clientes?.razao_social || null,
-          prestadorNome: os.prestadores?.nome_completo || null,
-          statusOs: os.status || null,
-          receita,
-          receitaFonte,
-          custoPrestador,
-          outrosCustos,
-        });
-      });
-
-      setLinhas(linhasBrutas);
-      setClientes(Array.from(new Set(linhasBrutas.map(l => l.clienteNome).filter((c): c is string => !!c))));
-      setPrestadores(Array.from(new Set(linhasBrutas.map(l => l.prestadorNome).filter((p): p is string => !!p))));
-      setStatusOsList(Array.from(new Set(linhasBrutas.map(l => l.statusOs).filter((s): s is string => !!s))));
-      aplicarFiltros(linhasBrutas, filtros);
-    } catch (err: any) {
-      console.error("Erro carregar margem por OS:", err);
+      const dados = await carregarMargensCanonicas(ano);
+      setLinhas(dados);
+    } catch (err: unknown) {
+      console.error("Erro carregar margem canônica:", err);
       toast.error("Erro ao carregar dados");
       setLinhas([]);
-      setFiltradas([]);
     } finally {
       setLoading(false);
     }
-  }, [filtros.dataInicial, filtros.dataFinal]);
-
-  const aplicarFiltros = useCallback((dataset: LinhaMargemOs[], f: typeof filtros) => {
-    const r = dataset.filter((l) => {
-      if (f.cliente !== "todos" && l.clienteNome !== f.cliente) return false;
-      if (f.prestador !== "todos" && l.prestadorNome !== f.prestador) return false;
-      if (f.status !== "todas" && l.statusMargem !== f.status) return false;
-      if (f.margem === "positiva" && l.margem < 0) return false;
-      if (f.margem === "negativa" && l.margem >= 0) return false;
-      if (f.statusOs !== "todas" && l.statusOs !== f.statusOs) return false;
-      if (f.busca) {
-        const b = f.busca.toLowerCase();
-        const alvo = `${l.osNumero || ""} ${l.clienteNome || ""} ${l.prestadorNome || ""}`.toLowerCase();
-        if (!alvo.includes(b)) return false;
-      }
-      return true;
-    });
-    setFiltradas(r);
-    setIndicadores(calcularIndicadores(r));
-  }, []);
-
-  useEffect(() => {
-    aplicarFiltros(linhas, filtros);
-  }, [linhas, filtros, aplicarFiltros]);
+  }, [ano]);
 
   useEffect(() => {
     carregarDados();
   }, [carregarDados]);
 
+  const clientes = useMemo(
+    () => Array.from(new Set(linhas.map((l) => l.tomador).filter((c) => c && c !== "—"))),
+    [linhas]
+  );
+  const prestadores = useMemo(
+    () => Array.from(new Set(linhas.map((l) => l.prestador).filter((p) => p && p !== "—"))),
+    [linhas]
+  );
+
+  const filtradas = useMemo(() => {
+    return linhas.filter((l) => {
+      if (filtros.dataInicial && (!l.data || l.data < filtros.dataInicial)) return false;
+      if (filtros.dataFinal && (!l.data || l.data > filtros.dataFinal)) return false;
+      if (filtros.cliente !== "todos" && l.tomador !== filtros.cliente) return false;
+      if (filtros.prestador !== "todos" && l.prestador !== filtros.prestador) return false;
+      if (filtros.margem === "positiva" && l.margemLiquida < 0) return false;
+      if (filtros.margem === "negativa" && l.margemLiquida >= 0) return false;
+      if (filtros.busca) {
+        const b = filtros.busca.toLowerCase();
+        const alvo = `${l.osNumero} ${l.codigoAlocacao || ""} ${l.tomador} ${l.prestador}`.toLowerCase();
+        if (!alvo.includes(b)) return false;
+      }
+      return true;
+    });
+  }, [linhas, filtros]);
+
+  const indicadores = useMemo(() => calcularIndicadoresMargemCanonica(filtradas), [filtradas]);
+
   const setFiltro = (k: keyof typeof filtros, v: string) => setFiltros((p) => ({ ...p, [k]: v }));
 
   const exportarCSV = () => {
     if (filtradas.length === 0) { toast.error("Sem dados para exportar"); return; }
-    const headers = ["OS", "Data", "Cliente", "Prestador", "Status", "Receita", "Custo Prestador", "Outros", "Margem R$", "%"];
-    const rows = filtradas.map(l => [
-      l.osNumero || (l.osId ? l.osId.slice(0, 8) : "-"),
+    const headers = ["OS/ALOC", "Data", "Tomador", "Prestador", "Receita", "Custo Prestador", "Impostos/Deduções", "Margem Líquida", "%"];
+    const rows = filtradas.map((l) => [
+      l.osNumero,
       l.data || "-",
-      l.clienteNome || "-",
-      l.prestadorNome || "-",
-      STATUS_LABEL[l.statusMargem] || l.statusMargem,
+      l.tomador,
+      l.prestador,
       l.receita.toFixed(2),
       l.custoPrestador.toFixed(2),
-      l.outrosCustos.toFixed(2),
-      l.margem.toFixed(2),
-      `${l.margemPct.toFixed(2)}%`,
+      l.impostosDeducoes.toFixed(2),
+      l.margemLiquida.toFixed(2),
+      `${l.percentualMargem.toFixed(2)}%`,
     ]);
-    const csv = [headers.join(";"), ...rows.map(r => r.join(";"))].join("\n");
+    const csv = [headers.join(";"), ...rows.map((r) => r.join(";"))].join("\n");
     const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `margem_por_os_${new Date().toISOString().split("T")[0]}.csv`;
+    link.download = `margem_por_os_${ano ?? new Date().getFullYear()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
     toast.success(`${filtradas.length} registros exportados`);
@@ -211,27 +126,27 @@ export default function MargemPorOS() {
     if (filtradas.length === 0) { toast.error("Sem dados para exportar"); return; }
     gerarPDFProfissional({
       titulo: "Relatório de Margem por OS",
-      subtitulo: "Fontes: financeiro_receber / pagamentos_prestadores / financeiro_pagar",
+      subtitulo: "Motor canônico (centavos) — alocacoes_escala + composicao_financeira_os",
       orientacao: "landscape",
-      colunas: ["OS", "Data", "Cliente", "Prestador", "Status", "Receita", "Custo", "Outros", "Margem", "%"],
-      linhas: filtradas.map(l => [
-        l.osNumero || (l.osId ? l.osId.slice(0, 8) : "-"),
+      colunas: ["OS/ALOC", "Data", "Tomador", "Prestador", "Receita", "Custo", "Deduções", "Margem", "%"],
+      linhas: filtradas.map((l) => [
+        l.osNumero,
         fmtData(l.data),
-        l.clienteNome || "-",
-        l.prestadorNome || "-",
-        STATUS_LABEL[l.statusMargem] || l.statusMargem,
+        l.tomador,
+        l.prestador,
         l.receita.toFixed(2),
         l.custoPrestador.toFixed(2),
-        l.outrosCustos.toFixed(2),
-        l.margem.toFixed(2),
-        `${l.margemPct.toFixed(2)}%`,
+        l.impostosDeducoes.toFixed(2),
+        l.margemLiquida.toFixed(2),
+        `${l.percentualMargem.toFixed(2)}%`,
       ]),
-      totais: indicadores ? [
+      totais: [
         { label: "Receita Total:", valor: fmtBRL(indicadores.receitaTotal) },
         { label: "Custo Total:", valor: fmtBRL(indicadores.custoTotal) },
+        { label: "Deduções:", valor: fmtBRL(indicadores.deducoesTotal) },
         { label: "Margem Total:", valor: fmtBRL(indicadores.margemTotal) },
         { label: "Margem Média:", valor: fmtPct(indicadores.margemMediaPct) },
-      ] : [],
+      ],
     });
     toast.success("PDF gerado com sucesso");
   };
@@ -247,18 +162,16 @@ export default function MargemPorOS() {
     filtros.cliente !== "todos" ? filtros.cliente : "",
     filtros.prestador !== "todos" ? filtros.prestador : "",
     filtros.busca,
-    filtros.status !== "todas" ? filtros.status : "",
     filtros.margem !== "todas" ? filtros.margem : "",
-    filtros.statusOs !== "todas" ? filtros.statusOs : "",
   ].filter(Boolean).length;
 
   const KPIS = [
-    { label: "Receita Total", value: fmtBRL(indicadores?.receitaTotal || 0), icon: DollarSign, accent: "bg-emerald-500", color: "text-emerald-500" },
-    { label: "Custo Total", value: fmtBRL(indicadores?.custoTotal || 0), icon: TrendingDown, accent: "bg-rose-500", color: "text-rose-500" },
-    { label: "Margem Total R$", value: fmtBRL(indicadores?.margemTotal || 0), icon: TrendingUp, accent: (indicadores?.margemTotal ?? 0) >= 0 ? "bg-indigo-500" : "bg-red-500", color: (indicadores?.margemTotal ?? 0) >= 0 ? "text-indigo-500" : "text-red-500" },
-    { label: "Margem Média %", value: fmtPct(indicadores?.margemMediaPct || 0), icon: Percent, accent: (indicadores?.margemMediaPct ?? 0) >= 0 ? "bg-green-500" : "bg-red-500", color: (indicadores?.margemMediaPct ?? 0) >= 0 ? "text-green-500" : "text-red-500" },
-    { label: "OS com Margem Negativa", value: indicadores?.osNegativas ?? 0, icon: TrendingDown, accent: "bg-amber-500", color: "text-amber-500" },
-    { label: "Quantidade de OS", value: indicadores?.quantidadeOs ?? 0, icon: FileText, accent: "bg-blue-500", color: "text-blue-500" },
+    { label: "Receita Total", value: fmtBRL(indicadores.receitaTotal), icon: DollarSign, accent: "bg-emerald-500", color: "text-emerald-500" },
+    { label: "Custo Prestador", value: fmtBRL(indicadores.custoTotal), icon: TrendingDown, accent: "bg-rose-500", color: "text-rose-500" },
+    { label: "Impostos/Deduções", value: fmtBRL(indicadores.deducoesTotal), icon: Percent, accent: "bg-amber-500", color: "text-amber-500" },
+    { label: "Margem Líquida Total", value: fmtBRL(indicadores.margemTotal), icon: TrendingUp, accent: (indicadores.margemTotal ?? 0) >= 0 ? "bg-indigo-500" : "bg-red-500", color: (indicadores.margemTotal ?? 0) >= 0 ? "text-indigo-500" : "text-red-500" },
+    { label: "Margem Média %", value: fmtPct(indicadores.margemMediaPct), icon: Percent, accent: (indicadores.margemMediaPct ?? 0) >= 0 ? "bg-green-500" : "bg-red-500", color: (indicadores.margemMediaPct ?? 0) >= 0 ? "text-green-500" : "text-red-500" },
+    { label: "OS/ALOC (negativas)", value: `${indicadores.quantidade} (${indicadores.osNegativas})`, icon: FileText, accent: "bg-blue-500", color: "text-blue-500" },
   ];
 
   if (!podeVerMargem) {
@@ -271,9 +184,11 @@ export default function MargemPorOS() {
         <div>
           <h2 className="text-xl font-bold flex items-center gap-2">
             <TrendingUp className="w-6 h-6 text-primary" />
-            Margem por OS
+            Margem por OS / ALOC
           </h2>
-          <p className="text-sm text-muted-foreground">Rentabilidade por operação (fontes reais: receber / pagamentos de prestadores)</p>
+          <p className="text-sm text-muted-foreground">
+            Rentabilidade real por operação — motor canônico em centavos (cliente × prestador × deduções){ano ? ` · Ano ${ano}` : ""}
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={carregarDados} disabled={loading} className="gap-1.5">
@@ -291,10 +206,9 @@ export default function MargemPorOS() {
         </div>
       </div>
 
-      {/* KPIs */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         {KPIS.map(k => (
-          <Card key={k.label} className="relative overflow-hidden bg-card border-border shadow-sm hover:-translate-y-0.5 transition-transform">
+          <Card key={k.label} className="relative overflow-hidden bg-card border-border shadow-sm">
             <div className={`absolute top-0 left-0 right-0 h-0.5 ${k.accent}`} />
             <CardContent className="p-3">
               <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider leading-tight">{k.label}</p>
@@ -304,15 +218,14 @@ export default function MargemPorOS() {
         ))}
       </div>
 
-      {/* Filtros */}
       {showFiltros && (
         <Card className="bg-muted/30 border-border">
           <CardContent className="p-4">
-            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3 items-end">
+            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 items-end">
               <div className="space-y-1"><Label className="text-xs">Data Inicial</Label><Input type="date" value={filtros.dataInicial} onChange={e => setFiltro("dataInicial", e.target.value)} className="h-9" /></div>
               <div className="space-y-1"><Label className="text-xs">Data Final</Label><Input type="date" value={filtros.dataFinal} onChange={e => setFiltro("dataFinal", e.target.value)} className="h-9" /></div>
               <div className="space-y-1">
-                <Label className="text-xs">Cliente</Label>
+                <Label className="text-xs">Tomador</Label>
                 <Select value={filtros.cliente} onValueChange={v => setFiltro("cliente", v)}>
                   <SelectTrigger className="h-9"><SelectValue placeholder="Todos" /></SelectTrigger>
                   <SelectContent>
@@ -332,18 +245,6 @@ export default function MargemPorOS() {
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Status Margem</Label>
-                <Select value={filtros.status} onValueChange={v => setFiltro("status", v)}>
-                  <SelectTrigger className="h-9"><SelectValue placeholder="Todas" /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="todas">Todas</SelectItem>
-                    <SelectItem value="real">Real</SelectItem>
-                    <SelectItem value="prevista">Prevista</SelectItem>
-                    <SelectItem value="pendente">Pendente</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1">
                 <Label className="text-xs">Margem</Label>
                 <Select value={filtros.margem} onValueChange={v => setFiltro("margem", v)}>
                   <SelectTrigger className="h-9"><SelectValue placeholder="Todas" /></SelectTrigger>
@@ -354,98 +255,148 @@ export default function MargemPorOS() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Status OS</Label>
-                <Select value={filtros.statusOs} onValueChange={v => setFiltro("statusOs", v)}>
-                  <SelectTrigger className="h-9"><SelectValue placeholder="Todas" /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="todas">Todas</SelectItem>
-                    {statusOsList.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Buscar OS / Cliente / Prestador</Label>
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
-                  <Input placeholder="Buscar..." value={filtros.busca} onChange={e => setFiltro("busca", e.target.value)} className="pl-8 h-9" />
-                </div>
-              </div>
+              <div className="space-y-1"><Label className="text-xs">Busca</Label><Input value={filtros.busca} onChange={e => setFiltro("busca", e.target.value)} placeholder="OS/ALOC, tomador..." className="h-9" /></div>
             </div>
-            <div className="flex items-center gap-2 mt-3">
-              <Button size="sm" className="h-9" onClick={() => aplicarFiltros(linhas, filtros)}>Aplicar</Button>
-              <Button size="sm" variant="ghost" className="h-9" onClick={() => setFiltros({ dataInicial: "", dataFinal: "", cliente: "todos", prestador: "todos", busca: "", status: "todas", margem: "todas", statusOs: "todas" })}>Limpar</Button>
-              <p className="text-xs text-muted-foreground ml-auto">{filtradas.length} registros</p>
+            <div className="flex justify-end mt-3">
+              <Button size="sm" variant="ghost" className="h-9" onClick={() => setFiltros({ dataInicial: "", dataFinal: "", cliente: "todos", prestador: "todos", busca: "", margem: "todas" })}>Limpar</Button>
             </div>
           </CardContent>
         </Card>
       )}
 
-      {/* Tabela */}
-      <Card className="shadow-sm overflow-hidden">
-        <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/30">
-                  <TableHead className="text-[11px] font-semibold uppercase pl-4">OS / Romaneio</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase">Data</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase">Cliente</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase">Prestador</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase">Status</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase text-right">Receita</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase text-right">Custo Prest.</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase text-right">Outros</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase text-right">Margem R$</TableHead>
-                  <TableHead className="text-[11px] font-semibold uppercase text-center">% Margem</TableHead>
+      <Card>
+        <CardContent className="p-0 overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>OS / ALOC</TableHead>
+                <TableHead>Data</TableHead>
+                <TableHead>Tomador</TableHead>
+                <TableHead>Prestador</TableHead>
+                <TableHead className="text-right">Receita</TableHead>
+                <TableHead className="text-right">Custo Prestador</TableHead>
+                <TableHead className="text-right">Impostos/Deduções</TableHead>
+                <TableHead className="text-right">Margem Líquida</TableHead>
+                <TableHead className="text-center">%</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loading ? (
+                <TableRow>
+                  <TableCell colSpan={10} className="text-center py-10 text-muted-foreground">Carregando...</TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
-                  <TableRow><TableCell colSpan={10} className="text-center py-12">
-                    <RefreshCw className="w-6 h-6 animate-spin mx-auto text-primary" />
-                    <p className="text-sm text-muted-foreground mt-2">Carregando dados...</p>
-                  </TableCell></TableRow>
-                ) : filtradas.length === 0 ? (
-                  <TableRow><TableCell colSpan={10} className="text-center py-16">
-                    <TrendingUp className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
-                    <p className="text-sm font-semibold text-muted-foreground">Nenhuma OS no período</p>
-                  </TableCell></TableRow>
-                ) : (
-                  filtradas.map((l, i) => (
-                    <TableRow key={l.osId || i} className="hover:bg-muted/20 group">
-                      <TableCell className="pl-4 py-2.5">
-                        <span className="font-mono text-xs font-bold text-primary">{l.osNumero || (l.osId ? l.osId.slice(0, 8) : "-")}</span>
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground py-2.5">{fmtData(l.data)}</TableCell>
-                      <TableCell className="text-xs py-2.5 max-w-[120px] truncate" title={l.clienteNome || ""}>{l.clienteNome || "-"}</TableCell>
-                      <TableCell className="text-xs py-2.5 max-w-[120px] truncate" title={l.prestadorNome || ""}>{l.prestadorNome || "-"}</TableCell>
-                      <TableCell className="py-2.5">
-                        <Badge variant="outline" className={`text-[10px] ${l.statusMargem === "real" ? "bg-emerald-50 text-emerald-700 border-emerald-200" : l.statusMargem === "prevista" ? "bg-amber-50 text-amber-700 border-amber-200" : "bg-gray-100 text-gray-500"}`}>
-                          {STATUS_LABEL[l.statusMargem] || l.statusMargem}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs text-right text-emerald-600 dark:text-emerald-400 font-semibold py-2.5">{fmtBRL(l.receita)}</TableCell>
-                      <TableCell className="text-xs text-right text-rose-500 py-2.5">-{fmtBRL(l.custoPrestador)}</TableCell>
-                      <TableCell className="text-xs text-right text-muted-foreground py-2.5">-{fmtBRL(l.outrosCustos)}</TableCell>
-                      <TableCell className={`text-xs text-right font-bold py-2.5 ${l.margem < 0 ? "text-rose-500" : "text-emerald-600 dark:text-emerald-400"}`}>{fmtBRL(l.margem)}</TableCell>
-                      <TableCell className="text-center py-2.5">
-                        <Badge className={`text-xs font-mono font-bold border-0 ${getMargemBadge(l.margemPct)}`}>{fmtPct(l.margemPct)}</Badge>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+              ) : filtradas.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={10} className="text-center py-10 text-muted-foreground">Nenhuma operação encontrada no período/ano.</TableCell>
+                </TableRow>
+              ) : filtradas.map((l) => (
+                <TableRow key={l.key}>
+                  <TableCell className="font-mono text-xs font-bold text-indigo-700">
+                    {l.osNumero}
+                    {l.identificador.secundario && (
+                      <span className="block text-[9px] text-slate-400">{l.identificador.secundario}</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-xs">{fmtData(l.data)}</TableCell>
+                  <TableCell className="text-xs font-semibold text-slate-800">{l.tomador}</TableCell>
+                  <TableCell className="text-xs">{l.prestador}</TableCell>
+                  <TableCell className="text-xs text-right text-emerald-600 dark:text-emerald-400 font-semibold">{fmtBRL(l.receita)}</TableCell>
+                  <TableCell className="text-xs text-right text-rose-500">-{fmtBRL(l.custoPrestador)}</TableCell>
+                  <TableCell className="text-xs text-right text-amber-600">-{fmtBRL(l.impostosDeducoes)}</TableCell>
+                  <TableCell className={`text-xs text-right font-bold ${l.margemLiquida < 0 ? "text-rose-500" : "text-emerald-600 dark:text-emerald-400"}`}>{fmtBRL(l.margemLiquida)}</TableCell>
+                  <TableCell className="text-center">
+                    <Badge className={`text-xs font-mono font-bold border-0 ${getMargemBadge(l.percentualMargem)}`}>{fmtPct(l.percentualMargem)}</Badge>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button variant="ghost" size="sm" className="h-8 w-8 p-0" title="Ver detalhe da composição" onClick={() => setDetalhe(l)}>
+                      <Eye className="w-4 h-4" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </CardContent>
       </Card>
 
-      <p className="text-[11px] text-muted-foreground">
-        Fonte: receita = financeiro_receber (real) ou valor operacional da OS (prevista);
-        custo = pagamentos_prestadores.valor_liquido (impacto_dre); outros = financeiro_pagar vinculado à OS.
-        Sem dupla contagem.
+      <p className="text-xs text-muted-foreground">
+        Fonte: alocacoes_escala (composição canônica em centavos) + composicao_financeira_os (imposto/seguro explícitos).
+        Custo do prestador inclui adicionais/KM (ex.: Rogerio = R$ 250,00). Margem Líquida = Receita − Custo − Deduções.
       </p>
+
+      <Dialog open={!!detalhe} onOpenChange={(o) => { if (!o) setDetalhe(null); }}>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+          {detalhe && (
+            <>
+              <DialogHeader className="pr-10">
+                <DialogTitle className="text-sm font-bold">Composição da Operação — {detalhe.osNumero}</DialogTitle>
+                <DialogDescription className="text-[11px]">
+                  {detalhe.tomador} · {detalhe.prestador} · {fmtData(detalhe.data)}
+                  {detalhe.identificador.secundario ? ` · ${detalhe.identificador.secundario}` : ""}
+                </DialogDescription>
+              </DialogHeader>
+
+              {detalhe.composicaoDivergente && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+                  <p className="font-bold flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" /> Divergências para conferência</p>
+                  <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                    {detalhe.divergencias.map((d, i) => <li key={i}>{d}</li>)}
+                  </ul>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div className="rounded-lg border p-3 space-y-1">
+                  <p className="font-bold text-emerald-700 mb-2">Receita (Cliente)</p>
+                  <div className="flex justify-between"><span>Frete / Base</span><span>{fmtBRL(detalhe.compReceita.freteBase)}</span></div>
+                  <div className="flex justify-between"><span>KM excedente</span><span>{fmtBRL(detalhe.compReceita.kmExcedente)}</span></div>
+                  <div className="flex justify-between"><span>Pedágio</span><span>{fmtBRL(detalhe.compReceita.pedagio)}</span></div>
+                  <div className="flex justify-between"><span>Ajudante</span><span>{fmtBRL(detalhe.compReceita.ajudante)}</span></div>
+                  <div className="flex justify-between"><span>Diária</span><span>{fmtBRL(detalhe.compReceita.diaria)}</span></div>
+                  <div className="flex justify-between"><span>Saídas adicionais</span><span>{fmtBRL(detalhe.compReceita.saidasAdicionais)}</span></div>
+                  <div className="flex justify-between"><span>Outros adicionais</span><span>{fmtBRL(detalhe.compReceita.outrosAdicionais)}</span></div>
+                  <div className="flex justify-between text-red-600"><span>Descontos</span><span>- {fmtBRL(detalhe.compReceita.descontos)}</span></div>
+                  <Separator />
+                  <div className="flex justify-between font-bold"><span>Total Receita</span><span>{fmtBRL(detalhe.receita)}</span></div>
+                </div>
+
+                <div className="rounded-lg border p-3 space-y-1">
+                  <p className="font-bold text-rose-700 mb-2">Custo Real do Prestador</p>
+                  <div className="flex justify-between"><span>Frete / Base</span><span>{fmtBRL(detalhe.compPrestador.freteBase)}</span></div>
+                  <div className="flex justify-between"><span>KM excedente</span><span>{fmtBRL(detalhe.compPrestador.kmExcedente)}</span></div>
+                  <div className="flex justify-between"><span>Pedágio</span><span>{fmtBRL(detalhe.compPrestador.pedagio)}</span></div>
+                  <div className="flex justify-between"><span>Ajudante</span><span>{fmtBRL(detalhe.compPrestador.ajudante)}</span></div>
+                  <div className="flex justify-between"><span>Diária</span><span>{fmtBRL(detalhe.compPrestador.diaria)}</span></div>
+                  <div className="flex justify-between"><span>Saídas adicionais</span><span>{fmtBRL(detalhe.compPrestador.saidasAdicionais)}</span></div>
+                  <div className="flex justify-between"><span>Combustível/Reembolsos/Outros</span><span>{fmtBRL(detalhe.compPrestador.outrosAdicionais)}</span></div>
+                  <div className="flex justify-between text-red-600"><span>Descontos</span><span>- {fmtBRL(detalhe.compPrestador.descontos)}</span></div>
+                  <Separator />
+                  <div className="flex justify-between font-bold"><span>Total Custo</span><span>{fmtBRL(detalhe.custoPrestador)}</span></div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border p-3 text-xs space-y-1">
+                <p className="font-bold text-amber-700 mb-2">Impostos / Deduções</p>
+                <div className="flex justify-between"><span>Imposto</span><span>{fmtBRL(detalhe.detalheDeducoes.imposto)}</span></div>
+                <div className="flex justify-between"><span>Seguro</span><span>{fmtBRL(detalhe.detalheDeducoes.seguro)}</span></div>
+                <div className="flex justify-between"><span>Outros</span><span>{fmtBRL(detalhe.detalheDeducoes.outros)}</span></div>
+                <div className="flex justify-between font-bold"><span>Total Deduções</span><span>{fmtBRL(detalhe.impostosDeducoes)}</span></div>
+              </div>
+
+              <div className="rounded-lg border bg-slate-50 p-3 text-sm flex items-center justify-between">
+                <span className="font-bold text-slate-700">Margem Líquida</span>
+                <span className={`font-extrabold ${detalhe.margemLiquida < 0 ? "text-rose-600" : "text-emerald-600"}`}>
+                  {fmtBRL(detalhe.margemLiquida)} ({fmtPct(detalhe.percentualMargem)})
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Reconciliação: Receita {fmtBRL(detalhe.receita)} − Custo {fmtBRL(detalhe.custoPrestador)} − Deduções {fmtBRL(detalhe.impostosDeducoes)} = {fmtBRL(detalhe.margemLiquida)}.
+              </p>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

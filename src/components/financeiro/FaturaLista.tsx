@@ -53,7 +53,7 @@ const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
 
 const POR_PAGINA = 15;
 
-export function FaturaLista() {
+export function FaturaLista({ ano }: { ano?: number } = {}) {
   const [faturas, setFaturas] = useState<Fatura[]>([]);
   const [loading, setLoading] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
@@ -110,6 +110,13 @@ export function FaturaLista() {
 
   const filtradas = useMemo(() => {
     let r = faturas;
+    if (ano) {
+      const prefixo = `${ano}-`;
+      r = r.filter((f) => {
+        const data = String(f.data_emissao || f.criado_em || "");
+        return data.startsWith(prefixo);
+      });
+    }
     if (filtroStatus) r = r.filter((f) => f.status === filtroStatus);
     if (filtroCliente) r = r.filter((f) => f.cliente_id === filtroCliente);
     if (filtroNumero) r = r.filter((f) => (f.numero || "").toLowerCase().includes(filtroNumero.toLowerCase()));
@@ -118,7 +125,7 @@ export function FaturaLista() {
     if (filtroRecebimento === "pago") r = r.filter((f) => f.conta_receber_id);
     if (filtroRecebimento === "nao_pago") r = r.filter((f) => !f.conta_receber_id);
     return r;
-  }, [faturas, filtroStatus, filtroCliente, filtroNumero, filtroVencInicio, filtroVencFim, filtroRecebimento]);
+  }, [faturas, filtroStatus, filtroCliente, filtroNumero, filtroVencInicio, filtroVencFim, filtroRecebimento, ano]);
 
   const paginadas = useMemo(() => {
     const inicio = (pagina - 1) * POR_PAGINA;

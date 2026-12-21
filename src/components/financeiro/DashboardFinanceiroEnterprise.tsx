@@ -57,7 +57,7 @@ const KPICard = ({ title, value, subValue, icon: Icon, gradient, iconBg, trend, 
   );
 };
 
-export default function DashboardFinanceiroEnterprise() {
+export default function DashboardFinanceiroEnterprise({ ano }: { ano?: number } = {}) {
   const { podeVerMargem } = usePermissaoFinanceira();
   const [isLoading, setIsLoading] = useState(true);
   const [dadosMesAtual, setDadosMesAtual] = useState<any[]>([]);
@@ -71,56 +71,78 @@ export default function DashboardFinanceiroEnterprise() {
 
   const mesAtual = useMemo(() => {
     const d = new Date();
+    if (ano) return `${ano}-12`;
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  }, []);
+  }, [ano]);
 
   const mesAnterior = useMemo(() => {
     const d = new Date();
+    if (ano) return `${ano - 1}-12`;
     d.setMonth(d.getMonth() - 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  }, []);
+  }, [ano]);
 
   useEffect(() => {
     fetchData();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ano]);
+
+  const anoDeRegistro = (r: Record<string, unknown>, campos: string[]): string => {
+    for (const c of campos) {
+      const v = String(r[c] || "");
+      if (/^\d{4}/.test(v)) return v.slice(0, 4);
+    }
+    return "";
+  };
 
   const fetchData = async () => {
     setIsLoading(true);
     try {
+      let qOsMes = supabase.from("ordens_servico")
+        .select("id, numero, cliente_id, prestador_id, valor_cliente, custo_prestador, pedagio, adicionais, descontos, distancia_km, tipo_operacao, status, data, created_at, margem_liquida, margem_bruta, volumes, peso, status_faturamento")
+        .in("status", ["finalizada", "concluida"]);
+      qOsMes = ano
+        ? qOsMes.gte("data", `${ano}-01-01`).lte("data", `${ano}-12-31`)
+        : qOsMes.gte("data", `${mesAtual}-01`);
+
+      let qOsAnt = supabase.from("ordens_servico")
+        .select("id, valor_cliente, custo_prestador, data")
+        .in("status", ["finalizada", "concluida"]);
+      qOsAnt = ano
+        ? qOsAnt.gte("data", `${ano - 1}-01-01`).lt("data", `${ano}-01-01`)
+        : qOsAnt.gte("data", `${mesAnterior}-01`).lt("data", `${mesAtual}-01`);
+
+      let qOs6 = supabase.from("ordens_servico")
+        .select("id, valor_cliente, custo_prestador, data")
+        .in("status", ["finalizada", "concluida"]);
+      qOs6 = ano
+        ? qOs6.gte("data", `${ano}-01-01`).lte("data", `${ano}-12-31`)
+        : qOs6.gte("data", `${new Date(new Date().getFullYear(), new Date().getMonth() - 5, 1).toISOString().split("T")[0]}`);
+      qOs6 = qOs6.order("data", { ascending: true });
+
       const [
         { data: osMes },
         { data: osAnt },
         { data: os6 },
-        { data: pgr },
-        { data: ppg },
-        { data: rcv },
+        { data: pgrRaw },
+        { data: ppgRaw },
+        { data: rcvRaw },
         { data: cli },
         { data: pre },
       ] = await Promise.all([
-        supabase.from("ordens_servico")
-          .select("id, numero, cliente_id, prestador_id, valor_cliente, custo_prestador, pedagio, adicionais, descontos, distancia_km, tipo_operacao, status, data, created_at, margem_liquida, margem_bruta, volumes, peso, status_faturamento")
-          .in("status", ["finalizada", "concluida"])
-          .gte("data", `${mesAtual}-01`),
-        supabase.from("ordens_servico")
-          .select("id, valor_cliente, custo_prestador, data")
-          .in("status", ["finalizada", "concluida"])
-          .gte("data", `${mesAnterior}-01`)
-          .lt("data", `${mesAtual}-01`),
-        supabase.from("ordens_servico")
-          .select("id, valor_cliente, custo_prestador, data")
-          .in("status", ["finalizada", "concluida"])
-          .gte("data", `${new Date(new Date().getFullYear(), new Date().getMonth() - 5, 1).toISOString().split("T")[0]}`)
-          .order("data", { ascending: true }),
+        qOsMes,
+        qOsAnt,
+        qOs6,
         supabase.from("financeiro_pagar")
-          .select("id, descricao, valor, status, fornecedor_id, prestador, data_vencimento, categoria")
+          .select("id, descricao, valor, status, fornecedor_id, prestador, data_vencimento, categoria, competencia, data_emissao, created_at")
           .eq("is_teste", false)
           .in("status", ["aberto", "a vencer", "a_vencer", "pendente", "vencido"]),
         supabase.from("pagamentos_prestadores")
-          .select("id, prestador_id, prestador_nome, valor_liquido, status_pagamento, data_competencia, origem_lancamento")
+          .select("id, prestador_id, prestador_nome, valor_liquido, status_pagamento, data_competencia, competencia, origem_lancamento")
           .eq("is_teste", false)
           .in("status_pagamento", ["pendente", "agendado", "em_lote"]),
         supabase.from("financeiro_receber")
-          .select("id, cliente_id, cliente, valor, status, data_vencimento, data_pagamento, os_id")
+          .select("id, cliente_id, cliente, valor, status, data_vencimento, data_pagamento, data_emissao, created_at, os_id")
           .eq("is_teste", false)
           // TMS-FIN-PROG-05C.3A — cancelados não inflam recebível/receita ativa
           .not("status", "in", "(cancelado,cancelada)")
@@ -128,6 +150,17 @@ export default function DashboardFinanceiroEnterprise() {
         supabase.from("clientes").select("id, nome_fantasia, razao_social, cnpj"),
         supabase.from("prestadores").select("id, nome_completo, cpf_cnpj"),
       ]);
+
+      const anoStr = ano ? String(ano) : "";
+      const pgr = ano
+        ? ((pgrRaw || []) as Array<Record<string, unknown>>).filter((r) => anoDeRegistro(r, ["competencia", "data_emissao", "created_at", "data_vencimento"]) === anoStr)
+        : pgrRaw;
+      const ppg = ano
+        ? ((ppgRaw || []) as Array<Record<string, unknown>>).filter((r) => anoDeRegistro(r, ["competencia", "data_competencia"]) === anoStr)
+        : ppgRaw;
+      const rcv = ano
+        ? ((rcvRaw || []) as Array<Record<string, unknown>>).filter((r) => anoDeRegistro(r, ["data_emissao", "data_vencimento", "created_at"]) === anoStr)
+        : rcvRaw;
 
       if (osMes) setDadosMesAtual(osMes);
       if (osAnt) setDadosMesAnterior(osAnt);

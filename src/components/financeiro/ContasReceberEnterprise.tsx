@@ -111,7 +111,7 @@ const defaultRecebivel = {
   observacoes: ""
 };
 
-export default function ContasReceberEnterprise() {
+export default function ContasReceberEnterprise({ ano }: { ano?: number } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [recebiveis, setRecebiveis] = useState<Recebivel[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -135,20 +135,22 @@ export default function ContasReceberEnterprise() {
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const PAGE_SIZE = 25;
 
-  // ── Mês / Período ──
+  // ── Mês / Período (respeita o ano selecionado) ──
   const [mesOffset, setMesOffset] = useState(0);
+  useEffect(() => { setMesOffset(0); }, [ano]);
   const mesRef = useMemo(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() + mesOffset);
-    return d;
-  }, [mesOffset]);
+    const agora = new Date();
+    return new Date(ano ?? agora.getFullYear(), agora.getMonth() + mesOffset, 1);
+  }, [mesOffset, ano]);
   const mesAtualStr = useMemo(() => {
+    if (ano && mesOffset === 0) return `Ano ${ano}`;
     return mesRef.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "America/Sao_Paulo" });
-  }, [mesRef]);
+  }, [mesRef, ano, mesOffset]);
   const mesAtualCodigo = useMemo(() => {
     return mesRef.toLocaleDateString("sv-SE", { month: "numeric", year: "numeric", timeZone: "America/Sao_Paulo" }).slice(0, 7);
   }, [mesRef]);
   const periodoMes = useMemo(() => {
+    if (ano && mesOffset === 0) return { inicio: `${ano}-01-01`, fim: `${ano}-12-31` };
     const y = mesRef.getFullYear();
     const m = mesRef.getMonth();
     const inicio = new Date(y, m, 1);
@@ -157,7 +159,7 @@ export default function ContasReceberEnterprise() {
       inicio: inicio.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }),
       fim: fim.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }),
     };
-  }, [mesRef]);
+  }, [mesRef, ano, mesOffset]);
   // TMS-FIN-AR-UX-01 — default: MAIS RECENTE -> MAIS ANTIGO (por created_at).
   const [ordenacao, setOrdenacao] = useState("recente_desc");
 
@@ -199,12 +201,12 @@ export default function ContasReceberEnterprise() {
     fetchClientes();
     buscarContasBancariasConfig().then(setContasBancarias).catch(() => setContasBancarias([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtros.status, filtros.cliente, filtros.categoria, filtros.centroResultado, filtros.dataInicio, filtros.dataFim, filtros.busca, mesOffset]);
+  }, [filtros.status, filtros.cliente, filtros.categoria, filtros.centroResultado, filtros.dataInicio, filtros.dataFim, filtros.busca, mesOffset, ano]);
 
   // TMS-FIN-PROG-05C.3B — volta para a página 1 ao mudar busca/filtro/período/ordenação
   useEffect(() => {
     setPage(1);
-  }, [filtros.status, filtros.cliente, filtros.categoria, filtros.centroResultado, filtros.dataInicio, filtros.dataFim, filtros.busca, mesOffset, ordenacao]);
+  }, [filtros.status, filtros.cliente, filtros.categoria, filtros.centroResultado, filtros.dataInicio, filtros.dataFim, filtros.busca, mesOffset, ordenacao, ano]);
 
   useEffect(() => {
     fetchEscalaFaturamento();

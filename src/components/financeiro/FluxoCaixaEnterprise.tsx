@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { Calendar, Filter, Download, TrendingUp, TrendingDown, DollarSign, ArrowUpRight, ArrowDownRight, RefreshCw } from "lucide-react";
+import { Calendar, Filter, Download, TrendingUp, DollarSign, ArrowUpRight, ArrowDownRight, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,19 +9,26 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
-  ResponsiveContainer, LineChart, Line, AreaChart, Area, ComposedChart
+  ResponsiveContainer, Line, ComposedChart
 } from "recharts";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
-import { calcularFluxo, type FluxoPrevisto, type FluxoBaixa } from "@/services/financeiro/fluxoCaixaService";
+import {
+  calcularFluxo,
+  resolverPeriodoFluxo,
+  type FluxoPrevisto,
+  type FluxoBaixa,
+  type PeriodoFluxoAtalho,
+} from "@/services/financeiro/fluxoCaixaService";
 
 // ============================================================================
-// F0-F — Fluxo de Caixa com dados REAIS (sem tabelas inexistentes).
-//   PREVISTO  → financeiro_receber (entradas) + financeiro_pagar (saídas).
-//   REALIZADO → financeiro_baixas (estornada = false), separado por titulo_tabela.
-// Nunca soma previsto + realizado como se fossem dois fatos distintos:
-// o realizado vem SOMENTE das baixas (não é inferido por status/vencimento).
-// Saldo inicial: sem fonte confiável → exibe "não configurado" (até F0-H).
+// PROMPT 2 — Fluxo de Caixa com dados REAIS e período consistente.
+//   PREVISTO  → financeiro_receber (entradas) + financeiro_pagar (saídas)
+//               pela data de vencimento dentro do período.
+//   REALIZADO → financeiro_baixas (estornada=false) + fallback de títulos
+//               pagos com data_pagamento/data_efetiva_pgto dentro do período
+//               (sem duplicar quando já existe baixa do mesmo título).
+//   FLUXO REALIZADO = entradas realizadas − saídas realizadas (nunca saldo inicial).
 // ============================================================================
 
 const fmtFin = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -37,7 +44,7 @@ interface FluxoItem {
   categoria: string;
   tipo: "entrada" | "saida";
   valor: number;
-  origem: "previsto" | "realizado"; // previsto = título; realizado = baixa
+  origem: "previsto" | "realizado";
   realizado: boolean;
   status?: string | null;
   conta?: string;
@@ -49,44 +56,78 @@ interface SaldoInicial {
   valor: number;
 }
 
-export default function FluxoCaixaEnterprise() {
+function dataISO(v: unknown): string {
+  return String(v || "").slice(0, 10);
+}
+
+function dentroPeriodo(data: string, inicio: string, fim: string): boolean {
+  return !!data && data >= inicio && data <= fim;
+}
+
+const ehCancelado = (s: unknown) =>
+  ["cancelado", "cancelada"].includes(String(s || "").toLowerCase());
+
+const ehPago = (s: unknown) => {
+  const v = String(s || "").toLowerCase();
+  return v === "pago" || v === "recebido" || v === "baixado" || v === "quitado";
+};
+
+export default function FluxoCaixaEnterprise({ ano }: { ano?: number }) {
+  const anoCorrente = new Date().getFullYear();
+  const atalhoInicial: PeriodoFluxoAtalho = ano != null && ano !== anoCorrente ? "ano" : "mes_atual";
+  const rangeInicial = resolverPeriodoFluxo(atalhoInicial, ano);
+
   const [loading, setLoading] = useState(true);
   const [lancamentos, setLancamentos] = useState<FluxoItem[]>([]);
   const [saldoInicial, setSaldoInicial] = useState<SaldoInicial>({ data: "", valor: 0 });
   const [saldoInicialConfigurado, setSaldoInicialConfigurado] = useState(false);
   const [contas, setContas] = useState<string[]>([]);
-  const [periodo, setPeriodo] = useState("30");
+  const [periodoAtalho, setPeriodoAtalho] = useState<PeriodoFluxoAtalho>(atalhoInicial);
   const [categoria, setCategoria] = useState("Todas");
   const [tipo, setTipo] = useState("todos");
   const [status, setStatus] = useState("todos");
   const [conta, setConta] = useState("todas");
   const [view, setView] = useState("grafico");
   const [visualizacao, setVisualizacao] = useState("diario");
-  const [dataInicio, setDataInicio] = useState<string>("");
-  const [dataFim, setDataFim] = useState<string>("");
+  const [dataInicio, setDataInicio] = useState<string>(rangeInicial.inicio);
+  const [dataFim, setDataFim] = useState<string>(rangeInicial.fim);
+
+  // Ano selecionado muda o atalho/intervalo padrão (2027 → ano 2027 zerado).
+  useEffect(() => {
+    const atalho: PeriodoFluxoAtalho = ano != null && ano !== new Date().getFullYear() ? "ano" : "mes_atual";
+    const r = resolverPeriodoFluxo(atalho, ano);
+    setPeriodoAtalho(atalho);
+    setDataInicio(r.inicio);
+    setDataFim(r.fim);
+  }, [ano]);
 
   useEffect(() => {
-    fetchDados();
+    if (dataInicio && dataFim) fetchDados();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [periodo]);
+  }, [dataInicio, dataFim]);
+
+  const aplicarAtalho = (atalho: PeriodoFluxoAtalho) => {
+    setPeriodoAtalho(atalho);
+    if (atalho === "personalizado") return;
+    const r = resolverPeriodoFluxo(atalho, ano);
+    setDataInicio(r.inicio);
+    setDataFim(r.fim);
+  };
 
   const fetchDados = async () => {
     setLoading(true);
     try {
-      const hoje = new Date();
-      const dataInicioPeriodo = new Date(hoje.getTime() - parseInt(periodo) * 24 * 60 * 60 * 1000);
-      const dataFimPeriodo = new Date(hoje.getTime() + parseInt(periodo) * 24 * 60 * 60 * 1000);
-      const ini = dataInicioPeriodo.toISOString().split('T')[0];
-      const fim = dataFimPeriodo.toISOString().split('T')[0];
+      const ini = dataInicio;
+      const fim = dataFim;
 
-      // FIN-MASTER-361 — saldo inicial: soma de todas contas_financeiras ativas
+      // Saldo inicial = soma das contas financeiras ativas
       const { data: contasData } = await supabase
         .from("contas_financeiras")
         .select("id, nome, saldo_inicial, ativa")
         .eq("ativa", true);
 
       if (contasData && contasData.length > 0) {
-        const somaSaldoInicial = contasData.reduce((a, c) => a + (Number(c.saldo_inicial) || 0), 0);
+        const somaSaldoInicial = contasData.reduce((a: number, c: Record<string, unknown>) => a + (Number(c.saldo_inicial) || 0), 0);
         setSaldoInicial({ data: "", valor: somaSaldoInicial });
         setSaldoInicialConfigurado(true);
       } else {
@@ -94,35 +135,34 @@ export default function FluxoCaixaEnterprise() {
         setSaldoInicialConfigurado(false);
       }
 
-      // ── PREVISTO — entradas: títulos a receber (exclui TESTE/HML) ───────────
-      const { data: receberData, error: errRec } = await supabase
-        .from("financeiro_receber")
-        .select("id, fatura, cliente_nome, cliente, valor, data_vencimento, status, categoria")
-        .eq("is_teste", false)
-        .gte("data_vencimento", ini)
-        .lte("data_vencimento", fim);
-      if (errRec) throw errRec;
-
-      // ── PREVISTO — saídas: títulos a pagar (exclui TESTE/HML) ───────────────
-      const { data: pagarData, error: errPag } = await supabase
-        .from("financeiro_pagar")
-        .select("id, documento, fornecedor_nome, prestador, valor, data_vencimento, status, categoria")
-        .eq("is_teste", false)
-        .gte("data_vencimento", ini)
-        .lte("data_vencimento", fim);
-      if (errPag) throw errPag;
-
-      // TMS-FIN-PROG-05C.3A — IDs de títulos TESTE/HML (para não compor o
-      // resultado REALIZADO). As linhas de baixa permanecem no banco (histórico).
-      const [{ data: testRecIds }, { data: testPagIds }] = await Promise.all([
+      // Títulos (base pequena): previstos por vencimento e realizados por data_pagamento
+      const [recRes, pagRes, testRecRes, testPagRes] = await Promise.all([
+        supabase
+          .from("financeiro_receber")
+          .select("id, fatura, cliente_nome, cliente, valor, data_vencimento, vencimento, data_pagamento, data_recebimento, status, categoria, is_teste")
+          .eq("is_teste", false),
+        supabase
+          .from("financeiro_pagar")
+          .select("id, documento, fornecedor_nome, prestador, valor, data_vencimento, vencimento, data_pagamento, data_efetiva_pgto, status, categoria, is_teste")
+          .eq("is_teste", false),
         supabase.from("financeiro_receber").select("id").eq("is_teste", true),
         supabase.from("financeiro_pagar").select("id").eq("is_teste", true),
       ]);
+
+      if (recRes.error) throw recRes.error;
+      if (pagRes.error) throw pagRes.error;
+
+      const receberData = (recRes.data || []) as Array<Record<string, unknown>>;
+      const pagarData = (pagRes.data || []) as Array<Record<string, unknown>>;
+
       const idsTeste = new Set<string>(
-        [...(testRecIds || []), ...(testPagIds || [])].map((x: { id: string }) => x.id)
+        [
+          ...((testRecRes.data || []) as Array<{ id: string }>),
+          ...((testPagRes.data || []) as Array<{ id: string }>),
+        ].map((x) => x.id)
       );
 
-      // ── REALIZADO — baixas reais (estornada = false) ────────────────────────
+      // Baixas reais dentro do período
       const { data: baixasData, error: errBai } = await supabase
         .from("financeiro_baixas")
         .select("id, titulo_tabela, titulo_id, valor_baixado, data_baixa, forma_pagamento, conta_financeira, estornada")
@@ -132,49 +172,53 @@ export default function FluxoCaixaEnterprise() {
       if (errBai) throw errBai;
 
       const items: FluxoItem[] = [];
-      const ehCancelado = (s: string | null | undefined) =>
-        ["cancelado", "cancelada"].includes(String(s || "").toLowerCase());
+      const idsComBaixa = new Set<string>();
 
-      receberData?.forEach((r: any) => {
-        if (ehCancelado(r.status)) return; // cancelado não é receita prevista real
-        const data = (r.data_vencimento || "").split('T')[0];
+      // PREVISTO — entradas (vencimento no período)
+      receberData.forEach((r) => {
+        if (ehCancelado(r.status)) return;
+        const data = dataISO(r.data_vencimento || r.vencimento);
+        if (!dentroPeriodo(data, ini, fim)) return;
         items.push({
-          id: `rec-${r.id}`,
+          id: `rec-${String(r.id)}`,
           data,
-          descricao: `Recebimento ${r.fatura || r.cliente_nome || r.cliente || 'Fat'}`,
-          categoria: r.categoria || "Receita Faturamento",
+          descricao: `Recebimento ${String(r.fatura || r.cliente_nome || r.cliente || "Fat")}`,
+          categoria: String(r.categoria || "Receita Faturamento"),
           tipo: "entrada",
           valor: Number(r.valor) || 0,
           origem: "previsto",
           realizado: false,
-          status: r.status || null,
+          status: (r.status as string | null) || null,
         });
       });
 
-      pagarData?.forEach((p: any) => {
-        if (ehCancelado(p.status)) return; // cancelado não é despesa prevista real
-        const data = (p.data_vencimento || "").split('T')[0];
+      // PREVISTO — saídas (vencimento no período)
+      pagarData.forEach((p) => {
+        if (ehCancelado(p.status)) return;
+        const data = dataISO(p.data_vencimento || p.vencimento);
+        if (!dentroPeriodo(data, ini, fim)) return;
         items.push({
-          id: `pag-${p.id}`,
+          id: `pag-${String(p.id)}`,
           data,
-          descricao: `Pagamento ${p.documento || p.fornecedor_nome || p.prestador || 'Doc'}`,
-          categoria: p.categoria || "Custo Prestador",
+          descricao: `Pagamento ${String(p.documento || p.fornecedor_nome || p.prestador || "Doc")}`,
+          categoria: String(p.categoria || "Custo Prestador"),
           tipo: "saida",
           valor: Number(p.valor) || 0,
           origem: "previsto",
           realizado: false,
-          status: p.status || null,
+          status: (p.status as string | null) || null,
         });
       });
 
-      baixasData?.forEach((b: any) => {
-        // TMS-FIN-PROG-05C.3A — baixa de título TESTE/HML não compõe o resultado
-        // REAL da empresa (a linha de baixa permanece no banco como histórico).
-        if (idsTeste.has(b.titulo_id)) return;
-        const data = b.data_baixa ? b.data_baixa.split('T')[0] : "";
+      // REALIZADO — baixas reais
+      (baixasData || []).forEach((b: Record<string, unknown>) => {
+        const tituloId = String(b.titulo_id || "");
+        if (idsTeste.has(tituloId)) return;
+        const data = dataISO(b.data_baixa);
         const entrada = b.titulo_tabela === "financeiro_receber";
+        idsComBaixa.add(tituloId);
         items.push({
-          id: `bai-${b.id}`,
+          id: `bai-${String(b.id)}`,
           data,
           descricao: entrada ? "Recebimento (baixa)" : "Pagamento (baixa)",
           categoria: entrada ? "Receita Faturamento" : "Custo Prestador",
@@ -183,14 +227,55 @@ export default function FluxoCaixaEnterprise() {
           origem: "realizado",
           realizado: true,
           status: "realizado",
-          conta: b.conta_financeira || undefined,
-          forma: b.forma_pagamento || undefined,
+          conta: (b.conta_financeira as string) || undefined,
+          forma: (b.forma_pagamento as string) || undefined,
+        });
+      });
+
+      // REALIZADO — fallback títulos pagos com data_pagamento (sem baixa correspondente)
+      receberData.forEach((r) => {
+        const id = String(r.id || "");
+        if (!id || idsComBaixa.has(id) || idsTeste.has(id)) return;
+        if (!ehPago(r.status)) return;
+        const data = dataISO(r.data_pagamento || r.data_recebimento);
+        if (!dentroPeriodo(data, ini, fim)) return;
+        idsComBaixa.add(id);
+        items.push({
+          id: `rec-pago-${id}`,
+          data,
+          descricao: `Recebimento ${String(r.fatura || r.cliente_nome || r.cliente || "Fat")}`,
+          categoria: String(r.categoria || "Receita Faturamento"),
+          tipo: "entrada",
+          valor: Number(r.valor) || 0,
+          origem: "realizado",
+          realizado: true,
+          status: "realizado",
+        });
+      });
+
+      pagarData.forEach((p) => {
+        const id = String(p.id || "");
+        if (!id || idsComBaixa.has(id) || idsTeste.has(id)) return;
+        if (!ehPago(p.status)) return;
+        const data = dataISO(p.data_pagamento || p.data_efetiva_pgto);
+        if (!dentroPeriodo(data, ini, fim)) return;
+        idsComBaixa.add(id);
+        items.push({
+          id: `pag-pago-${id}`,
+          data,
+          descricao: `Pagamento ${String(p.documento || p.fornecedor_nome || p.prestador || "Doc")}`,
+          categoria: String(p.categoria || "Custo Prestador"),
+          tipo: "saida",
+          valor: Number(p.valor) || 0,
+          origem: "realizado",
+          realizado: true,
+          status: "realizado",
         });
       });
 
       setLancamentos(items);
-      setContas(Array.from(new Set(items.map(i => i.conta).filter((c): c is string => !!c))));
-    } catch (error: any) {
+      setContas(Array.from(new Set(items.map((i) => i.conta).filter((c): c is string => !!c))));
+    } catch (error: unknown) {
       console.error("Erro ao buscar dados do fluxo de caixa:", error);
       toast.error("Erro ao carregar dados do fluxo de caixa");
       setLancamentos([]);
@@ -199,27 +284,20 @@ export default function FluxoCaixaEnterprise() {
     }
   };
 
-  // ── Projeção diária = PREVISTO somente (títulos) — realizado vem das baixas ──
+  // Projeção = PREVISTO do período selecionado
   const dadosAgrupados = useMemo(() => {
-    const inicioCustomizado = dataInicio ? new Date(dataInicio) : new Date(Date.now() - parseInt(periodo) * 24 * 60 * 60 * 1000);
-    const fimCustomizado = dataFim ? new Date(dataFim) : new Date(Date.now() + parseInt(periodo) * 24 * 60 * 60 * 1000);
+    let filtered = lancamentos.filter(
+      (l) => l.origem === "previsto" && !l.realizado && dentroPeriodo(l.data, dataInicio, dataFim)
+    );
 
-    let filtered = lancamentos.filter(l => l.origem === "previsto" && !l.realizado);
-
-    filtered = filtered.filter(l => {
-      const dataLanc = new Date(l.data);
-      return dataLanc >= inicioCustomizado && dataLanc <= fimCustomizado;
-    });
-
-    if (categoria !== "Todas") filtered = filtered.filter(l => l.categoria === categoria);
-    if (tipo !== "todos") filtered = filtered.filter(l => l.tipo === tipo);
+    if (categoria !== "Todas") filtered = filtered.filter((l) => l.categoria === categoria);
+    if (tipo !== "todos") filtered = filtered.filter((l) => l.tipo === tipo);
     if (conta !== "todas") {
-      filtered = filtered.filter(l => l.conta === conta || (!l.conta && conta === "Sem conta definida"));
+      filtered = filtered.filter((l) => l.conta === conta || (!l.conta && conta === "Sem conta definida"));
     }
 
     const agrupado: Record<string, { entrada: number; saida: number }> = {};
-
-    filtered.forEach(l => {
+    filtered.forEach((l) => {
       const dataKey = l.data;
       if (!agrupado[dataKey]) agrupado[dataKey] = { entrada: 0, saida: 0 };
       if (l.tipo === "entrada") agrupado[dataKey].entrada += l.valor;
@@ -230,24 +308,24 @@ export default function FluxoCaixaEnterprise() {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([data, valores], index, arr) => {
         const saldoAnterior = index > 0
-          ? arr.slice(0, index).reduce((acc, [, v]) => acc + v.entrada - v.saida, saldoInicial.valor)
+          ? Math.round((arr.slice(0, index).reduce((acc, [, v]) => acc + v.entrada - v.saida, saldoInicial.valor)) * 100) / 100
           : saldoInicial.valor;
 
         return {
           data,
-          dia: new Date(data).getDate().toString().padStart(2, '0'),
-          entrada: valores.entrada,
-          saida: valores.saida,
-          saldo: valores.entrada - valores.saida,
-          saldoAcumulado: saldoAnterior + valores.entrada - valores.saida,
-          realizado: false, // projeção: previsto, jamais inferido por status/data
+          dia: data.slice(8, 10),
+          entrada: Math.round(valores.entrada * 100) / 100,
+          saida: Math.round(valores.saida * 100) / 100,
+          saldo: Math.round((valores.entrada - valores.saida) * 100) / 100,
+          saldoAcumulado: Math.round((saldoAnterior + valores.entrada - valores.saida) * 100) / 100,
+          realizado: false,
         };
       });
-  }, [lancamentos, periodo, categoria, tipo, conta, dataInicio, dataFim, saldoInicial]);
+  }, [lancamentos, categoria, tipo, conta, dataInicio, dataFim, saldoInicial]);
 
   const dadosProcessados = useMemo(() => {
     if (visualizacao === "semanal") {
-      const semanas: any[] = [];
+      const semanas: Array<Record<string, unknown>> = [];
       for (let i = 0; i < dadosAgrupados.length; i += 7) {
         const semana = dadosAgrupados.slice(i, i + 7);
         if (semana.length > 0) {
@@ -264,7 +342,7 @@ export default function FluxoCaixaEnterprise() {
       return semanas;
     }
     if (visualizacao === "quinzenal") {
-      const qz: any[] = [];
+      const qz: Array<Record<string, unknown>> = [];
       for (let i = 0; i < dadosAgrupados.length; i += 15) {
         const quinzenal = dadosAgrupados.slice(i, i + 15);
         if (quinzenal.length > 0) {
@@ -281,15 +359,13 @@ export default function FluxoCaixaEnterprise() {
       return qz;
     }
     if (visualizacao === "mensal") {
-      const meses: any[] = [];
+      const meses: Array<Record<string, unknown>> = [];
       const mesesAgrupados: Record<string, typeof dadosAgrupados> = {};
-
-      dadosAgrupados.forEach(d => {
+      dadosAgrupados.forEach((d) => {
         const mes = d.data.substring(0, 7);
         if (!mesesAgrupados[mes]) mesesAgrupados[mes] = [];
         mesesAgrupados[mes].push(d);
       });
-
       Object.entries(mesesAgrupados).forEach(([mes, dias]) => {
         meses.push({
           dia: mes,
@@ -305,16 +381,12 @@ export default function FluxoCaixaEnterprise() {
     return dadosAgrupados;
   }, [dadosAgrupados, visualizacao]);
 
-  // ── Indicadores (fonte única: fluxoCaixaService — previsto × realizado) ─────
-  const iniFluxo = dataInicio ? new Date(dataInicio) : new Date(Date.now() - parseInt(periodo) * 24 * 60 * 60 * 1000);
-  const fimFluxo = dataFim ? new Date(dataFim) : new Date(Date.now() + parseInt(periodo) * 24 * 60 * 60 * 1000);
-
   const previstosFiltrados: FluxoPrevisto[] = lancamentos
     .filter(l => l.origem === "previsto" && !l.realizado
       && (tipo === "todos" || l.tipo === tipo)
       && (categoria === "Todas" || l.categoria === categoria)
       && (conta === "todas" || l.conta === conta || (conta === "Sem conta definida" && !l.conta))
-      && new Date(l.data) >= iniFluxo && new Date(l.data) <= fimFluxo)
+      && dentroPeriodo(l.data, dataInicio, dataFim))
     .map(l => ({ tipo: l.tipo, valor: l.valor }));
 
   const baixasFiltradas: FluxoBaixa[] = lancamentos
@@ -322,7 +394,7 @@ export default function FluxoCaixaEnterprise() {
       && (tipo === "todos" || l.tipo === tipo)
       && (categoria === "Todas" || l.categoria === categoria)
       && (conta === "todas" || l.conta === conta || (conta === "Sem conta definida" && !l.conta))
-      && new Date(l.data) >= iniFluxo && new Date(l.data) <= fimFluxo)
+      && dentroPeriodo(l.data, dataInicio, dataFim))
     .map(l => ({
       titulo_tabela: (l.tipo === "entrada" ? "financeiro_receber" : "financeiro_pagar") as FluxoBaixa["titulo_tabela"],
       valor_baixado: l.valor,
@@ -338,10 +410,11 @@ export default function FluxoCaixaEnterprise() {
 
   const saldoAtual = saldoInicial.valor + totalEntradasPrevistas - totalSaidasPrevistas;
   const saldoAcumuladoFinal = dadosProcessados.length > 0
-    ? dadosProcessados[dadosProcessados.length - 1].saldoAcumulado
+    ? Number(dadosProcessados[dadosProcessados.length - 1].saldoAcumulado)
     : saldoInicial.valor;
 
   const filteredLancamentos = lancamentos.filter(l => {
+    if (!dentroPeriodo(l.data, dataInicio, dataFim)) return false;
     if (categoria !== "Todas" && l.categoria !== categoria) return false;
     if (tipo !== "todos" && l.tipo !== tipo) return false;
     if (status === "realizado" && !l.realizado) return false;
@@ -352,6 +425,7 @@ export default function FluxoCaixaEnterprise() {
 
   const entradaColor = "#16a34a";
   const saidaColor = "#dc2626";
+  const anoExibicao = ano ?? anoCorrente;
 
   return (
     <div className="space-y-6">
@@ -361,11 +435,13 @@ export default function FluxoCaixaEnterprise() {
             <TrendingUp className="w-6 h-6 text-primary" />
             Fluxo de Caixa Enterprise
           </h2>
-          <p className="text-sm text-muted-foreground">Previsto (títulos) × Realizado (baixas)</p>
+          <p className="text-sm text-muted-foreground">
+            Previsto (títulos por vencimento) × Realizado (baixas / data de pagamento)
+          </p>
         </div>
         <div className="flex gap-2 items-center">
           <Button variant="outline" size="sm" onClick={fetchDados} disabled={loading} className="gap-1">
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
             Atualizar
           </Button>
           <Select value={visualizacao} onValueChange={setVisualizacao}>
@@ -379,25 +455,25 @@ export default function FluxoCaixaEnterprise() {
               <SelectItem value="mensal">Mensal</SelectItem>
             </SelectContent>
           </Select>
-          <Select value={periodo} onValueChange={setPeriodo}>
-            <SelectTrigger className="w-[160px]">
+          <Select value={periodoAtalho} onValueChange={(v) => aplicarAtalho(v as PeriodoFluxoAtalho)}>
+            <SelectTrigger className="w-[220px]">
               <SelectValue placeholder="Período" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="15">Próximos 15 dias</SelectItem>
-              <SelectItem value="30">Próximos 30 dias</SelectItem>
-              <SelectItem value="60">Próximos 60 dias</SelectItem>
-              <SelectItem value="90">Próximos 90 dias</SelectItem>
+              <SelectItem value="mes_atual">Este mês (mês vigente completo)</SelectItem>
+              <SelectItem value="proximos_30">Próximos 30 dias</SelectItem>
+              <SelectItem value="ano">Ano selecionado ({anoExibicao})</SelectItem>
+              <SelectItem value="personalizado">Personalizado</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant="outline" className="gap-1">
+          <Button variant="outline" className="gap-1" disabled title="Exportação em desenvolvimento">
             <Download className="w-4 h-4" />
             Exportar
           </Button>
         </div>
       </div>
 
-      {/* Filtros por período personalizado */}
+      {/* Filtros por período personalizado (sincronizados com o atalho) */}
       <Card className="bg-muted/30">
         <CardContent className="p-4">
           <div className="flex flex-wrap gap-4 items-center">
@@ -406,14 +482,14 @@ export default function FluxoCaixaEnterprise() {
               <Input
                 type="date"
                 value={dataInicio}
-                onChange={(e) => setDataInicio(e.target.value)}
+                onChange={(e) => { setPeriodoAtalho("personalizado"); setDataInicio(e.target.value); }}
                 className="w-[150px]"
               />
               <span className="text-muted-foreground">até</span>
               <Input
                 type="date"
                 value={dataFim}
-                onChange={(e) => setDataFim(e.target.value)}
+                onChange={(e) => { setPeriodoAtalho("personalizado"); setDataFim(e.target.value); }}
                 className="w-[150px]"
               />
             </div>
@@ -451,7 +527,7 @@ export default function FluxoCaixaEnterprise() {
                   <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">{k.label}</p>
                   <p className={`text-lg font-extrabold mt-1 ${k.color}`}>{k.value}</p>
                 </div>
-                <div className={`p-2 rounded-xl bg-muted/40`}><k.icon className={`w-5 h-5 ${k.color}`} /></div>
+                <div className="p-2 rounded-xl bg-muted/40"><k.icon className={`w-5 h-5 ${k.color}`} /></div>
               </div>
             </CardContent>
           </Card>
@@ -459,7 +535,7 @@ export default function FluxoCaixaEnterprise() {
       </div>
       {!saldoInicialConfigurado && (
         <p className="text-[11px] text-muted-foreground -mt-3">
-          Saldo inicial não configurado — depende de Contas &amp; Caixas (F0-H). Totais de saldo exibem "—".
+          Saldo inicial não configurado — depende de Contas &amp; Caixas. Totais de saldo exibem "—".
         </p>
       )}
 
@@ -481,7 +557,7 @@ export default function FluxoCaixaEnterprise() {
             <div className="p-4 rounded-lg bg-muted/30 border border-border/40">
               <p className="text-xs font-semibold text-blue-500 uppercase tracking-wide">Fluxo Realizado</p>
               <p className="text-lg font-extrabold text-foreground mt-1">
-                {saldoInicialConfigurado ? fmtFin(saldoInicial.valor + fluxoRealizado) : fmtFin(fluxoRealizado)}
+                {fmtFin(fluxoRealizado)}
               </p>
             </div>
           </div>
@@ -542,7 +618,7 @@ export default function FluxoCaixaEnterprise() {
                   <ComposedChart data={dadosProcessados}>
                     <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                     <XAxis dataKey="dia" tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
-                    <YAxis tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} tickFormatter={(v) => `R$ ${(v/1000).toFixed(0)}k`} />
+                    <YAxis tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} tickFormatter={(v) => `R$ ${(v / 1000).toFixed(0)}k`} />
                     <Tooltip
                       formatter={(value: number) => fmtFin(value)}
                       contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "hsl(var(--border))", color: "hsl(var(--foreground))", borderRadius: '8px', fontSize: '12px' }}
@@ -574,9 +650,9 @@ export default function FluxoCaixaEnterprise() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredLancamentos.slice(0, 20).map((l) => (
+                    {filteredLancamentos.slice(0, 100).map((l) => (
                       <TableRow key={l.id} className={l.realizado ? "" : "opacity-60"}>
-                        <TableCell className="text-xs">{l.data ? new Date(l.data).toLocaleDateString("pt-BR") : "—"}</TableCell>
+                        <TableCell className="text-xs">{l.data ? new Date(l.data + "T12:00:00").toLocaleDateString("pt-BR") : "—"}</TableCell>
                         <TableCell className="text-sm font-medium">{l.descricao}</TableCell>
                         <TableCell>
                           <Badge variant="outline" className="text-xs">{l.categoria}</Badge>
@@ -615,7 +691,7 @@ export default function FluxoCaixaEnterprise() {
             <CardHeader className="py-3">
               <CardTitle className="text-sm font-semibold flex items-center gap-2">
                 <Calendar className="w-4 h-4" />
-                Projeção {visualizacao === 'diario' ? 'Diária' : visualizacao === 'semanal' ? 'Semanal' : visualizacao === 'quinzenal' ? 'Quinzenal' : 'Mensal'} ({periodo} dias) — previsto
+                Projeção {visualizacao === 'diario' ? 'Diária' : visualizacao === 'semanal' ? 'Semanal' : visualizacao === 'quinzenal' ? 'Quinzenal' : 'Mensal'} ({dataInicio} a {dataFim}) — previsto
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
@@ -631,14 +707,14 @@ export default function FluxoCaixaEnterprise() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {dadosProcessados.slice(0, 20).map((d, i) => (
+                  {dadosProcessados.slice(0, 100).map((d, i) => (
                     <TableRow key={i}>
-                      <TableCell className="text-xs">{d.dia}</TableCell>
-                      <TableCell className="text-xs text-green-600 font-mono">{fmtFin(d.entrada)}</TableCell>
-                      <TableCell className="text-xs text-red-600 font-mono">{fmtFin(d.saida)}</TableCell>
-                      <TableCell className="text-xs font-mono font-medium">{fmtFin(d.entrada - d.saida)}</TableCell>
+                      <TableCell className="text-xs">{String(d.dia)}</TableCell>
+                      <TableCell className="text-xs text-green-600 font-mono">{fmtFin(Number(d.entrada) || 0)}</TableCell>
+                      <TableCell className="text-xs text-red-600 font-mono">{fmtFin(Number(d.saida) || 0)}</TableCell>
+                      <TableCell className="text-xs font-mono font-medium">{fmtFin((Number(d.entrada) || 0) - (Number(d.saida) || 0))}</TableCell>
                       <TableCell className="text-xs font-mono font-bold">
-                        {saldoInicialConfigurado ? fmtFin(d.saldoAcumulado) : "—"}
+                        {saldoInicialConfigurado ? fmtFin(Number(d.saldoAcumulado) || 0) : "—"}
                       </TableCell>
                       <TableCell>
                         <div className="w-3 h-3 rounded-full border-2 border-yellow-500" title="Previsto" />

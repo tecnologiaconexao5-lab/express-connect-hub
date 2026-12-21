@@ -16,6 +16,11 @@ import {
   carregarConfiguracaoSistemaSource,
   salvarConfiguracaoSistema,
 } from "@/services/configuracoesService";
+import {
+  CONTAS_BANCARIAS_EMPRESA,
+  CONTA_BANCARIA_EMPRESA_PADRAO,
+  normalizarContaBancariaEmpresaId,
+} from "./contasBancariasEmpresa";
 
 // ── Dados financeiros da empresa ──────────────────────────────────────────────
 export interface ConfigFinanceiraEmpresa {
@@ -41,7 +46,13 @@ export interface ConfigFinanceiraEmpresa {
   pix: string;
   beneficiario: string;
   beneficiarioCnpj: string;
+  /** Conta bancária padrão para faturamento: Efí Empresas (364) | BTG Pactual. */
+  contaBancariaPadrao?: string;
+  /** RNTRC opcional (pode ser omitido). */
+  rntrc?: string;
 }
+
+const PRESET_EFI = CONTAS_BANCARIAS_EMPRESA.efi_empresas_364;
 
 export const CONFIG_FINANCEIRA_EMPRESA_DEFAULT: ConfigFinanceiraEmpresa = {
   razaoSocial: "",
@@ -57,22 +68,44 @@ export const CONFIG_FINANCEIRA_EMPRESA_DEFAULT: ConfigFinanceiraEmpresa = {
   emailFinanceiro: "financeiro@conexaoexpress.com.br",
   logoClaro: "/logos/logo-conexao-branco.png",
   logoColorido: "/logos/logo-conexao-colorido.png",
-  banco: "",
-  codigoBanco: "",
-  agencia: "",
-  conta: "",
-  digito: "",
-  tipoConta: "Conta Corrente",
-  pix: "",
-  beneficiario: "",
+  banco: PRESET_EFI.banco,
+  codigoBanco: PRESET_EFI.codigoBanco,
+  agencia: PRESET_EFI.agencia,
+  conta: PRESET_EFI.conta,
+  digito: PRESET_EFI.digito,
+  tipoConta: PRESET_EFI.tipoConta,
+  pix: PRESET_EFI.pix,
+  beneficiario: PRESET_EFI.favorecido,
   beneficiarioCnpj: "",
+  contaBancariaPadrao: CONTA_BANCARIA_EMPRESA_PADRAO,
+  rntrc: "",
 };
+
+function normalizarConfigFinanceiraEmpresa(val: Record<string, unknown>): ConfigFinanceiraEmpresa {
+  const base = { ...CONFIG_FINANCEIRA_EMPRESA_DEFAULT, ...val } as ConfigFinanceiraEmpresa;
+  const contaId = normalizarContaBancariaEmpresaId(base.contaBancariaPadrao);
+  const preset = CONTAS_BANCARIAS_EMPRESA[contaId];
+  // Preserva os campos salvos; apenas preenche vazios com o preset selecionado.
+  return {
+    ...base,
+    contaBancariaPadrao: contaId,
+    banco: base.banco || preset.banco,
+    codigoBanco: base.codigoBanco || preset.codigoBanco,
+    agencia: base.agencia || preset.agencia,
+    conta: base.conta || preset.conta,
+    digito: base.digito || preset.digito,
+    tipoConta: base.tipoConta || preset.tipoConta,
+    pix: base.pix || preset.pix,
+    beneficiario: base.beneficiario || preset.favorecido,
+    rntrc: base.rntrc || preset.rntrc || "",
+  };
+}
 
 export async function buscarConfigFinanceiraEmpresa(): Promise<ConfigFinanceiraEmpresa> {
   try {
     const val = await carregarConfiguracaoSistema("config_financeira_empresa");
     if (val && typeof val === "object") {
-      return { ...CONFIG_FINANCEIRA_EMPRESA_DEFAULT, ...(val as Record<string, unknown>) } as ConfigFinanceiraEmpresa;
+      return normalizarConfigFinanceiraEmpresa(val as Record<string, unknown>);
     }
   } catch {
     // fallback abaixo
@@ -86,7 +119,7 @@ export async function buscarConfigFonte(): Promise<{ empresa: ConfigFinanceiraEm
     const val = result.value;
     if (val && typeof val === "object") {
       return {
-        empresa: { ...CONFIG_FINANCEIRA_EMPRESA_DEFAULT, ...(val as Record<string, unknown>) } as ConfigFinanceiraEmpresa,
+        empresa: normalizarConfigFinanceiraEmpresa(val as Record<string, unknown>),
         fonte: result.source,
       };
     }

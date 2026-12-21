@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { DollarSign, Download, UploadCloud, PieChart, MoreHorizontal, FileText, Target, ShieldCheck, ArrowRightLeft, Plus, Search, LayoutDashboard, Calculator, BookOpen, Landmark, Users, Package, Clock, Receipt, TrendingUpIcon, FileCheck, FileX, Check, X, Eye, Edit, Trash2, AlertCircle, Sparkles, MoreVertical, Gauge, ListChecks, CircleCheck, HandCoins, UserX, Wallet, ArrowLeftRight, Banknote, ChartNoAxesCombined, FileChartColumn, ReceiptText, Settings, SlidersHorizontal, Layers } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -25,7 +24,6 @@ import Inadimplencia from "@/components/financeiro/Inadimplencia";
 import ConciliacaoAvancada from "@/components/financeiro/ConciliacaoAvancada";
 import MargemOperacional from "@/components/financeiro/MargemOperacional";
 import MargemPorOS from "@/components/financeiro/MargemPorOS";
-import DateRangePicker from "@/components/ui/DateRangePicker";
 import ContasBancarias from "@/components/financeiro/ContasBancarias";
 import ReciboRapido from "@/components/financeiro/ReciboRapido";
 import ContasReceberEnterprise from "@/components/financeiro/ContasReceberEnterprise";
@@ -101,10 +99,23 @@ const categoriasPagar = [
 export default function Financeiro() {
   const [searchParams, setSearchParams] = useSearchParams();
   const currentTab = searchParams.get("tab") || "receber";
-  const [subTabRentabilidade, setSubTabRentabilidade] = useState("por-os");
-  const [dateRange, setDateRange] = useState<{from: Date | undefined; to: Date | undefined}>({ from: undefined, to: undefined });
 
-  const handleTabChange = (val: string) => setSearchParams({ tab: val });
+  // PROMPT 2 — filtro de ano global do módulo Financeiro (2026/2027/...).
+  const anoAtual = new Date().getFullYear();
+  const anoParam = Number(searchParams.get("ano"));
+  const anoSelecionado = Number.isFinite(anoParam) && anoParam > 0 ? anoParam : anoAtual;
+  const anosDisponiveis = Array.from(new Set([
+    anoAtual - 2, anoAtual - 1, anoAtual, anoAtual + 1, anoAtual + 2, 2026, 2027,
+  ])).sort((a, b) => a - b);
+
+  const irParaTab = (tab: string, ano = anoSelecionado) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", tab);
+    next.set("ano", String(ano));
+    setSearchParams(next);
+  };
+  const handleTabChange = (val: string) => irParaTab(val);
+  const handleAnoChange = (val: string) => irParaTab(currentTab, Number(val));
 
   // TMS-LAYOUT-02 — categoria ativa derivada automaticamente da aba atual
   // (a rota já identifica a aba → não exige cliques extras).
@@ -114,7 +125,7 @@ export default function Financeiro() {
   // grupo; caso contrário seleciona a função padrão (primeira) do grupo.
   const handleCategoriaClick = (grupo: FinanceiroNavGrupo) => {
     if (grupo.itens.some((i) => i.valor === currentTab)) return;
-    setSearchParams({ tab: funcaoPadraoDoGrupo(grupo) });
+    irParaTab(funcaoPadraoDoGrupo(grupo));
   };
 
   const StatCard = ({ title, value, sub, icon: Icon, gradient, iconBg }: any) => (
@@ -140,7 +151,20 @@ export default function Financeiro() {
           </h1>
           <p className="text-muted-foreground">Visão geral e controle do dinheiro do Hub.</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-center">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Ano</span>
+            <Select value={String(anoSelecionado)} onValueChange={handleAnoChange}>
+              <SelectTrigger className="h-9 w-[110px]">
+                <SelectValue placeholder="Ano" />
+              </SelectTrigger>
+              <SelectContent>
+                {anosDisponiveis.map((a) => (
+                  <SelectItem key={a} value={String(a)}>{a}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
       </div>
 
@@ -194,17 +218,17 @@ export default function Financeiro() {
 
         {/* --- DASHBOARD FINANCEIRO ENTERPRISE --- */}
         <TabsContent value="dashboard" className="pt-4">
-          <DashboardFinanceiroEnterprise />
+          <DashboardFinanceiroEnterprise ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- CONFERENCIA FINANCEIRA (Operações Finalizadas) --- */}
         <TabsContent value="conferencia" className="pt-4">
-          <ConferenciaFinanceira />
+          <ConferenciaFinanceira ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- FATURAS (Estrutura oficial Fase 2A/2B) --- */}
         <TabsContent value="faturas" className="pt-4">
-          <FaturaLista />
+          <FaturaLista ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- CONFIGURAÇÕES FINANCEIRAS DA CONEXÃO (A31) --- */}
@@ -219,17 +243,17 @@ export default function Financeiro() {
 
         {/* --- CONTAS A RECEBER --- */}
         <TabsContent value="receber" className="pt-4">
-           <ContasReceberEnterprise />
+           <ContasReceberEnterprise ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- CONTAS A PAGAR --- */}
         <TabsContent value="pagar" className="pt-4">
-           <ContasPagar />
+           <ContasPagar ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- PAGAMENTO DE PRESTADORES --- */}
         <TabsContent value="pagamento-prestadores" className="pt-4">
-           <PagamentoPrestadores />
+           <PagamentoPrestadores ano={anoSelecionado} />
         </TabsContent>
 
         <TabsContent value="vale-combustivel" className="pt-4">
@@ -247,12 +271,12 @@ export default function Financeiro() {
 
         {/* --- FLUXO DE CAIXA ENTERPRISE --- */}
         <TabsContent value="fluxo" className="pt-4">
-          <FluxoCaixaEnterprise />
+          <FluxoCaixaEnterprise ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- DRE GERENCIAL --- */}
         <TabsContent value="dre" className="pt-4">
-          <DREGerencial />
+          <DREGerencial ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- PLANO DE CONTAS --- */}
@@ -261,12 +285,12 @@ export default function Financeiro() {
         </TabsContent>
          {/* --- MARGEM POR OS --- */}
         <TabsContent value="margem-os" className="pt-4">
-           <MargemPorOS />
+           <MargemPorOS ano={anoSelecionado} />
         </TabsContent>
 
-        {/* --- DRE --- / substituido por Margem */}
+        {/* --- Margem (legado) unificada à Margem por OS canônica --- */}
         <TabsContent value="margem" className="pt-4">
-           <MargemOperacional />
+           <MargemOperacional ano={anoSelecionado} />
         </TabsContent>
 
         {/* --- SEGUROS --- */}
@@ -306,44 +330,9 @@ export default function Financeiro() {
             <ReciboRapido />
          </TabsContent>
 
-         {/* --- RENTABILIDADE --- */}
+         {/* --- RENTABILIDADE (unificada com Gestão > Margem por OS) --- */}
          <TabsContent value="rentabilidade" className="space-y-4 pt-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-bold flex items-center gap-2">
-                  <TrendingUpIcon className="w-6 h-6 text-primary" />
-                  Rentabilidade
-                </h2>
-                <p className="text-sm text-muted-foreground">Análise de margem e lucratividade</p>
-              </div>
-               <div className="flex gap-2">
-                 <DateRangePicker value={dateRange} onChange={setDateRange} />
-                  <Button variant="outline" disabled title="Exportacao em desenvolvimento"><Download className="w-4 h-4 mr-2" />Exportar PDF</Button>
-                  <Button variant="outline" disabled title="Exportacao em desenvolvimento"><FileCheck className="w-4 h-4 mr-2" />Exportar Excel</Button>
-               </div>
-            </div>
-
-            <Tabs value={subTabRentabilidade} onValueChange={setSubTabRentabilidade}>
-              <TabsList>
-                <TabsTrigger value="por-os">Por OS</TabsTrigger>
-              </TabsList>
-
-               <TabsContent value="por-os" className="space-y-4 mt-4">
-                 <Card>
-                   <CardHeader className="py-3">
-                     <CardTitle className="text-sm">Margem por Ordem de Serviço</CardTitle>
-                     <CardDescription>Acesse a tab <strong>Margem por OS</strong> no menu principal para dados reais.</CardDescription>
-                   </CardHeader>
-                   <CardContent>
-                     <div className="text-center py-12 text-muted-foreground">
-                       <TrendingUpIcon className="w-12 h-12 mx-auto mb-4 opacity-30" />
-                       <p className="font-medium">Dados demonstrativos removidos</p>
-                       <p className="text-sm mt-1">A rentabilidade real está disponível em <strong>Margem por OS</strong> com dados do Supabase.</p>
-                     </div>
-                   </CardContent>
-                 </Card>
-               </TabsContent>
-               </Tabs>
+           <MargemPorOS ano={anoSelecionado} />
          </TabsContent>
 
         {/* --- RELATÓRIOS FINANCEIROS --- */}

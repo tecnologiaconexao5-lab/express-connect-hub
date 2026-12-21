@@ -15,6 +15,10 @@ import { MargemGate } from "@/components/auth/MargemGate";
 import {
   calcularDRE,
   periodoParaDatas,
+  competenciaReceber,
+  competenciaPagar,
+  competenciaPrestador,
+  dentroJanelaCompetencia,
   type PeriodoDre,
   type DreReceita,
   type DreCustoPrestador,
@@ -54,10 +58,13 @@ const periodos: { value: PeriodoDre; label: string }[] = [
   { value: "personalizado", label: "Personalizado" },
 ];
 
-export default function DREGerencial() {
+export default function DREGerencial({ ano }: { ano?: number }) {
   const { podeVerMargem } = usePermissaoFinanceira();
   const hoje = new Date();
-  const mesAtual = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}`;
+  const mesAtual = useMemo(() => {
+    const y = ano ?? new Date().getFullYear();
+    return `${y}-${String(new Date().getMonth() + 1).padStart(2, "0")}`;
+  }, [ano]);
   const [loading, setLoading] = useState(true);
   const [competencia, setCompetencia] = useState(mesAtual);
   const [periodo, setPeriodo] = useState<PeriodoDre>("mensal");
@@ -69,24 +76,41 @@ export default function DREGerencial() {
   const [resumo, setResumo] = useState<DreTotais | null>(null);
   const [mesesDisponiveis, setMesesDisponiveis] = useState<string[]>([]);
 
-  // Meses com competência real disponível (fonte: financeiro_receber / financeiro_pagar / pagamentos_prestadores)
+  // Meses com competência real disponível (respeita o ano selecionado).
   useEffect(() => {
     const carregarMeses = async () => {
       try {
         const [rec, pag, pgt] = await Promise.all([
-          supabase.from("financeiro_receber").select("data_vencimento").eq("is_teste", false),
-          supabase.from("financeiro_pagar").select("data_vencimento, competencia").eq("is_teste", false),
+          supabase.from("financeiro_receber").select("data_vencimento, data_emissao").eq("is_teste", false),
+          supabase.from("financeiro_pagar").select("data_vencimento, competencia, data_emissao").eq("is_teste", false),
           supabase.from("pagamentos_prestadores").select("competencia, data_competencia"),
         ]);
         const s = new Set<string>();
-        (rec.data || []).forEach((r: any) => { const d = r.data_vencimento; if (d) s.add(String(d).substring(0, 7)); });
-        (pag.data || []).forEach((p: any) => { const d = p.competencia || p.data_vencimento; if (d) s.add(String(d).substring(0, 7)); });
-        (pgt.data || []).forEach((p: any) => { const d = p.competencia || p.data_competencia; if (d) s.add(String(d).substring(0, 7)); });
-        setMesesDisponiveis(Array.from(s).sort().reverse().slice(0, 24));
+        (rec.data || []).forEach((r: Record<string, unknown>) => {
+          const d = competenciaReceber(r);
+          if (d) s.add(d.substring(0, 7));
+        });
+        (pag.data || []).forEach((p: Record<string, unknown>) => {
+          const d = competenciaPagar(p);
+          if (d) s.add(d.substring(0, 7));
+        });
+        (pgt.data || []).forEach((p: Record<string, unknown>) => {
+          const d = competenciaPrestador(p);
+          if (d) s.add(d.substring(0, 7));
+        });
+        let lista = Array.from(s).sort().reverse();
+        if (ano) lista = lista.filter((m) => m.startsWith(`${ano}-`));
+        setMesesDisponiveis(lista.slice(0, 24));
       } catch { /* lista de meses é auxiliar */ }
     };
     carregarMeses();
-  }, []);
+  }, [ano]);
+
+  // Ano selecionado altera a competência para o mês vigente do ano escolhido.
+  useEffect(() => {
+    if (!ano) return;
+    setCompetencia(`${ano}-${String(new Date().getMonth() + 1).padStart(2, "0")}`);
+  }, [ano]);
 
   useEffect(() => {
     fetchDadosDRE();
@@ -98,50 +122,59 @@ export default function DREGerencial() {
     try {
       const janela = periodoParaDatas(periodo, competencia, dataInicio || undefined, dataFim || undefined);
 
-      const [recAtual, recAnt, pagAtual, pagAnt, pgtAtual, pgtAnt] = await Promise.all([
+      const [recRes, pagRes, pgtRes] = await Promise.all([
         supabase.from("financeiro_receber")
-          .select("valor, categoria, plano_conta, data_vencimento, data_emissao, status")
-          .eq("is_teste", false)
-          .gte("data_vencimento", janela.inicio).lte("data_vencimento", janela.fim),
-        supabase.from("financeiro_receber")
-          .select("valor, categoria, plano_conta, data_vencimento, data_emissao, status")
-          .eq("is_teste", false)
-          .gte("data_vencimento", janela.inicioAnterior).lte("data_vencimento", janela.fimAnterior),
+          .select("valor, categoria, plano_conta, data_vencimento, data_emissao, data_pagamento, status")
+          .eq("is_teste", false),
         supabase.from("financeiro_pagar")
-          .select("valor, categoria, plano_contas, data_vencimento, competencia, os_id, descricao, status")
+          .select("valor, categoria, plano_contas, data_vencimento, competencia, data_emissao, os_id, descricao, status")
           .eq("is_teste", false)
-          .is("os_id", null) // exclui repasses de prestador (já em pagamentos_prestadores)
-          .gte("data_vencimento", janela.inicio).lte("data_vencimento", janela.fim),
-        supabase.from("financeiro_pagar")
-          .select("valor, categoria, plano_contas, data_vencimento, competencia, os_id, descricao, status")
-          .eq("is_teste", false)
-          .is("os_id", null)
-          .gte("data_vencimento", janela.inicioAnterior).lte("data_vencimento", janela.fimAnterior),
+          .is("os_id", null), // exclui repasses de prestador (já em pagamentos_prestadores)
         supabase.from("pagamentos_prestadores")
           .select("valor_liquido, impacto_dre, competencia, data_competencia, categoria_financeira, conta_contabil")
-          .eq("classificacao_dado", "real")
-          .gte("competencia", janela.inicio).lte("competencia", janela.fim),
-        supabase.from("pagamentos_prestadores")
-          .select("valor_liquido, impacto_dre, competencia, data_competencia, categoria_financeira, conta_contabil")
-          .eq("classificacao_dado", "real")
-          .gte("competencia", janela.inicioAnterior).lte("competencia", janela.fimAnterior),
+          .eq("impacto_dre", true),
       ]);
+      if (recRes.error) throw recRes.error;
+      if (pagRes.error) throw pagRes.error;
+      if (pgtRes.error) throw pgtRes.error;
 
-      const receitas = (rows: any[] | null): DreReceita[] =>
-        (rows || [])
-          .filter((r: any) => r.status !== "cancelado")
-          .map((r: any) => ({ valor: Number(r.valor) || 0, categoria: r.categoria || r.plano_conta || null }));
+      const recRows = (recRes.data || []) as Array<Record<string, unknown>>;
+      const pagRows = (pagRes.data || []) as Array<Record<string, unknown>>;
+      const pgtRows = (pgtRes.data || []) as Array<Record<string, unknown>>;
 
-      const despesas = (rows: any[] | null): DreDespesa[] =>
-        (rows || [])
-          .filter((r: any) => r.status !== "cancelado" && !String(r.descricao || "").toLowerCase().startsWith("repasse"))
-          .map((r: any) => ({ valor: Number(r.valor) || 0, categoria: r.categoria || null, plano_conta: r.plano_contas || null }));
+      const naJanela = (
+        rows: Array<Record<string, unknown>>,
+        getData: (r: Record<string, unknown>) => string | null,
+        inicio: string,
+        fim: string
+      ) => rows.filter((r) => dentroJanelaCompetencia(getData(r), inicio, fim));
 
-      const custos = (rows: any[] | null): DreCustoPrestador[] =>
-        (rows || []).map((r: any) => ({ valor_liquido: Number(r.valor_liquido) || 0, impacto_dre: !!r.impacto_dre }));
+      const receitas = (rows: Array<Record<string, unknown>>): DreReceita[] =>
+        rows
+          .filter((r) => !["cancelado", "cancelada"].includes(String(r.status || "").toLowerCase()))
+          .map((r) => ({ valor: Number(r.valor) || 0, categoria: (r.categoria as string) || (r.plano_conta as string) || null }));
 
-      const atual = calcularDRE(receitas(recAtual.data), custos(pgtAtual.data), despesas(pagAtual.data));
-      const anterior = calcularDRE(receitas(recAnt.data), custos(pgtAnt.data), despesas(pagAnt.data));
+      const despesas = (rows: Array<Record<string, unknown>>): DreDespesa[] =>
+        rows
+          .filter((r) =>
+            !["cancelado", "cancelada"].includes(String(r.status || "").toLowerCase()) &&
+            !String(r.descricao || "").toLowerCase().startsWith("repasse")
+          )
+          .map((r) => ({ valor: Number(r.valor) || 0, categoria: (r.categoria as string) || null, plano_conta: (r.plano_contas as string) || null }));
+
+      const custos = (rows: Array<Record<string, unknown>>): DreCustoPrestador[] =>
+        rows.map((r) => ({ valor_liquido: Number(r.valor_liquido) || 0, impacto_dre: !!r.impacto_dre }));
+
+      const atual = calcularDRE(
+        receitas(naJanela(recRows, competenciaReceber, janela.inicio, janela.fim)),
+        custos(naJanela(pgtRows, competenciaPrestador, janela.inicio, janela.fim)),
+        despesas(naJanela(pagRows, competenciaPagar, janela.inicio, janela.fim))
+      );
+      const anterior = calcularDRE(
+        receitas(naJanela(recRows, competenciaReceber, janela.inicioAnterior, janela.fimAnterior)),
+        custos(naJanela(pgtRows, competenciaPrestador, janela.inicioAnterior, janela.fimAnterior)),
+        despesas(naJanela(pagRows, competenciaPagar, janela.inicioAnterior, janela.fimAnterior))
+      );
 
       setResumo(atual);
 
@@ -459,9 +492,12 @@ export default function DREGerencial() {
       )}
 
       <p className="text-[11px] text-muted-foreground">
-        Fonte: financeiro_receber (receita), pagamentos_prestadores com impacto_dre=true (custo prestador),
-        financeiro_pagar sem repasses de prestador (outras despesas). Depreciação e IR/CSLL não estimados
-        (sem fonte real confiável). Baixas financeiras não geram competência.
+        Regra de competência adotada: <strong>receita</strong> = financeiro_receber por data_vencimento (fallback
+        data_emissão/data_pagamento); <strong>despesas</strong> = financeiro_pagar sem repasse de prestador por
+        competência (fallback data_vencimento/data_emissão); <strong>custos de prestadores</strong> =
+        pagamentos_prestadores com impacto_dre=true pela competência (fallback data_competencia), sem filtro por
+        classificacao_dado. Depreciação e IR/CSLL não estimados (sem fonte real confiável). Baixas financeiras
+        não geram competência; meses sem movimento exibem R$ 0,00.
       </p>
     </div>
   );
