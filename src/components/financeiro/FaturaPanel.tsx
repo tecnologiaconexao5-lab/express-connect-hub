@@ -72,6 +72,39 @@ const fmtData = (iso: string | null | undefined) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("pt-BR");
 };
 
+const MENSAGEM_EMISSAO_BLOQUEADA_UI =
+  "Não é possível emitir fatura sem itens ou com valor R$ 0,00";
+
+const limparCampo = (valor: unknown): string =>
+  valor === null || valor === undefined ? "" : String(valor).trim();
+
+const campoOuNaoCadastrado = (valor: unknown): string =>
+  limparCampo(valor) || "Não cadastrado";
+
+function montarEnderecoClienteFatura(dc: DadosClienteFatura | null): string {
+  if (!dc) return "";
+  const completo = limparCampo(dc.enderecoCompleto);
+  if (completo) return completo;
+  const partes: string[] = [];
+  const base = limparCampo(dc.endereco);
+  if (base) partes.push(base);
+  const cidadeUf = dc.cidade
+    ? `${limparCampo(dc.cidade)}${dc.uf ? `/${limparCampo(dc.uf)}` : ""}`
+    : "";
+  if (cidadeUf && !base.toLowerCase().includes(cidadeUf.toLowerCase())) partes.push(cidadeUf);
+  return partes.join(" - ");
+}
+
+function emailFaturaCliente(dc: DadosClienteFatura | null): string {
+  if (!dc) return "";
+  return (
+    limparCampo(dc.emailFinanceiro) ||
+    limparCampo(dc.email) ||
+    limparCampo(dc.emailsPara?.[0]) ||
+    limparCampo(dc.todosEmails?.[0])
+  );
+}
+
 export interface ItemSelecionadoFatura {
   osId: string;
   alocacaoId: string | null;
@@ -367,7 +400,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
       setLoading(true);
       setErro(null);
       const criarRascunho = async () => {
-        const { criarRascunhoFatura, adicionarItemFatura, montarObservacaoRomaneios } = await import("@/services/financeiro/faturaService");
+        const { criarFaturaComItens, montarDescricaoCalvo, montarObservacaoRomaneios } = await import("@/services/financeiro/faturaService");
         const primeiroCliente = itens[0]?.clienteId || "";
         // Sugere modelo a partir do cliente e vencimento sugerido
         const cli = await buscarClienteParaFatura(primeiroCliente);
@@ -377,19 +410,15 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
         setModelo(modeloSugerido);
         setDadosCliente(cli);
         setDataEmissao(new Date().toISOString().split("T")[0]);
-        const res = await criarRascunhoFatura({
-          cliente_id: primeiroCliente,
-          modelo: modeloSugerido,
-          vencimento: vencSugerido,
-        });
-        if (!res.success || !res.fatura) {
-          setErro(res.error || "Erro ao criar rascunho");
-          setLoading(false);
-          return;
-        }
-        for (const item of itens) {
-          await adicionarItemFatura({
-            fatura_id: res.fatura.id,
+        // Criação atômica compensatória: cabeçalho + itens; em falha de item,
+        // o rascunho recém-criado é removido e o erro técnico real é exibido.
+        const res = await criarFaturaComItens({
+          fatura: {
+            cliente_id: primeiroCliente,
+            modelo: modeloSugerido,
+            vencimento: vencSugerido,
+          },
+          itens: itens.map((item) => ({
             os_id: item.osId,
             alocacao_id: item.alocacaoId,
             cliente_id: item.clienteId,
@@ -404,7 +433,12 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
             ajudante_cliente: item.ajudanteCliente,
             diaria_cliente: item.diariaCliente,
             saidas_adicionais_cliente: item.saidasAdicionaisCliente,
-          });
+          })),
+        });
+        if (!res.success || !res.fatura) {
+          setErro(res.error || "Erro ao criar rascunho");
+          setLoading(false);
+          return;
         }
         // Descrição/observação conforme modelo
         const romaneios = itens.map((i) => i.romaneio);
@@ -418,20 +452,25 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
         } else {
           obs = montarObservacaoRomaneios(romaneios);
         }
+        setDescricao(descricaoAuto);
         if (descricaoAuto || obs) {
-          await atualizarFatura(res.fatura.id, {
+          const up = await atualizarFatura(res.fatura.id, {
             descricao: descricaoAuto || null,
             observacao: obs || null,
             vencimento: vencSugerido,
           });
+          if (up?.success && up.fatura) {
+            res.fatura = { ...res.fatura, ...up.fatura, itens: res.fatura.itens };
+          } else if (up && !up.success) {
+            setErro(up.error || "Serviços vinculados, mas houve erro ao salvar os dados da fatura.");
+          }
         }
-        setDescricao(descricaoAuto);
         const f = await buscarFaturaComItens(res.fatura.id);
-        if (f) {
-          setFatura(f);
-          setVencimento(f.vencimento || vencSugerido);
-          setObservacao(f.observacao || obs || "");
-        }
+        // Mantém o recém-criado como fallback (nunca exibe 0 itens/R$ 0,00 se falhou acima).
+        const faturaFinal = f || res.fatura;
+        setFatura(faturaFinal);
+        setVencimento(faturaFinal.vencimento || vencSugerido);
+        setObservacao(faturaFinal.observacao || obs || "");
         setLoading(false);
       };
       criarRascunho();
@@ -442,14 +481,21 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   const subtotal = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + i.valor_total, 0), [fatura]);
   const descontos = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + i.valor_descontos, 0), [fatura]);
   const total = fatura?.valor_total ?? subtotal;
+  const podeEmitir = !!fatura && fatura.itens.length > 0 && Math.round((Number(total) || 0) * 100) > 0;
+  const totaisCentavos = useMemo(() => {
+    const lista = fatura?.itens || [];
+    const base = lista.reduce((s, i) => s + paraCentavos(i.valor_base || 0), 0);
+    const adicionais = lista.reduce((s, i) => s + paraCentavos(i.valor_adicionais || 0), 0);
+    const descontosItens = lista.reduce((s, i) => s + paraCentavos(i.valor_descontos || 0), 0);
+    const totalFatura = paraCentavos(total);
+    return { base, adicionais, descontos: descontosItens, total: totalFatura };
+  }, [fatura, total]);
 
   // TMS-FIN-PROG-05D.1 — resumo de conferencia (dados REAIS da fatura)
   const romaneiosFatura = useMemo(
     () => Array.from(new Set((fatura?.itens || []).map((i) => i.romaneio).filter(Boolean))).join(", "),
     [fatura]
   );
-  const totalBase = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + (i.valor_base || 0), 0), [fatura]);
-  const totalAdicionais = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + (i.valor_adicionais || 0), 0), [fatura]);
   const destinatariosFatura = useMemo(() => {
     if (!dadosCliente) return { para: [] as string[], cc: [] as string[] };
     const resolvidos = resolverDestinatariosCliente(
@@ -461,8 +507,6 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
       cc: (dadosCliente.emailsCopia && dadosCliente.emailsCopia.length ? dadosCliente.emailsCopia : resolvidos.cc),
     };
   }, [dadosCliente]);
-
-  const totalPedagio = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + (i.pedagio_cliente || 0), 0), [fatura]);
 
   const handleSalvarRascunho = async () => {
     if (!fatura) return;
@@ -523,6 +567,11 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
 
   const handleEmitir = async () => {
     if (!fatura) return;
+    if (!podeEmitir) {
+      setErro(MENSAGEM_EMISSAO_BLOQUEADA_UI);
+      setConfirmarEmissao(false);
+      return;
+    }
     if (numeroChecado === false) {
       setErro("Corrija o número da fatura antes de emitir.");
       setConfirmarEmissao(false);
@@ -593,6 +642,10 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   // APROVADA e o botão "Emitir Fatura" permite retomar.
   const handleAprovar = async () => {
     if (!fatura) return;
+    if (!podeEmitir) {
+      setErro(MENSAGEM_EMISSAO_BLOQUEADA_UI);
+      return;
+    }
     if (numeroChecado === false) {
       setErro("Corrija o número da fatura antes de aprovar.");
       return;
@@ -691,6 +744,23 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   const aguardandoValidacao = fatura?.status === "aguardando_aprovacao";
   const aprovada = fatura?.status === "aprovada";
 
+  // Dados estruturados do tomador/fatura para o cabeçalho e o modal de emissão.
+  const razaoSocialTomador = limparCampo(dadosCliente?.razaoSocial || clienteNome);
+  const nomeFantasiaTomador = limparCampo(dadosCliente?.nomeFantasia);
+  const mostrarNomeFantasia =
+    !!nomeFantasiaTomador &&
+    nomeFantasiaTomador.toLowerCase() !== razaoSocialTomador.toLowerCase();
+  const enderecoTomador = montarEnderecoClienteFatura(dadosCliente);
+  const emailTomador = emailFaturaCliente(dadosCliente);
+  const estiloPdfLabel =
+    ESTILOS_PDF_FATURA.find((e) => e.id === estiloPdf)?.label || estiloPdf;
+  const contaSelecionada = obterContaBancariaEmpresa(contaBancariaId);
+  const numeroControleCliente = (() => {
+    const meta = fatura?.metadata as Record<string, unknown> | undefined;
+    const valor = meta?.numeroManual;
+    return valor ? String(valor) : "—";
+  })();
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -716,6 +786,19 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                     </>
                   )}
                   {fatura ? <>{" · "}<span className="font-semibold text-slate-600">{fmtM(total)}</span></> : ""}
+                  {dadosCliente && (
+                    <>
+                      <span className="mt-1 block text-[10px] font-normal text-slate-500 truncate">
+                        Razão Social: {campoOuNaoCadastrado(dadosCliente.razaoSocial || clienteNome)}
+                        {" · "}CNPJ/CPF: {campoOuNaoCadastrado(dadosCliente.cnpj)}
+                        {" · "}IE: {campoOuNaoCadastrado(dadosCliente.ie)}
+                      </span>
+                      <span className="mt-0.5 block text-[10px] font-normal text-slate-500 truncate">
+                        Endereço: {campoOuNaoCadastrado(montarEnderecoClienteFatura(dadosCliente))}
+                        {" · "}E-mail: {campoOuNaoCadastrado(emailFaturaCliente(dadosCliente))}
+                      </span>
+                    </>
+                  )}
                 </DialogDescription>
               </div>
               <div className="ml-auto flex items-center gap-2 shrink-0">
@@ -917,6 +1000,12 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
 
               {erro && <p className="text-xs text-red-600">{erro}</p>}
 
+              {!podeEmitir && !cancelada && !emitida && (
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                  {MENSAGEM_EMISSAO_BLOQUEADA_UI}
+                </div>
+              )}
+
               {/* Serviços incluídos */}
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">Serviços incluídos</p>
@@ -1035,7 +1124,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                     <Button variant="outline" size="sm" onClick={handleDevolver} disabled={processandoStatus}>
                       <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Devolver para Rascunho
                     </Button>
-                    <Button size="sm" className="bg-blue-600 hover:bg-blue-700" disabled={processandoStatus} title="Aprovar e emitir (gera Nº oficial e Conta a Receber)" onClick={handleAprovar}>
+                    <Button size="sm" className="bg-blue-600 hover:bg-blue-700" disabled={processandoStatus || !podeEmitir} title="Aprovar e emitir (gera Nº oficial e Conta a Receber)" onClick={handleAprovar}>
                       {processandoStatus ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : <CheckCircle2 className="w-3.5 h-3.5 mr-1" />}
                       Aprovar Fatura
                     </Button>
@@ -1049,8 +1138,14 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                     <Button
                       size="sm"
                       className="bg-emerald-600 hover:bg-emerald-700"
-                      disabled={!clienteNome || emitindo}
-                      title={!clienteNome ? "É necessário informar o cliente para emitir" : "Emite a fatura e gera a Conta a Receber"}
+                      disabled={!clienteNome || emitindo || !podeEmitir}
+                      title={
+                        !clienteNome
+                          ? "É necessário informar o cliente para emitir"
+                          : !podeEmitir
+                            ? MENSAGEM_EMISSAO_BLOQUEADA_UI
+                            : "Emite a fatura e gera a Conta a Receber"
+                      }
                       onClick={() => setConfirmarEmissao(true)}
                     >
                       <Send className="w-3.5 h-3.5 mr-1" /> Emitir Fatura
@@ -1093,55 +1188,99 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
 
       {/* Confirmação de emissão */}
       <AlertDialog open={confirmarEmissao} onOpenChange={setConfirmarEmissao}>
-        <AlertDialogContent>
+        <AlertDialogContent className="sm:max-w-xl max-h-[92vh] overflow-y-auto">
           <AlertDialogHeader>
             <AlertDialogTitle className="text-sm font-bold">Emitir Fatura</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="text-xs space-y-3">
-                <div className="rounded-lg border bg-slate-50/60 p-3 grid grid-cols-2 gap-2 text-left">
-                  <div className="col-span-2">
-                    <span className="text-muted-foreground">Cliente</span>
-                    <p className="font-semibold text-slate-800">{clienteNome || "—"}</p>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Nº/Controle do cliente</span>
-                    <p className="font-semibold text-slate-800">
-                      {(fatura?.metadata as Record<string, unknown> | undefined)?.numeroManual
-                        ? String((fatura?.metadata as Record<string, unknown>).numeroManual)
-                        : "—"}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Vencimento</span>
-                    <p className="font-semibold text-slate-800">{fmtData(vencimento || fatura?.vencimento)}</p>
-                  </div>
-                  <div className="col-span-2">
-                    <span className="text-muted-foreground">Romaneios/OC</span>
-                    <p className="font-semibold text-slate-800">{romaneiosFatura || "—"}</p>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Serviços (itens)</span>
-                    <p className="font-semibold text-slate-800">{fatura?.itens.length || 0}</p>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Valor base</span>
-                    <p className="font-semibold text-slate-800">{fmtM(totalBase)}</p>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Adicionais</span>
-                    <p className="font-semibold text-slate-800">{fmtM(totalAdicionais)}</p>
-                  </div>
-                  {totalPedagio > 0 && (
-                    <div>
-                      <span className="text-muted-foreground">Pedágio</span>
-                      <p className="font-semibold text-slate-800">{fmtM(totalPedagio)}</p>
+                <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-left">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#5B21B6]">
+                    Dados do Tomador / Cliente
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Razão Social</span>
+                      <p className="font-semibold text-slate-800 break-words">{razaoSocialTomador || "—"}</p>
+                      {mostrarNomeFantasia && (
+                        <p className="text-[10px] text-slate-500 break-words">Nome Fantasia: {nomeFantasiaTomador}</p>
+                      )}
                     </div>
-                  )}
-                  <div>
-                    <span className="text-muted-foreground">Valor total</span>
-                    <p className="font-extrabold text-orange-600">{fmtM(total)}</p>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">CNPJ/CPF</span>
+                      <p className="font-semibold text-slate-800 break-words">{campoOuNaoCadastrado(dadosCliente?.cnpj)}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Inscrição Estadual (IE)</span>
+                      <p className="font-semibold text-slate-800 break-words">{campoOuNaoCadastrado(dadosCliente?.ie)}</p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Endereço completo</span>
+                      <p className="font-semibold text-slate-800 break-words">{campoOuNaoCadastrado(enderecoTomador)}</p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">E-mail de faturamento</span>
+                      <p className="font-semibold text-slate-800 break-all">{campoOuNaoCadastrado(emailTomador)}</p>
+                    </div>
                   </div>
                 </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2 text-left">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#C2410C]">
+                    Dados da Fatura &amp; Recebimento
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Nº/Controle do cliente</span>
+                      <p className="font-semibold text-slate-800">{numeroControleCliente}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Vencimento</span>
+                      <p className="font-semibold text-slate-800">{fmtData(vencimento || fatura?.vencimento)}</p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Romaneios/OC</span>
+                      <p className="font-semibold text-slate-800 break-words">{romaneiosFatura || "—"}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Qtd. de serviços</span>
+                      <p className="font-semibold text-slate-800">{fatura?.itens.length || 0}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Estilo do PDF</span>
+                      <p className="font-semibold text-slate-800">{estiloPdfLabel}</p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Conta bancária</span>
+                      <p className="font-semibold text-slate-800">{contaSelecionada.label}</p>
+                      <p className="text-[10px] text-slate-500">
+                        Ag. {contaSelecionada.agencia} · CC {contaSelecionada.contaCompleta} · PIX {contaSelecionada.pix}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Valor base</span>
+                      <p className="font-semibold text-slate-800">{fmtM(totaisCentavos.base / 100)}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Adicionais</span>
+                      <p className="font-semibold text-slate-800">{fmtM(totaisCentavos.adicionais / 100)}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Descontos</span>
+                      <p className="font-semibold text-slate-800">{fmtM(totaisCentavos.descontos / 100)}</p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Valor total</span>
+                      <p className="font-extrabold text-orange-600">{fmtM(totaisCentavos.total / 100)}</p>
+                    </div>
+                  </div>
+                </div>
+
+                {!podeEmitir && (
+                  <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                    {MENSAGEM_EMISSAO_BLOQUEADA_UI}
+                  </div>
+                )}
+
                 <p className="text-[11px] text-red-600 font-medium">
                   A emissão criará a Conta a Receber e não deve ser usada antes da conferência dos valores.
                 </p>
@@ -1152,7 +1291,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
             <AlertDialogCancel disabled={emitindo}>Cancelar</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => { e.preventDefault(); handleEmitir(); }}
-              disabled={emitindo}
+              disabled={emitindo || !podeEmitir}
               className="bg-[#F97316] hover:bg-[#EA580C]"
             >
               {emitindo ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : null} Emitir Fatura

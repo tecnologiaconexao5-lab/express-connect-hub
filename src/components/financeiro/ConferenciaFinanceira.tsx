@@ -1625,6 +1625,11 @@ export default function ConferenciaFinanceira({ ano }: { ano?: number } = {}) {
       setAvisoFatura("Não é possível faturar serviços sem cliente identificado (pendência cadastral). Vincule o cliente no módulo de origem (OS/Programação) antes de faturar.");
       return;
     }
+    const bloqueados = itensSelecionados.filter((i) => !isElegivel(i));
+    if (bloqueados.length > 0) {
+      setAvisoFatura("Um ou mais serviços selecionados já estão vinculados a uma fatura ativa (rascunho, aguardando aprovação, aprovada ou emitida).");
+      return;
+    }
     const semRomaneio = itensSelecionados.filter((i) => !i.romaneioOC);
     const semPOD = itensSelecionados.filter((i) => !i.pod || i.pod.situacao === "pendente");
     if (semRomaneio.length > 0) {

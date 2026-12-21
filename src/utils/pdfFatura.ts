@@ -1200,25 +1200,32 @@ function drawCabecalhoOficialFatura(
   doc.setTextColor(154, 52, 18);
   doc.text(`Vencimento: ${fmtData(input.vencimento)}`, layout.vencimento.x + layout.vencimento.w / 2, layout.vencimento.y + 10.5, { align: "center" });
 
-  // linha institucional única (sem RNTRC)
+  // Dados institucionais em linhas bem alinhadas (sem RNTRC e sem "|").
+  // Linha 1: CNPJ • IE • IM | Linha 2: endereço • telefone | Linha 3: e-mail.
   doc.setFont("helvetica", "normal");
   doc.setFontSize(6.4);
   doc.setTextColor(slate700[0], slate700[1], slate700[2]);
-  const linhaInst = [
+  const linhaInst1 = [
     `CNPJ: ${DADOS_INSTITUCIONAIS_CONEXAO.cnpj}`,
     `IE: ${DADOS_INSTITUCIONAIS_CONEXAO.ie}`,
     `IM: ${DADOS_INSTITUCIONAIS_CONEXAO.im}`,
+  ].join("   •   ");
+  const linhaInst2 = [
     DADOS_INSTITUCIONAIS_CONEXAO.endereco,
     DADOS_INSTITUCIONAIS_CONEXAO.telefone,
-  ].join(" | ");
-  doc.text(linhaInst, margin, 116, { maxWidth: contentWidth });
+  ].join("   •   ");
+  doc.text(linhaInst1, margin, 116, { maxWidth: contentWidth });
+  doc.text(linhaInst2, margin, 126, { maxWidth: contentWidth });
+  doc.setFontSize(6.0);
+  doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+  doc.text(`Financeiro: ${DADOS_INSTITUCIONAIS_CONEXAO.emailFinanceiro}`, margin, 135, { maxWidth: contentWidth });
 
   const corDiv = opts.corDivisoria || orangeRGB;
   doc.setDrawColor(corDiv[0], corDiv[1], corDiv[2]);
   doc.setLineWidth(1.1);
-  doc.line(margin, 124, pageWidth - margin, 124);
+  doc.line(margin, 141, pageWidth - margin, 141);
   doc.setLineWidth(0.1);
-  return 138;
+  return 154;
 }
 
 function drawCabecalhoContinuacaoFatura(doc: jsPDF, input: PdfFaturaInput, corDiv: [number, number, number]) {
@@ -1339,6 +1346,122 @@ function garantirEspacoFatura(
   doc.addPage();
   drawCabecalhoContinuacaoFatura(doc, input, corDiv);
   return 44;
+}
+
+/**
+ * Bloco estruturado CLIENTE / TOMADOR (estilos oficiais roxo + laranja).
+ * Exibe Razão Social, Nome Fantasia (se diferente), CNPJ/CPF, IE, Endereço
+ * completo e E-mail em grade com rótulos sutis, sem colagem/corte.
+ */
+function drawBlocoClienteTomadorFatura(doc: jsPDF, input: PdfFaturaInput, yInicial: number): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 40;
+  const contentWidth = pageWidth - margin * 2;
+  const dc = input.dadosCliente;
+  const razao = limparTexto(dc?.razaoSocial || input.cliente || "") || "Cliente não informado";
+  const fantasia = limparTexto(dc?.nomeFantasia || "");
+  const mostrarFantasia = !!fantasia && fantasia.toLowerCase() !== razao.toLowerCase();
+  const cnpj = limparTexto(dc?.cnpj || input.clienteCnpj || "");
+  const ie = limparTexto(dc?.ie || input.clienteIe || "");
+  const endereco = limparTexto(
+    dc?.enderecoCompleto ||
+      (dc?.endereco
+        ? `${dc.endereco}${dc.cidade ? ` — ${dc.cidade}/${dc.uf || ""}` : ""}`
+        : "")
+  );
+  const email = limparTexto(
+    dc?.emailFinanceiro ||
+      dc?.email ||
+      dc?.emailsPara?.[0] ||
+      dc?.todosEmails?.[0] ||
+      ""
+  );
+
+  const campos: Array<{ label: string; valor: string; full?: boolean }> = [
+    { label: "Razão Social", valor: razao, full: true },
+  ];
+  if (mostrarFantasia) campos.push({ label: "Nome Fantasia", valor: fantasia });
+  campos.push({ label: "CNPJ/CPF", valor: cnpj || "Não informado" });
+  campos.push({ label: "Inscrição Estadual", valor: ie || "Não informado" });
+  if (mostrarFantasia) {
+    campos.push({ label: "E-mail", valor: email || "Não informado" });
+  } else {
+    campos.push({ label: "E-mail", valor: email || "Não informado", full: true });
+  }
+  campos.push({ label: "Endereço completo", valor: endereco || "Não informado", full: true });
+
+  const linhas: Array<Array<{ label: string; valor: string; full?: boolean }>> = [];
+  for (let i = 0; i < campos.length;) {
+    const atual = campos[i];
+    if (atual.full) {
+      linhas.push([atual]);
+      i += 1;
+    } else if (campos[i + 1] && !campos[i + 1].full) {
+      linhas.push([atual, campos[i + 1]]);
+      i += 2;
+    } else {
+      linhas.push([atual]);
+      i += 1;
+    }
+  }
+
+  const titleH = 16;
+  const pad = 8;
+  const colGap = 10;
+  const colW = (contentWidth - pad * 2 - colGap) / 2;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.6);
+  const linhasCalculadas = linhas.map((celulas) => {
+    const medidas = celulas.map((c, idx) => {
+      const width = c.full ? contentWidth - pad * 2 : colW;
+      const lines = doc.splitTextToSize(c.valor, width) as string[];
+      return { ...c, lines, xOffset: idx * (colW + colGap) };
+    });
+    const maxLines = Math.max(1, ...medidas.map((m) => m.lines.length));
+    const h = Math.max(25, 16 + maxLines * 9.2);
+    return { medidas, h };
+  });
+  const bodyH = linhasCalculadas.reduce((s, l) => s + l.h, 0) + pad;
+  const totalH = titleH + bodyH;
+
+  let y = yInicial;
+  if (y + totalH > pageHeight - 64) {
+    doc.addPage();
+    drawCabecalhoContinuacaoFatura(doc, input, orangeRGB);
+    y = 44;
+  }
+
+  doc.setFillColor(lightBg[0], lightBg[1], lightBg[2]);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(margin, y, contentWidth, totalH, 4, 4, "FD");
+  doc.setFillColor(purpleRGB[0], purpleRGB[1], purpleRGB[2]);
+  doc.rect(margin, y, contentWidth, titleH, "F");
+  doc.setFillColor(orangeRGB[0], orangeRGB[1], orangeRGB[2]);
+  doc.rect(margin, y, 3.2, titleH, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.4);
+  doc.setTextColor(255, 255, 255);
+  doc.text("CLIENTE / TOMADOR", margin + 10, y + 11);
+
+  let cursorY = y + titleH + 4;
+  linhasCalculadas.forEach((linha) => {
+    linha.medidas.forEach((m) => {
+      const x = margin + pad + m.xOffset;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(5.9);
+      doc.setTextColor(slate500[0], slate500[1], slate500[2]);
+      doc.text(m.label.toUpperCase(), x, cursorY + 7);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.6);
+      doc.setTextColor(slate700[0], slate700[1], slate700[2]);
+      doc.text(m.lines, x, cursorY + 16);
+    });
+    cursorY += linha.h;
+  });
+  doc.setLineWidth(0.1);
+  return y + totalH + 12;
 }
 
 function prepararResumoFatura(input: PdfFaturaInput) {
@@ -1462,9 +1585,9 @@ async function gerarPdfPadraoCronologico(input: PdfFaturaInput): Promise<jsPDF> 
     tipoNumeracao: "FATURA",
     corDivisoria: orangeRGB,
   });
+  y = drawBlocoClienteTomadorFatura(doc, input, y);
   const resumo = prepararResumoFatura(input);
   y = drawResumoColunasFatura(doc, y, [
-    { titulo: "Cliente / Tomador", valor: resumo.clientePrincipal, subtitulo: resumo.clienteSub },
     { titulo: "Período de Apuração", valor: resumo.periodo },
     { titulo: "Qtd. Lançamentos", valor: resumo.qtdViagens },
     { titulo: "Total de Paradas", valor: resumo.paradasTexto, destaque: true },
@@ -1553,9 +1676,9 @@ async function gerarPdfPorPrestador(input: PdfFaturaInput): Promise<jsPDF> {
     tipoNumeracao: "EXTRATO",
     corDivisoria: purpleRGB,
   });
+  y = drawBlocoClienteTomadorFatura(doc, input, y);
   const resumo = prepararResumoFatura(input);
   y = drawResumoColunasFatura(doc, y, [
-    { titulo: "Cliente / Tomador", valor: resumo.clientePrincipal, subtitulo: resumo.clienteSub },
     { titulo: "Período de Apuração", valor: resumo.periodo },
     { titulo: "Data de Emissão", valor: resumo.emissao },
   ]);
@@ -1741,9 +1864,9 @@ async function gerarPdfAnaliticoComprovantes(input: PdfFaturaInput): Promise<jsP
     tipoNumeracao: "FATURA",
     corDivisoria: orangeRGB,
   });
+  y = drawBlocoClienteTomadorFatura(doc, input, y);
   const resumo = prepararResumoFatura(input);
   y = drawResumoColunasFatura(doc, y, [
-    { titulo: "Cliente / Tomador", valor: resumo.clientePrincipal, subtitulo: resumo.clienteSub },
     { titulo: "Período de Apuração", valor: resumo.periodo },
     { titulo: "Qtd. Lançamentos", valor: resumo.qtdViagens },
     { titulo: "Total de Paradas", valor: resumo.paradasTexto, destaque: true },

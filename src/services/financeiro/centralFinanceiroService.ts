@@ -26,6 +26,39 @@ import {
 
 export type SituacaoSemafaro = "verde" | "amarelo" | "vermelho";
 
+export interface FaturamentoCentral {
+  status: "nao_faturado" | "rascunho" | "faturado";
+  numero: string | null;
+  faturaId: string | null;
+}
+
+const FATURAMENTO_NAO_FATURADO: FaturamentoCentral = {
+  status: "nao_faturado",
+  numero: null,
+  faturaId: null,
+};
+
+/**
+ * Resolve o faturamento oficial de um serviço considerando OS e alocação.
+ * Itens de fatura podem estar vinculados somente por `alocacao_id` (serviços
+ * sem OS interna), por isso a alocação é consultada como chave alternativa.
+ */
+export function resolverFaturamentoCentral(
+  mapa: Map<string, FaturamentoCentral>,
+  osId: string | null | undefined,
+  alocacaoId: string | null | undefined
+): FaturamentoCentral {
+  const candidatos = [
+    osId ? mapa.get(`os:${osId}`) : undefined,
+    alocacaoId ? mapa.get(`aloc:${alocacaoId}`) : undefined,
+  ].filter((f): f is FaturamentoCentral => Boolean(f));
+  const faturado = candidatos.find((f) => f.status === "faturado");
+  if (faturado) return faturado;
+  const rascunho = candidatos.find((f) => f.status === "rascunho");
+  if (rascunho) return rascunho;
+  return FATURAMENTO_NAO_FATURADO;
+}
+
 export interface CentralItemFinanceiro {
   id: string;
   alocacaoId: string;
@@ -326,31 +359,61 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
     }
   }
 
-  // 7b. Faturamento oficial: fatura_itens → faturas (status/número por os_id)
-  let faturamentoMap = new Map<string, { status: "nao_faturado" | "rascunho" | "faturado"; numero: string | null; faturaId: string | null }>();
-  if (osIdSet.size) {
-    const { data: fatItens, error: fatItErr } = await supabase
-      .from("fatura_itens")
-      .select("os_id, fatura_id, faturas!inner(id, numero, status)")
-      .in("os_id", Array.from(osIdSet))
-      .in("status", ["ativo"]);
-    if (!fatItErr && fatItens) {
-      faturamentoMap = new Map();
-      (fatItens as any[]).forEach((fi: any) => {
-        const osId = fi.os_id as string;
-        if (!osId) return;
-        const fat = fi.faturas;
-        if (!fat) return;
-        let status: "nao_faturado" | "rascunho" | "faturado" = "nao_faturado";
-        if (fat.status === "emitida") status = "faturado";
-        else if (["rascunho", "aguardando_aprovacao", "aprovada"].includes(fat.status)) status = "rascunho";
-        // Se já existe entrada "faturado", não sobrescrever; senão guarda a melhor
-        const existente = faturamentoMap.get(osId);
+  // 7b. Faturamento oficial: fatura_itens → faturas.
+  // Serviços podem estar vinculados por `os_id` OU somente por `alocacao_id`
+  // (alocações sem OS interna). Consultar ambos evita exibir como "não faturado"
+  // um serviço que já está em rascunho/aprovada/emitida e impede nova fatura vazia.
+  const faturamentoMap = new Map<string, FaturamentoCentral>();
+  const selectFaturaItens = "os_id, alocacao_id, fatura_id, faturas!inner(id, numero, status)";
+  const consultasFaturamento = await Promise.all([
+    osIdSet.size
+      ? supabase
+          .from("fatura_itens")
+          .select(selectFaturaItens)
+          .in("os_id", Array.from(osIdSet))
+          .in("status", ["ativo"])
+      : Promise.resolve({ data: [] as unknown[], error: null }),
+    alocacaoIds.length
+      ? supabase
+          .from("fatura_itens")
+          .select(selectFaturaItens)
+          .in("alocacao_id", alocacaoIds)
+          .in("status", ["ativo"])
+      : Promise.resolve({ data: [] as unknown[], error: null }),
+  ]);
+  interface FaturaItemFaturamentoRow {
+    os_id?: string | null;
+    alocacao_id?: string | null;
+    fatura_id?: string | null;
+    faturas?: { id?: string | null; numero?: string | null; status?: string | null } | null;
+  }
+  for (const resultado of consultasFaturamento) {
+    const { data: fatItens, error: fatItErr } = resultado as {
+      data?: unknown[] | null;
+      error?: unknown;
+    };
+    if (fatItErr || !fatItens) continue;
+    (fatItens as FaturaItemFaturamentoRow[]).forEach((fi) => {
+      const fat = fi.faturas;
+      if (!fat) return;
+      let status: "nao_faturado" | "rascunho" | "faturado" | null = null;
+      if (fat.status === "emitida") status = "faturado";
+      else if (["rascunho", "aguardando_aprovacao", "aprovada"].includes(fat.status)) status = "rascunho";
+      if (!status) return; // fatura cancelada não bloqueia novo faturamento
+      const info: FaturamentoCentral = {
+        status,
+        numero: fat.numero || null,
+        faturaId: fat.id || null,
+      };
+      const registrar = (chave: string) => {
+        const existente = faturamentoMap.get(chave);
         if (!existente || (existente.status !== "faturado" && status === "faturado")) {
-          faturamentoMap.set(osId, { status, numero: fat.numero || null, faturaId: fat.id || null });
+          faturamentoMap.set(chave, info);
         }
-      });
-    }
+      };
+      if (fi.os_id) registrar(`os:${fi.os_id}`);
+      if (fi.alocacao_id) registrar(`aloc:${fi.alocacao_id}`);
+    });
   }
 
   // 8. Montagem final
@@ -435,7 +498,7 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
     ];
 
     const romaneio = os.romaneio || a.metadata?.numeroOC || a.metadata?.app_motorista?.romaneio || null;
-    const faturamento = osId ? (faturamentoMap.get(osId) || { status: "nao_faturado" as const, numero: null, faturaId: null }) : { status: "nao_faturado" as const, numero: null, faturaId: null };
+    const faturamento = resolverFaturamentoCentral(faturamentoMap, osId, a.id);
     // Notas fiscais transportadas (números p/ pesquisa A31)
     const nfs = osId ? ((fiscaisMap.get(osId) || []).map((f: any) => String(f.numero || "")).filter(Boolean)) : [];
 

@@ -117,6 +117,26 @@ export function calcularTotalItem(item: Pick<AdicionarItemFaturaInput, "valor_ba
   return Math.max(0, base + kmExcedente + adicionais - descontos);
 }
 
+export const MENSAGEM_EMISSAO_FATURA_BLOQUEADA =
+  "Não é possível emitir fatura sem itens ou com valor R$ 0,00";
+
+/**
+ * Trava defensiva de emissão: uma fatura só pode ser emitida com pelo menos
+ * 1 item ativo e valor total positivo. Usada no service e espelhada na UI.
+ */
+export function validarFaturaParaEmissao(
+  fatura: Pick<FaturaComItens, "itens" | "valor_total"> | null | undefined
+): string | null {
+  if (!fatura) return "Fatura não encontrada";
+  if (!Array.isArray(fatura.itens) || fatura.itens.length === 0) {
+    return MENSAGEM_EMISSAO_FATURA_BLOQUEADA;
+  }
+  if (Math.round(num(fatura.valor_total) * 100) <= 0) {
+    return MENSAGEM_EMISSAO_FATURA_BLOQUEADA;
+  }
+  return null;
+}
+
 /**
  * Observação automática: "Referente aos romaneios nº X, Y e Z."
  * Regras: ignora vazios, não repete, mantém ordem dos itens.
@@ -315,6 +335,92 @@ export async function adicionarItemFatura(input: AdicionarItemFaturaInput): Prom
   }
 }
 
+export interface CriarFaturaComItensInput {
+  fatura: CriarFaturaInput;
+  itens: Array<Omit<AdicionarItemFaturaInput, "fatura_id">>;
+}
+
+/**
+ * Remove somente o rascunho recém-criado na MESMA operação (sem emissão/AR).
+ * Nunca remove fatura aprovada/emitida, com Conta a Receber ou de outro fluxo.
+ */
+async function removerRascunhoFaturaRecemCriada(
+  faturaId: string
+): Promise<{ removido: boolean; erro?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from("faturas")
+      .select("id, status, conta_receber_id")
+      .eq("id", faturaId)
+      .maybeSingle();
+    if (error || !data) {
+      return { removido: false, erro: error?.message || "Rascunho não encontrado" };
+    }
+    const row = data as Record<string, unknown>;
+    if (row.status !== "rascunho" || row.conta_receber_id) {
+      return { removido: false, erro: "Fatura não está em rascunho sem vínculo" };
+    }
+    const del = await supabase
+      .from("faturas")
+      .delete()
+      .eq("id", faturaId)
+      .eq("status", "rascunho");
+    if (del.error) return { removido: false, erro: del.error.message };
+    return { removido: true };
+  } catch (e) {
+    return { removido: false, erro: (e instanceof Error ? e.message : "") || "Erro ao remover rascunho" };
+  }
+}
+
+/**
+ * Cria rascunho + itens como uma operação única (rollback compensatório).
+ * Se qualquer item falhar (ex.: SERVIÇO_JA_FATURADO), remove o cabeçalho
+ * recém-criado e devolve o erro técnico real para a UI — nunca deixa uma
+ * fatura vazia/R$ 0,00 silenciosa.
+ */
+export async function criarFaturaComItens(
+  input: CriarFaturaComItensInput
+): Promise<{ success: boolean; fatura?: FaturaComItens; error?: string }> {
+  if (!input.fatura?.cliente_id) return { success: false, error: "Cliente é obrigatório" };
+  if (!Array.isArray(input.itens) || input.itens.length === 0) {
+    return { success: false, error: "Selecione ao menos um serviço para criar a fatura." };
+  }
+  const res = await criarRascunhoFatura(input.fatura);
+  if (!res.success || !res.fatura) {
+    return { success: false, error: res.error || "Erro ao criar rascunho da fatura" };
+  }
+  const faturaId = res.fatura.id;
+
+  for (let i = 0; i < input.itens.length; i++) {
+    const itemRes = await adicionarItemFatura({ ...input.itens[i], fatura_id: faturaId });
+    if (!itemRes.success) {
+      const erroTecnico = (itemRes.error || "erro desconhecido").replace(/[.\s]+$/, "");
+      const limpeza = await removerRascunhoFaturaRecemCriada(faturaId);
+      const sufixo = limpeza.removido
+        ? " O rascunho vazio foi removido."
+        : " O rascunho vazio não pôde ser removido automaticamente; verifique a lista de faturas.";
+      return {
+        success: false,
+        error: `Falha ao incluir os serviços na fatura (serviço ${i + 1}): ${erroTecnico}.${sufixo}`,
+      };
+    }
+  }
+
+  const fatura = await buscarFaturaComItens(faturaId);
+  const validacao = validarFaturaParaEmissao(fatura);
+  if (!fatura || validacao) {
+    const limpeza = await removerRascunhoFaturaRecemCriada(faturaId);
+    const detalhe = fatura
+      ? `Nenhum item foi confirmado na fatura (${fatura.itens.length} item(ns); total R$ ${num(fatura.valor_total).toFixed(2).replace(".", ",")}).`
+      : "A fatura foi criada, mas não foi possível recarregar os itens.";
+    return {
+      success: false,
+      error: `${detalhe}${limpeza.removido ? " O rascunho vazio foi removido." : " O rascunho vazio não pôde ser removido automaticamente; verifique a lista de faturas."}`,
+    };
+  }
+  return { success: true, fatura };
+}
+
 /** Remove item (apenas fatura em rascunho — banco bloqueia emitida). */
 export async function removerItemFatura(itemId: string): Promise<{ success: boolean; error?: string }> {
   try {
@@ -365,7 +471,13 @@ export async function atualizarFatura(
 
 /** Emite a fatura via RPC transacional (gera número + Conta a Receber). */
 export async function emitirFatura(faturaId: string): Promise<{ success: boolean; numero?: string; numeroCliente?: number; contaReceberId?: string; error?: string }> {
+  if (!faturaId) return { success: false, error: "Fatura é obrigatória" };
   try {
+    // Trava defensiva no service (além da UI e da RPC): nunca emitir fatura vazia/R$ 0,00.
+    const atual = await buscarFaturaComItens(faturaId);
+    const bloqueio = validarFaturaParaEmissao(atual);
+    if (bloqueio) return { success: false, error: bloqueio };
+
     const { data, error } = await supabase.rpc("f_emitir_fatura", { p_fatura_id: faturaId });
     if (error) return { success: false, error: error.message };
     const r = data as { success?: boolean; error?: string; numero?: string; numero_cliente?: number; conta_receber_id?: string; valor_total?: number; vencimento?: string };
@@ -566,6 +678,10 @@ export interface DadosClienteFatura {
   emailsPara?: string[];
   emailsCopia?: string[];
   todosEmails?: string[];
+  /** E-mail corporativo do cadastro (fallback quando não há e-mail financeiro). */
+  email?: string | null;
+  /** E-mail financeiro dedicado (clientes.email_financeiro). */
+  emailFinanceiro?: string | null;
 }
 
 /** Endereço estruturado do cliente (tabela enderecos_clientes). */
@@ -678,7 +794,7 @@ export async function buscarDadosEmpresaParaFatura(): Promise<DadosEmpresaFatura
   let codigoBanco = "";
   let digito = "";
   let tipoConta = "";
-  let pixTipo = "";
+  const pixTipo = "";
   let estiloPdfPadrao: EstiloPdfFatura = ESTILO_PDF_FATURA_PADRAO;
 
   // ── FONTE 1: config_financeira_empresa (Config. Financeiras — cadastro completo)
@@ -808,7 +924,7 @@ export async function buscarClienteParaFatura(clienteId: string): Promise<DadosC
         .from("clientes")
         // FIN-01.1 BUG-2 FIX: coluna "endereco" NÃO existe em clientes.
         // Usar colunas reais: logradouro, numero, complemento, bairro, cidade, uf, cep
-        .select("razao_social, nome_fantasia, cnpj, ie, inscricao_municipal, logradouro, numero, complemento, bairro, cidade, uf, cep, vencimento_padrao, tipo_cobranca, tabela_valores_padrao_id, email, contatos_adicionais, metadata")
+        .select("razao_social, nome_fantasia, cnpj, ie, inscricao_municipal, logradouro, numero, complemento, bairro, cidade, uf, cep, vencimento_padrao, tipo_cobranca, tabela_valores_padrao_id, email, email_financeiro, emails_copia, contatos_adicionais, metadata")
         .eq("id", clienteId)
         .maybeSingle(),
       buscarEnderecoPrincipalCliente(clienteId),
@@ -859,6 +975,9 @@ export async function buscarClienteParaFatura(clienteId: string): Promise<DadosC
       emailsPara: destinatarios.para,
       emailsCopia: destinatarios.cc,
       todosEmails: destinatarios.todos,
+      email: (typeof data.email === "string" ? data.email.trim() : "") || null,
+      emailFinanceiro:
+        (typeof data.email_financeiro === "string" ? data.email_financeiro.trim() : "") || null,
     };
   } catch {
     return null;
