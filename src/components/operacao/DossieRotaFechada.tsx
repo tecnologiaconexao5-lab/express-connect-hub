@@ -46,7 +46,19 @@ import {
   type TemposOperacionaisReais,
 } from "@/services/escala/escalaTemposService";
 import { obterLabelStatus } from "./escalaStatus";
-import { formatarDataHoraBR, formatarHoraBR } from "@/lib/formatDates";
+import {
+  formatarDataHoraChecklistSP,
+  formatarDataHoraOperacaoSP,
+  formatarHoraOperacaoSP,
+} from "@/lib/operacaoTempo";
+import {
+  montarEnderecoParada,
+  normalizarStatusParadaChave,
+  ordenarParadasOperacao,
+  podTemRegistroRaio,
+  rotuloStatusParada,
+  vincularPodsPorParada,
+} from "@/lib/operacaoParadas";
 
 interface ParadaRota {
   id: string;
@@ -70,10 +82,12 @@ interface ParadaRota {
 
 interface PodRota {
   id: string;
+  parada_id: string | null;
   nome_recebedor: string | null;
   documento_recebedor: string | null;
   receiver_relationship: string | null;
   data_hora_entrega: string | null;
+  created_at: string | null;
   status: string | null;
   observacao: string | null;
   foto_entrega_url: string | null;
@@ -115,14 +129,18 @@ export interface DossieRotaFechadaProps {
 const STATUS_PARADA_BADGE: Record<string, string> = {
   entregue: "border-emerald-200 bg-emerald-50 text-emerald-700",
   concluida: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  chegou: "border-blue-200 bg-blue-50 text-blue-700",
   no_local: "border-blue-200 bg-blue-50 text-blue-700",
   devolvida: "border-amber-200 bg-amber-50 text-amber-700",
   ocorrencia: "border-rose-200 bg-rose-50 text-rose-700",
+  em_rota: "border-indigo-200 bg-indigo-50 text-indigo-700",
   pendente: "border-slate-200 bg-slate-50 text-slate-600",
 };
 
-const fmtDataHora = (d?: string | null) => formatarDataHoraBR(d) || "—";
-const fmtHora = (d?: string | null) => formatarHoraBR(d) || "—";
+const fmtDataHora = (d?: string | null, ref?: string | null) =>
+  formatarDataHoraOperacaoSP(d, ref) || "—";
+const fmtHora = (d?: string | null, ref?: string | null) =>
+  formatarHoraOperacaoSP(d, ref) || "—";
 const money = (v: unknown) => {
   const n = Number(v);
   return (Number.isFinite(n) ? n : 0).toLocaleString("pt-BR", {
@@ -132,12 +150,15 @@ const money = (v: unknown) => {
 };
 
 function normalizarStatusParada(status: string | null | undefined): string {
-  const s = String(status || "").toLowerCase();
-  if (/entreg|baixa|conclu/.test(s)) return "entregue";
-  if (/devolu|recus|reversa/.test(s)) return "devolvida";
-  if (/ocorr|falha|problema/.test(s)) return "ocorrencia";
-  if (/no_local|chegou|chegada/.test(s)) return "no_local";
-  return "pendente";
+  return normalizarStatusParadaChave(status);
+}
+
+/** Se existe POD válido vinculado, o status real da parada é o da entrega (nunca "chegou"). */
+function statusEfetivoParada(p: ParadaRota, pod: PodRota | undefined): string | null {
+  if (pod && (pod.data_hora_entrega || /entreg|deliver/i.test(String(pod.status || "")))) {
+    return pod.status || "entregue";
+  }
+  return p.status;
 }
 
 interface ChecklistVeiculoView {
@@ -153,14 +174,14 @@ function lerChecklistVeiculo(meta: Record<string, any> | undefined): ChecklistVe
     (typeof raw?.foto_url === "string" && raw.foto_url) ||
     (typeof raw?.foto_veiculo_url === "string" && raw.foto_veiculo_url) ||
     null;
-  const horario = raw?.horario || raw?.data_hora || raw?.preenchido_em || null;
+  const horario = raw?.registrado_em || raw?.horario || raw?.data_hora || raw?.preenchido_em || null;
   const colecao: any[] = Array.isArray(raw?.itens)
     ? raw.itens
     : Array.isArray(raw)
       ? raw
       : raw && typeof raw === "object"
         ? Object.entries(raw)
-            .filter(([k]) => !["foto_url", "foto_veiculo_url", "horario", "data_hora", "preenchido_em"].includes(k))
+            .filter(([k]) => !["foto_url", "foto_veiculo_url", "registrado_em", "horario", "data_hora", "preenchido_em", "atualizado_em", "created_at", "updated_at"].includes(k))
             .map(([k, v]) => ({ item: k, ...(typeof v === "object" && v ? (v as Record<string, any>) : { status: v }) }))
         : [];
   const itens = colecao.map((it: any) => {
@@ -274,7 +295,7 @@ export default function DossieRotaFechada({
           .order("sequencia", { ascending: true }),
         supabase
           .from("entregas_protocolo")
-          .select("id, nome_recebedor, documento_recebedor, receiver_relationship, data_hora_entrega, status, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, latitude, longitude, fora_geofence, distancia_parada_metros, justificativa_geofence")
+          .select("id, parada_id, nome_recebedor, documento_recebedor, receiver_relationship, data_hora_entrega, created_at, status, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, latitude, longitude, fora_geofence, distancia_parada_metros, justificativa_geofence")
           .eq("alocacao_id", alocacaoId)
           .order("data_hora_entrega", { ascending: true }),
         supabase
@@ -319,10 +340,12 @@ export default function DossieRotaFechada({
       const pods: PodRota[] = await Promise.all(
         ((podsRes.data || []) as Record<string, unknown>[]).map(async (p) => ({
           id: String(p.id),
+          parada_id: (p.parada_id as string) || null,
           nome_recebedor: (p.nome_recebedor as string) || null,
           documento_recebedor: (p.documento_recebedor as string) || null,
           receiver_relationship: (p.receiver_relationship as string) || null,
           data_hora_entrega: (p.data_hora_entrega as string) || null,
+          created_at: (p.created_at as string) || null,
           status: (p.status as string) || null,
           observacao: (p.observacao as string) || null,
           foto_entrega_url: await resolverMidiaPod((p.foto_entrega_url as string) || null),
@@ -348,25 +371,27 @@ export default function DossieRotaFechada({
 
       setDados({
         aloc: { ...(alocacaoRef.current || {}), ...alocRow, clienteNome, unidade },
-        paradas: ((paradasRes.data || []) as Record<string, unknown>[]).map((p) => ({
-          id: String(p.id),
-          sequencia: Number(p.sequencia) || 0,
-          tipo: (p.tipo as string) || null,
-          status: (p.status as string) || null,
-          destinatario: (p.destinatario as string) || null,
-          endereco: (p.endereco as string) || null,
-          numero: (p.numero as string) || null,
-          bairro: (p.bairro as string) || null,
-          cidade: (p.cidade as string) || null,
-          uf: (p.uf as string) || null,
-          numero_nota: (p.numero_nota as string) || null,
-          volumes: p.volumes != null ? Number(p.volumes) : null,
-          data_hora: (p.data_hora as string) || null,
-          ocorrencia: (p.ocorrencia as string) || null,
-          latitude: p.latitude != null ? Number(p.latitude) : null,
-          longitude: p.longitude != null ? Number(p.longitude) : null,
-          metadata: (p.metadata as Record<string, any>) || null,
-        })),
+        paradas: ordenarParadasOperacao(
+          ((paradasRes.data || []) as Record<string, unknown>[]).map((p) => ({
+            id: String(p.id),
+            sequencia: Number(p.sequencia) || 0,
+            tipo: (p.tipo as string) || null,
+            status: (p.status as string) || null,
+            destinatario: (p.destinatario as string) || null,
+            endereco: (p.endereco as string) || null,
+            numero: (p.numero as string) || null,
+            bairro: (p.bairro as string) || null,
+            cidade: (p.cidade as string) || null,
+            uf: (p.uf as string) || null,
+            numero_nota: (p.numero_nota as string) || null,
+            volumes: p.volumes != null ? Number(p.volumes) : null,
+            data_hora: (p.data_hora as string) || null,
+            ocorrencia: (p.ocorrencia as string) || null,
+            latitude: p.latitude != null ? Number(p.latitude) : null,
+            longitude: p.longitude != null ? Number(p.longitude) : null,
+            metadata: (p.metadata as Record<string, any>) || null,
+          })),
+        ),
         pods,
         km: kmAloc,
         tempos: tempos || null,
@@ -423,7 +448,10 @@ export default function DossieRotaFechada({
     const franquia = Number(meta.faturamento?.franquia_km ?? 0) || 0;
     const kmExcedente = Math.max(kmTotal - franquia, 0);
     const paradas = dados?.paradas || [];
-    const entregues = paradas.filter((p) => normalizarStatusParada(p.status) === "entregue").length;
+    const entregues = paradas.filter((p) => {
+      const st = normalizarStatusParada(p.status);
+      return st === "entregue" || st === "concluida";
+    }).length;
     const devolvidas = paradas.filter((p) => normalizarStatusParada(p.status) === "devolvida").length;
     const pendentes = paradas.length - entregues - devolvidas;
     const valorCliente =
@@ -461,6 +489,10 @@ export default function DossieRotaFechada({
   }, [dados]);
 
   const checklistVeiculo = useMemo(() => lerChecklistVeiculo(dados?.aloc?.metadata), [dados]);
+  const podPorParada = useMemo(
+    () => vincularPodsPorParada(dados?.paradas || [], dados?.pods || []),
+    [dados],
+  );
   const codigoAlocacao = String(dados?.aloc?.codigo_alocacao || alocacao?.codigoAlocacao || "");
 
   const midias = useMemo<LightboxMedia[]>(() => {    const lista: LightboxMedia[] = [];
@@ -534,30 +566,32 @@ export default function DossieRotaFechada({
 
       if (checklistVeiculo.itens.length > 0 || checklistVeiculo.horario) {
         linha("CHECKLIST DIÁRIO DO VEÍCULO", 12, true);
-        if (checklistVeiculo.horario) linha(`Preenchido em: ${fmtDataHora(checklistVeiculo.horario)}`, 9);
+        if (checklistVeiculo.horario) linha(`Preenchido em: ${formatarDataHoraChecklistSP(checklistVeiculo.horario)}`, 9);
         checklistVeiculo.itens.forEach((it) => linha(`• ${it.titulo}: ${it.status}${it.horario ? ` (${fmtHora(it.horario)})` : ""}`, 8));
         y += 3;
       }
 
       linha("PARADAS / PROTOCOLOS", 12, true);
-      (dados.paradas || []).forEach((p, i) => {
-        const pod = dados.pods[i];
+      ordenarParadasOperacao(dados.paradas || []).forEach((p, i) => {
+        const pod = podPorParada.get(p.id);
         const metaParada = p.metadata || {};
         const pin = metaParada.pin_entrega != null ? String(metaParada.pin_entrega) : "";
         const bipagem = lerBipagem(metaParada, p.volumes);
         const reordenacoes = lerReordenacao(metaParada);
         linha(
-          `${p.sequencia}. ${p.destinatario || "Parada"} — ${normalizarStatusParada(p.status)}` +
+          `${i + 1}. ${p.destinatario || "Parada"} — ${rotuloStatusParada(statusEfetivoParada(p, pod))}` +
             (pod?.nome_recebedor ? ` · Recebedor: ${pod.nome_recebedor}` : "") +
-            (pod?.data_hora_entrega ? ` · ${fmtDataHora(pod.data_hora_entrega)}` : "") +
+            (pod?.data_hora_entrega ? ` · ${fmtDataHora(pod.data_hora_entrega, p.data_hora)}` : "") +
             (pin ? ` · PIN: ${pin}` : ""),
           9,
         );
-        linha(
-          `   Geofencing: ${pod?.fora_geofence ? `FORA DO RAIO${pod.distancia_parada_metros != null ? ` (${Math.round(pod.distancia_parada_metros)}m)` : ""}` : "Dentro do raio"}` +
-            (pod?.justificativa_geofence ? ` · Justificativa: ${pod.justificativa_geofence}` : ""),
-          8,
-        );
+        if (podTemRegistroRaio(pod)) {
+          linha(
+            `   Geofencing: ${pod?.fora_geofence ? `FORA DO RAIO${pod.distancia_parada_metros != null ? ` (${Math.round(pod.distancia_parada_metros)}m)` : ""}` : "Dentro do raio"}` +
+              (pod?.justificativa_geofence ? ` · Justificativa: ${pod.justificativa_geofence}` : ""),
+            8,
+          );
+        }
         if (bipagem) {
           linha(
             `   Bipagem: ${bipagem.bipados ?? "—"}${bipagem.esperados != null ? ` / ${bipagem.esperados}` : ""} vol` +
@@ -613,7 +647,7 @@ export default function DossieRotaFechada({
     } finally {
       setGerandoPdf(false);
     }
-  }, [dados, resumo, midias, alocacaoId, checklistVeiculo, codigoAlocacao]);
+  }, [dados, resumo, midias, alocacaoId, checklistVeiculo, codigoAlocacao, podPorParada]);
 
   const abrirEmailRelatorio = useCallback(async () => {
     if (!dados) return;
@@ -754,7 +788,7 @@ export default function DossieRotaFechada({
               <div className="rounded-xl border border-slate-200 bg-white p-4">
                 <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
                   <ShieldCheck className="h-3.5 w-3.5" /> Checklist Diário do Veículo
-                  {checklistVeiculo.horario && <span className="ml-2 text-[10px] font-medium normal-case text-slate-500">· {fmtDataHora(checklistVeiculo.horario)}</span>}
+                  {checklistVeiculo.horario && <span className="ml-2 text-[10px] font-medium normal-case text-slate-500">· {formatarDataHoraChecklistSP(checklistVeiculo.horario)}</span>}
                 </p>
                 {checklistVeiculo.itens.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
@@ -818,8 +852,9 @@ export default function DossieRotaFechada({
               ) : (
                 <div className="space-y-2">
                   {dados.paradas.map((p, idx) => {
-                    const pod = dados.pods[idx];
-                    const st = normalizarStatusParada(p.status);
+                    const pod = podPorParada.get(p.id);
+                    const statusEfetivo = statusEfetivoParada(p, pod);
+                    const st = normalizarStatusParada(statusEfetivo);
                     const metaParada = p.metadata || {};
                     const pin = metaParada.pin_entrega != null ? String(metaParada.pin_entrega) : "";
                     const bipagem = lerBipagem(metaParada, p.volumes);
@@ -829,15 +864,15 @@ export default function DossieRotaFechada({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="min-w-0">
                             <p className="truncate text-xs font-bold text-slate-800">
-                              {p.sequencia}. {p.destinatario || p.endereco || "Parada"}
+                              {idx + 1}. {p.destinatario || p.endereco || "Parada"}
                               {p.numero_nota ? <span className="ml-2 text-[10px] font-semibold text-slate-500">NF {p.numero_nota}</span> : null}
                             </p>
                             <p className="truncate text-[10px] text-slate-500">
-                              {[p.endereco, p.numero, p.bairro, p.cidade && `${p.cidade}/${p.uf || ""}`].filter(Boolean).join(", ") || "—"}
+                              {montarEnderecoParada(p)}
                             </p>
                           </div>
                           <Badge variant="outline" className={`text-[10px] ${STATUS_PARADA_BADGE[st] || STATUS_PARADA_BADGE.pendente}`}>
-                            {p.status || "pendente"}
+                            {rotuloStatusParada(statusEfetivo)}
                           </Badge>
                         </div>
 
@@ -850,8 +885,10 @@ export default function DossieRotaFechada({
                         <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] md:grid-cols-5">
                           <InfoPequena label="Recebedor" valor={pod?.nome_recebedor || "—"} />
                           <InfoPequena label="RG/CPF" valor={pod?.documento_recebedor || "—"} />
-                          <InfoPequena label="Vínculo" valor={pod?.receiver_relationship || "—"} />
-                          <InfoPequena label="Data/Hora" valor={pod?.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")} />
+                          {pod?.receiver_relationship ? (
+                            <InfoPequena label="Vínculo" valor={pod.receiver_relationship} />
+                          ) : null}
+                          <InfoPequena label="Data/Hora" valor={pod?.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega, p.data_hora) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")} />
                           <InfoPequena
                             label="Coordenadas"
                             valor={
@@ -895,16 +932,18 @@ export default function DossieRotaFechada({
                               <ShieldCheck className="h-3 w-3" /> PIN de entrega: {pin}
                             </Badge>
                           )}
-                          {pod?.fora_geofence ? (
-                            <Badge className="gap-1 border border-rose-200 bg-rose-50 text-[10px] text-rose-700">
-                              <ShieldAlert className="h-3 w-3" />
-                              Fora do Raio{pod.distancia_parada_metros != null ? ` • ${Math.round(pod.distancia_parada_metros)}m` : ""}
-                              {pod.justificativa_geofence ? ` · ${pod.justificativa_geofence}` : ""}
-                            </Badge>
-                          ) : (
-                            <Badge className="gap-1 border border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700">
-                              <ShieldCheck className="h-3 w-3" /> Dentro do Raio
-                            </Badge>
+                          {podTemRegistroRaio(pod) && (
+                            pod?.fora_geofence ? (
+                              <Badge className="gap-1 border border-rose-200 bg-rose-50 text-[10px] text-rose-700">
+                                <ShieldAlert className="h-3 w-3" />
+                                Fora do Raio{pod.distancia_parada_metros != null ? ` • ${Math.round(pod.distancia_parada_metros)}m` : ""}
+                                {pod.justificativa_geofence ? ` · ${pod.justificativa_geofence}` : ""}
+                              </Badge>
+                            ) : (
+                              <Badge className="gap-1 border border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700">
+                                <ShieldCheck className="h-3 w-3" /> Dentro do Raio
+                              </Badge>
+                            )
                           )}
                           {pod?.foto_canhoto_url && (
                             <button
@@ -941,7 +980,7 @@ export default function DossieRotaFechada({
                               />
                             </button>
                             <p className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[9px] font-semibold text-slate-500">
-                              <span>{pod.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")}</span>
+                              <span>{pod.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega, p.data_hora) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")}</span>
                               <span className="font-mono">
                                 {pod.latitude != null && pod.longitude != null
                                   ? `${Number(pod.latitude).toFixed(5)}, ${Number(pod.longitude).toFixed(5)}`

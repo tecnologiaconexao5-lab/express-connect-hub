@@ -57,10 +57,12 @@ import {
   formatarDataHoraOperacao,
   formatarHoraOperacao,
   minutosEntreOperacao,
+  parseInstanteOperacao,
   type RelatorioExecutivoJornada,
   type RelatorioExecutivoMidia,
   type RelatorioExecutivoTimelineItem,
 } from "@/services/operacao/programacaoOperacionalService";
+import { formatarDataHoraChecklistSP } from "@/lib/operacaoTempo";
 
 /**
  * Relatório Executivo da Operação.
@@ -178,8 +180,7 @@ function fmtHora(v: string | null | undefined): string {
 }
 
 function fmtDataHoraChecklist(v: string | null | undefined): string {
-  const texto = fmtDataHora(v);
-  return texto && texto !== "—" ? texto.replace(",", "") : texto;
+  return formatarDataHoraChecklistSP(v);
 }
 
 function formatarCronometro(segundos: number): string {
@@ -634,17 +635,29 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
     const repasse = Number(aloc?.repasse ?? meta?.totals?.prestador?.total ?? aloc?.totals?.total ?? 0) || 0;
     const margem = receita - repasse;
 
-    // Cronômetro ao vivo: chegou no CD e ainda não iniciou a rota.
-    const chegadaTs = chegadaRealRaw ? new Date(chegadaRealRaw).getTime() : NaN;
+    // Cronômetro ao vivo SOMENTE enquanto aguarda o carregamento.
+    // Encerra ao iniciar carregamento/sair para rota ou quando a operação já
+    // está em rota/concluída/finalizada (não conta eternamente).
+    const statusAlocNorm = String(aloc?.status || os?.status || "").toLowerCase();
+    const saiuDaEspera =
+      Boolean(saidaRota) ||
+      Boolean(inicioCarregamento) ||
+      Boolean(fimCarregamento) ||
+      Boolean(aloc?.finalizada) ||
+      ["em_rota", "operacao", "concluida", "concluido", "finalizada", "finalizado", "entregue"].includes(
+        statusAlocNorm,
+      );
+    const chegadaTs = chegadaRealRaw ? parseInstanteOperacao(chegadaRealRaw)?.getTime() ?? NaN : NaN;
     const aguardandoAtivo =
       Boolean(chegadaRealRaw) &&
-      !saidaRota &&
+      !saiuDaEspera &&
       Number.isFinite(chegadaTs);
     const segundosAguardando = aguardandoAtivo
       ? Math.max(0, Math.floor((agoraMs - chegadaTs) / 1000))
       : null;
     const cronometroAguardando =
       segundosAguardando !== null ? formatarCronometro(segundosAguardando) : null;
+    const aguardeConcluido = !aguardandoAtivo && (aguardeMin !== null || saiuDaEspera);
 
     return {
       agendado: fmtHora(jornada?.agendado || aloc?.horarioInicio) || "—",
@@ -666,12 +679,18 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       aguardandoAtivo,
       segundosAguardando,
       cronometroAguardando,
+      aguardeConcluido,
+      saiuDaEspera,
     };
-  }, [aloc, tempos, detalhe?.jornada, agoraMs]);
+  }, [aloc, os, tempos, detalhe?.jornada, agoraMs]);
 
+  // Prefere as paradas REAIS de rota_paradas (pontosFallback, já enriquecidos
+  // e vinculados por parada_id); o comprovante só é usado se não houver paradas.
   const pontos: PontoComprovanteOS[] = useMemo(() => {
+    const fallback = detalhe?.pontosFallback || [];
+    if (fallback.length > 0) return fallback;
     if (detalhe?.comprovante && detalhe.comprovante.pontos.length > 0) return detalhe.comprovante.pontos;
-    return detalhe?.pontosFallback || [];
+    return [];
   }, [detalhe]);
 
   const midiasRelatorio = useMemo<LightboxMedia[]>(() => {
@@ -705,7 +724,9 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   const pontoOrigem = useMemo(() => pontos.find(ehPontoOrigem) || null, [pontos]);
   const paradasEntrega = useMemo(() => pontos.filter((p) => !ehPontoOrigem(p)), [pontos]);
-  const cdConcluido = Boolean(metricas.fimCarregamento || metricas.saidaRota);
+  const cdConcluido = Boolean(
+    metricas.fimCarregamento || metricas.saidaRota || metricas.saiuDaEspera,
+  );
 
   const origemEndereco = useMemo(
     () => pontoOrigem?.enderecoCompleto || enderecoOrigemAlocacao(aloc, os),
@@ -802,7 +823,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
           ? `Aguardando carregamento há ${metricas.cronometroAguardando}`
           : metricas.aguardeMin !== null
             ? `Tempo aguardando concluído: ${formatarDuracaoMin(metricas.aguardeMin)}`
-            : "Sem registro de início de carregamento/saída para rota.",
+            : metricas.aguardeConcluido
+              ? "Aguardando carregamento: concluído."
+              : metricas.chegadaRealTimestamp
+                ? "Sem registro de início de carregamento/saída para rota."
+                : "Aguardando registro de chegada pelo App do motorista.",
         didatica: "Tempo entre a chegada no CD e o início do carregamento/saída para a rota.",
       },
       {
@@ -1000,9 +1025,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
         `Tempo de aguarde no pátio: ${
           metricas.aguardandoAtivo
             ? `Aguardando carregamento há ${metricas.cronometroAguardando}`
-            : metricas.aguardeMin === null
-              ? "—"
-              : formatarDuracaoMin(metricas.aguardeMin)
+            : metricas.aguardeMin !== null
+              ? formatarDuracaoMin(metricas.aguardeMin)
+              : metricas.aguardeConcluido
+                ? "Concluído"
+                : "Não registrado"
         }`,
       );
       linha(`Tempo de carregamento: ${metricas.carregamentoMin === null ? "—" : formatarDuracaoMin(metricas.carregamentoMin)}`);
@@ -1263,9 +1290,11 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                     value={
                       metricas.aguardandoAtivo
                         ? `Aguardando carregamento há ${metricas.cronometroAguardando}`
-                        : metricas.aguardeMin === null
-                          ? "—"
-                          : formatarDuracaoMin(metricas.aguardeMin)
+                        : metricas.aguardeMin !== null
+                          ? formatarDuracaoMin(metricas.aguardeMin)
+                          : metricas.aguardeConcluido
+                            ? "Concluído"
+                            : "Não registrado"
                     }
                     tone={metricas.aguardandoAtivo ? "amber" : "slate"}
                     badge={metricas.aguardandoAtivo ? { label: "Ao vivo", tone: "emerald" } : null}
@@ -1672,7 +1701,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                                 />
                               )}
                               <FotoGrupo
-                                titulo="Foto da Entrega / Mercadoria"
+                                   titulo="Foto da Entrega / Local"
                                 icon={<Camera className="w-3 h-3" />}
                                 fotos={fotosMercadoria}
                                 onPreview={setLightboxUrl}

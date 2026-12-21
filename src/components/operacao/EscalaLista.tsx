@@ -306,6 +306,8 @@ function mapAlocacaoRow(r: any) {
     data: (r.data_escala && r.data_escala.includes("T") ? r.data_escala.split("T")[0] : r.data_escala) + "T12:00:00",
     turno: r.turno,
     status: r.status,
+    finalizada: r.finalizada === true,
+    dataFinalizacao: r.data_finalizacao || null,
     statusPagamento: r.status_pagamento,
     os: meta.os || "",
     osNumero: r.ordens_servico?.numero || meta.os || "",
@@ -323,7 +325,7 @@ function mapAlocacaoRow(r: any) {
     tempoInicioCarregamento: meta.tempoInicioCarregamento || "",
     tempoFimCarregamento: meta.tempoFimCarregamento || "",
     tempoSaidaRua: meta.tempoSaidaRua || "",
-    tempoFinalizacaoEntregas: meta.tempoFinalizacaoEntregas || "",
+    tempoFinalizacaoEntregas: meta.tempoFinalizacaoEntregas || r.data_finalizacao || r.horario_fim_real || "",
     prestadorVeiculo: { tipo_veiculo: r.tipo_veiculo, placa: r.placa },
     financeiro: meta.financeiro || {},
     descontoPrestador,
@@ -987,7 +989,7 @@ export default function EscalaLista() {
         const { data, error } = await supabase
           .from('alocacoes_escala')
           .select(`
-            id, data_escala, status, status_pagamento, turno, tipo_veiculo, placa, codigo_alocacao,
+            id, data_escala, status, finalizada, data_finalizacao, horario_fim_real, status_pagamento, turno, tipo_veiculo, placa, codigo_alocacao,
             valor_fixo, valor_frete, valor_pedagio, valor_combustivel, valor_ajudante,
             valor_adicional, valor_desconto, valor_desconto_prestador, valor_total, km_realizados, metadata, observacoes,
             origem, destino, modalidade, enderecos, total_paradas, romaneio_cliente, valor_cliente, valor_prestador, endereco_origem,
@@ -1003,7 +1005,6 @@ export default function EscalaLista() {
         if (!error && data) {
           if (data.length > 0) {
             const mapped = data.map(mapAlocacaoRow);
-            console.log("[DEBUG] loadAlocacoes retornou:", mapped.length, "registros", mapped);
             setAlocacoes(mapped);
           } else {
             setAlocacoes([]);
@@ -1563,6 +1564,13 @@ export default function EscalaLista() {
       atrasados: itens.filter((x) => x.p.atrasoMin !== null && x.p.atrasoMin > 0).length,
       comJustificativa: itens.filter((x) => x.p.comJustificativa).length,
       emOperacao: itens.filter((x) => x.p.emOperacao).length,
+      emRotaConf: itens.filter((x) => {
+        const st = String(x.a.status || "").toLowerCase();
+        return (
+          x.p.emOperacao ||
+          ["em_rota", "operacao", "carregando", "confirmado", "confirmada"].includes(st)
+        );
+      }).length,
       naoIniciaram: itens.filter((x) => x.p.naoIniciou).length,
       encerraram: itens.filter((x) => x.p.encerrou).length,
       documentacaoPendente: itens.filter((x) => x.p.documentacaoPendente).length,
@@ -3148,7 +3156,7 @@ export default function EscalaLista() {
        {/* Quick KPIs as Operational Chips */}
        <div className="flex items-center gap-2 shrink-0 px-4 py-1.5 bg-slate-100 border-b border-slate-200 overflow-x-auto custom-scrollbar">
           <Badge variant="outline" className="bg-blue-50/80 text-blue-700 border-blue-200 flex items-center gap-1.5 px-2 py-0.5"><Truck className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{listaControleDiario.length}</span> <span className="text-[9px] uppercase font-semibold">Alocações</span></Badge>
-          <Badge variant="outline" className="bg-emerald-50/80 text-emerald-700 border-emerald-200 flex items-center gap-1.5 px-2 py-0.5"><CheckCircle className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{listaControleDiario.filter(a => a.status === 'operacao' || a.status === 'confirmado' || a.statusPagamento === 'a pagar').length}</span> <span className="text-[9px] uppercase font-semibold">Em Rota/Conf.</span></Badge>
+          <Badge variant="outline" className="bg-emerald-50/80 text-emerald-700 border-emerald-200 flex items-center gap-1.5 px-2 py-0.5"><CheckCircle className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{presencaResumo.emRotaConf}</span> <span className="text-[9px] uppercase font-semibold">Em Rota/Conf.</span></Badge>
            <Badge variant="outline" className="bg-amber-50/80 text-amber-700 border-amber-200 flex items-center gap-1.5 px-2 py-0.5"><Clock className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">{listaControleDiario.filter(a => ['aguardando_aceite', 'planejado', 'aguardando'].includes((a.status || '').toLowerCase())).length}</span> <span className="text-[9px] uppercase font-semibold">Aguardando</span></Badge>
           <Badge variant="outline" className="bg-orange-50/80 text-orange-700 border-orange-200 flex items-center gap-1.5 px-2 py-0.5"><DollarSign className="w-3.5 h-3.5 opacity-70"/> <span className="font-bold text-sm">R$ {listaControleDiario.reduce((acc, a) => acc + (a.totals?.total ?? a.metadata?.totals?.prestador?.total ?? 0), 0).toLocaleString('pt-BR', {minimumFractionDigits: 2})}</span> <span className="text-[9px] uppercase font-semibold">Repasse</span></Badge>
        </div>

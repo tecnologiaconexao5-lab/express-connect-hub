@@ -14,6 +14,19 @@ import { formatarEnderecoCompleto } from "./romaneioImportService";
 import { buscarTemposReaisAlocacao, type TemposOperacionaisReais } from "@/services/escala/escalaTemposService";
 import { buscarComprovanteOS, type ComprovanteOSResumo, type PontoComprovanteOS } from "@/services/comprovantes/comprovantesService";
 import { resolverUrlMidiaOperacional } from "@/services/documentos/documentoStorageService";
+import {
+  formatarDataHoraChecklistSP,
+  formatarDataHoraOperacaoSP,
+  formatarHoraOperacaoSP,
+  normalizarTimestampOperacao,
+  parseOperacaoTimestamp,
+} from "@/lib/operacaoTempo";
+import {
+  ehParadaColeta,
+  montarEnderecoParada,
+  ordenarParadasOperacao,
+  rotuloStatusParada,
+} from "@/lib/operacaoParadas";
 
 export type ModalidadeRoteiro = "programacao_dedicada" | "roteiro_ecommerce";
 
@@ -569,35 +582,15 @@ function relBool(v: unknown): boolean {
 }
 
 export function parseInstanteOperacao(valor: string | null | undefined): Date | null {
-  const bruto = relTxt(valor);
-  if (!bruto) return null;
-  const semTimezone = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(bruto);
-  const normalizado = bruto.includes(" ") ? bruto.replace(" ", "T") : bruto;
-  const d = new Date(semTimezone ? `${normalizado}-03:00` : normalizado);
-  return Number.isNaN(d.getTime()) ? null : d;
+  return parseOperacaoTimestamp(relTxt(valor));
 }
 
 export function formatarHoraOperacao(valor: string | null | undefined): string {
-  const bruto = relTxt(valor);
-  if (/^\d{2}:\d{2}/.test(bruto)) return bruto.slice(0, 5);
-  const d = parseInstanteOperacao(bruto);
-  if (!d) return "—";
-  return new Intl.DateTimeFormat("pt-BR", {
-    timeZone: "America/Sao_Paulo",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d);
+  return formatarHoraOperacaoSP(relTxt(valor));
 }
 
 export function formatarDataHoraOperacao(valor: string | null | undefined): string {
-  const d = parseInstanteOperacao(valor);
-  if (!d) return "—";
-  return new Intl.DateTimeFormat("pt-BR", {
-    timeZone: "America/Sao_Paulo",
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(d);
+  return formatarDataHoraOperacaoSP(relTxt(valor));
 }
 
 const CHECKLIST_ROTULOS: Record<string, string> = {
@@ -651,10 +644,10 @@ function formatarValorChecklist(chave: string, valor: unknown): string {
   if (["true", "sim", "ok", "concluido", "concluído", "1", "marcado", "regular"].includes(baixo)) return "OK";
   if (["false", "nao", "não", "pendente", "0", "incompleto"].includes(baixo)) return "Pendente";
   if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(bruto)) {
-    return formatarDataHoraOperacao(bruto).replace(",", "");
+    return formatarDataHoraChecklistSP(bruto);
   }
   if (/(^|_)(em|em_iso)$/.test(chave.toLowerCase()) && /^\d{4}-\d{2}-\d{2}/.test(bruto)) {
-    return formatarDataHoraOperacao(bruto).replace(",", "");
+    return formatarDataHoraChecklistSP(bruto);
   }
   return bruto;
 }
@@ -833,7 +826,7 @@ export async function buscarRelatorioExecutivoOperacao(
         if (id && !mapa.has(id)) mapa.set(id, item);
       }
     }
-    return Array.from(mapa.values()).sort((a, b) => (relNum(a.sequencia) || 0) - (relNum(b.sequencia) || 0));
+    return ordenarParadasOperacao(Array.from(mapa.values()));
   };
 
   const buscarChecklistRespostas = async (): Promise<LinhaRel[]> => {
@@ -1170,20 +1163,33 @@ export async function buscarRelatorioExecutivoOperacao(
       prov.observacao || prf.observation || par.ocorrencia || par.observacoes || base.observacao,
     ) || null;
     const tipoComprovante = relTxt(prf.tipo_comprovante || metaParada.tipo_comprovante) || null;
-    const dataHoraChegada = relTxt(
-      prov.data_hora_chegada ||
-        prf.arrived_at ||
-        prf.chegada_em ||
-        par.data_hora_chegada ||
-        par.chegada_em ||
-        metaParada.data_hora_chegada ||
-        metaParada.chegada_em ||
-        metaParada.foto_chegada_em ||
-        base.dataHoraChegada,
-    ) || null;
-    const dataHoraEntrega = relTxt(
-      prov.data_hora_entrega || prf.delivered_at || par.data_entrega || par.data_hora || base.dataHoraEntrega || base.dataHora,
-    ) || null;
+    const refsTempo = [
+      relTxt(par.data_hora),
+      relTxt(par.data_entrega),
+      relTxt(par.created_at),
+      relTxt(prf.created_at),
+      relTxt(prov.created_at),
+    ].filter(Boolean);
+    const dataHoraChegada = normalizarTimestampOperacao(
+      relTxt(
+        prov.data_hora_chegada ||
+          prf.arrived_at ||
+          prf.chegada_em ||
+          par.data_hora_chegada ||
+          par.chegada_em ||
+          metaParada.data_hora_chegada ||
+          metaParada.chegada_em ||
+          metaParada.foto_chegada_em ||
+          base.dataHoraChegada,
+      ),
+      refsTempo,
+    );
+    const dataHoraEntrega = normalizarTimestampOperacao(
+      relTxt(
+        prov.data_hora_entrega || prf.delivered_at || par.data_entrega || par.data_hora || base.dataHoraEntrega || base.dataHora,
+      ),
+      refsTempo,
+    );
     const dataHora = dataHoraEntrega;
     const permanenciaMin = minutosEntreOperacao(dataHoraChegada, dataHoraEntrega);
     const ehDevolucao = /devolu|nao_entregue|nǜo_entregue|not_delivered|recus/i.test(
@@ -1206,11 +1212,11 @@ export async function buscarRelatorioExecutivoOperacao(
         metaParada.foto_chegada_destino_url,
       "Foto de Chegada",
     );
-    pushEv(prov.foto_entrega_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Mercadoria");
-    pushEv(prf.photo_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Mercadoria");
-    pushEv(par.foto_entrega_url || metaParada.foto_entrega_url || metaParada.foto_carregamento_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Mercadoria");
+    pushEv(prov.foto_entrega_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Local");
+    pushEv(prf.photo_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Local");
+    pushEv(par.foto_entrega_url || metaParada.foto_entrega_url || metaParada.foto_carregamento_url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Local");
     for (const url of fotosParada) {
-      pushEv(url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Mercadoria");
+      pushEv(url, ehDevolucao ? "Comprovante de Devolução" : "Foto da Entrega / Local");
     }
     for (const ev of base.evidencia || []) {
       if (ev.url) pushEv(ev.url, ev.label || "Evidência");
@@ -1241,23 +1247,16 @@ export async function buscarRelatorioExecutivoOperacao(
 
     const canhotoFrenteUrl = await assinarUrl(canhotoFrenteRaw);
     const canhotoVersoUrl = await assinarUrl(canhotoVersoRaw);
-    const statusConcluido = /entreg|deliver|conclu|baixa|realiz|finaliz/i.test(statusBruto) || Boolean(dataHora);
+    const statusConcluido = /entreg|deliver|conclu|complet|baixa|realiz|finaliz/i.test(statusBruto) || Boolean(dataHora);
     const chegouParada = /chegou|cheguei|no_local|em_local|arrived/i.test(
       `${statusBruto} ${metaParada.chegada_em || ""}`,
     ) || Boolean(dataHoraChegada);
+    const rotuloBase = rotuloStatusParada(statusBruto);
     const statusLabel = ehDevolucao
       ? "Devolvido"
-      : /delivered_with_note/i.test(statusBruto)
-        ? "Entregue com ressalva"
-        : /not_delivered|nao_entregue/i.test(statusBruto)
-          ? "Devolvido"
-          : /entreg|deliver|conclu|baixa/i.test(statusBruto)
-            ? "Entregue"
-            : chegouParada
-              ? "Chegou"
-              : /ocorr|falha|recus/i.test(statusBruto)
-                ? "OcorrǦncia"
-                : "Aguardando";
+      : rotuloBase === "Pendente" && chegouParada
+        ? "Chegou"
+        : rotuloBase;
 
     return {
       sequencia: base.sequencia,
@@ -1272,9 +1271,15 @@ export async function buscarRelatorioExecutivoOperacao(
       cep: relTxt(par.cep || base.cep),
       enderecoCompleto:
         base.enderecoCompleto ||
-        [relTxt(par.endereco || par.logradouro), relTxt(par.numero), relTxt(par.bairro), relTxt(par.cidade), relTxt(par.uf)]
-          .filter(Boolean)
-          .join(", ") ||
+        montarEnderecoParada({
+          endereco: relTxt(par.endereco),
+          logradouro: relTxt(par.logradouro),
+          numero: relTxt(par.numero),
+          bairro: relTxt(par.bairro),
+          cidade: relTxt(par.cidade),
+          uf: relTxt(par.uf),
+          cep: relTxt(par.cep),
+        }) ||
         "Endereço não informado",
       statusConcluido,
       statusLabel,
@@ -1327,17 +1332,34 @@ export async function buscarRelatorioExecutivoOperacao(
   for (let idx = 0; idx < paradas.length; idx += 1) {
     const par = paradas[idx];
     const paradaId = relTxt(par.id);
-    const sequencia = relNum(par.sequencia) ?? idx + 1;
+    const sequenciaOriginal = relNum(par.sequencia) ?? idx + 1;
     const metaParada = relObj(par.metadata);
-    const tipoParada = relTxt(par.tipo || metaParada.tipo_parada).toLowerCase();
-    const ehColeta = /coleta|retirada|origem/.test(tipoParada) || (paradas.length > 1 && sequencia === 1 && !/entrega/.test(tipoParada) && relTxt(par.cliente_nome) === "Origem do Cliente");
+    const ehColeta = ehParadaColeta({
+      id: paradaId,
+      sequencia: sequenciaOriginal,
+      tipo: relTxt(par.tipo),
+      destinatario: relTxt(par.destinatario),
+      cliente_nome: relTxt(par.cliente_nome),
+      metadata: metaParada,
+    });
     if (!ehColeta) contadorEntrega += 1;
-    const protocolo = entregasRaw.find((e) => relTxt(e.parada_id) === paradaId) || entregasRaw.find((e) => relTxt(e.alocacao_id) === alocacaoId && relNum(e.sequencia) === sequencia);
-    const proof = proofsRaw.find((p) => relTxt(p.parada_id) === paradaId)
-      || proofsRaw.find((p) => relTxt(p.stop_id) === paradaId)
-      || proofsRaw.find((p) => relTxt(p.stop_id) === String(sequencia));
+    const sequencia = idx + 1;
+    // Vínculo ESTRITO: somente parada_id === parada.id (ou stop_id === parada.id).
+    // Nunca usar sequência/índice (coleta e 1ª entrega compartilham sequência 1).
+    const protocolo = entregasRaw.find((e) => relTxt(e.parada_id) === paradaId);
+    const proof = proofsRaw.find(
+      (p) => relTxt(p.parada_id) === paradaId || relTxt(p.stop_id) === paradaId,
+    );
     const rotulo = ehColeta ? "Coleta" : `Entrega ${contadorEntrega}`;
-    const endereco = [relTxt(par.endereco || par.logradouro), relTxt(par.numero), relTxt(par.bairro), relTxt(par.cidade), relTxt(par.uf)].filter(Boolean).join(", ");
+    const endereco = montarEnderecoParada({
+      endereco: relTxt(par.endereco),
+      logradouro: relTxt(par.logradouro),
+      numero: relTxt(par.numero),
+      bairro: relTxt(par.bairro),
+      cidade: relTxt(par.cidade),
+      uf: relTxt(par.uf),
+      cep: relTxt(par.cep),
+    });
     const base: Partial<PontoComprovanteOS> & { sequencia: number; tipo: string; rotulo: string } = {
       sequencia,
       tipo: ehColeta ? "coleta" : "entrega",
@@ -1349,20 +1371,17 @@ export async function buscarRelatorioExecutivoOperacao(
       cidade: relTxt(par.cidade),
       uf: relTxt(par.uf),
       cep: relTxt(par.cep),
-      enderecoCompleto: endereco || "Endereço não informado",
+      enderecoCompleto: endereco,
       observacao: relTxt(par.ocorrencia || par.observacoes) || null,
       evidencia: [
         ...(evidenciasViagemPorParada.get(`id:${paradaId}`) || []),
-        ...(evidenciasViagemPorParada.get(`seq:${sequencia}`) || []),
+        ...(evidenciasViagemPorParada.get(`seq:${sequenciaOriginal}`) || []),
       ],
     };
     pontosPorParada.push(await resolverPonto(base, protocolo, proof, par));
   }
 
-  const paradasComPod = new Set(
-    pontosPorParada.filter((p) => p.podId || p.recebedor || p.evidencia.length > 0).map((p) => p.sequencia),
-  );
-  if (pontosPorParada.length === 0 || paradasComPod.size === 0) {
+  if (pontosPorParada.length === 0) {
     const proofsSemParada = [...entregasRaw, ...proofsRaw].filter((item) => {
       const pid = relTxt(item.parada_id);
       return !pid || !paradas.some((p) => relTxt(p.id) === pid);
@@ -1388,49 +1407,21 @@ export async function buscarRelatorioExecutivoOperacao(
     }
   }
 
-  if (comprovante?.pontos?.length) {
-    if (pontosPorParada.length === 0) {
-      for (const cp of comprovante.pontos) {
-        pontosPorParada.push({
-          ...cp,
-          evidencia: await Promise.all(
-            (cp.evidencia || []).map(async (ev) => ({ ...ev, url: (await assinarUrl(ev.url)) || ev.url })),
-          ),
-          canhotoFrenteUrl: (await assinarUrl(cp.canhotoFrenteUrl)) || cp.canhotoFrenteUrl,
-          canhotoVersoUrl: (await assinarUrl(cp.canhotoVersoUrl)) || cp.canhotoVersoUrl,
-        });
-      }
-    } else {
-      for (const ponto of pontosPorParada) {
-        const cp = comprovante.pontos.find((c) => c.sequencia === ponto.sequencia)
-          || comprovante.pontos.find((c) => c.enderecoCompleto && c.enderecoCompleto === ponto.enderecoCompleto);
-        if (!cp) continue;
-        if (!ponto.recebedor) ponto.recebedor = cp.recebedor;
-        if (!ponto.documentoRecebedor) ponto.documentoRecebedor = cp.documentoRecebedor;
-        if (!ponto.parentesco) ponto.parentesco = cp.parentesco;
-        if (!ponto.dataHora) ponto.dataHora = cp.dataHora;
-        if (!ponto.observacao) ponto.observacao = cp.observacao;
-        if (!ponto.canhotoFrenteUrl) ponto.canhotoFrenteUrl = cp.canhotoFrenteUrl;
-        if (!ponto.canhotoVersoUrl) ponto.canhotoVersoUrl = cp.canhotoVersoUrl;
-        if (!ponto.latitude) ponto.latitude = cp.latitude;
-        if (!ponto.longitude) ponto.longitude = cp.longitude;
-        if (!ponto.podId) ponto.podId = cp.podId;
-        if (!ponto.tipoComprovante) ponto.tipoComprovante = cp.tipoComprovante;
-        const existentes = new Set(ponto.evidencia.map((e) => `${e.label}|${e.url}`));
-        for (const ev of cp.evidencia || []) {
-          const url = (await assinarUrl(ev.url)) || ev.url;
-          const chave = `${ev.label}|${url}`;
-          if (!existentes.has(chave)) {
-            existentes.add(chave);
-            ponto.evidencia.push({ url, label: ev.label });
-          }
-        }
-      }
+  if (pontosPorParada.length === 0 && comprovante?.pontos?.length) {
+    for (const cp of comprovante.pontos) {
+      pontosPorParada.push({
+        ...cp,
+        evidencia: await Promise.all(
+          (cp.evidencia || []).map(async (ev) => ({ ...ev, url: (await assinarUrl(ev.url)) || ev.url })),
+        ),
+        canhotoFrenteUrl: (await assinarUrl(cp.canhotoFrenteUrl)) || cp.canhotoFrenteUrl,
+        canhotoVersoUrl: (await assinarUrl(cp.canhotoVersoUrl)) || cp.canhotoVersoUrl,
+      });
     }
   }
 
   pontosPorParada.forEach((p, i) => {
-    if (!p.sequencia) p.sequencia = i + 1;
+    p.sequencia = i + 1;
   });
 
   const ocorrenciasMap = new Map<string, RelatorioExecutivoOcorrencia>();
