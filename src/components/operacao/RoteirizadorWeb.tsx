@@ -33,9 +33,16 @@ ChevronRight,
   Home,
   ExternalLink,
   Trash2,
-  Star
+  Star,
+  ChevronUp,
+  ChevronDown,
+  Wand2,
+  Scissors,
+  GitMerge,
+  MessageSquareText
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,8 +98,28 @@ import type { DespachoRotaResultado, DespachoRedeResultado } from "@/services/ro
 import { persistirRotaPolyline } from "@/services/operacao/geofenceNotificacaoService";
 import ImportadorRotaInteligente from "./ImportadorRotaInteligente";
 import RoteirosPlanejadosPanel from "./RoteirosPlanejadosPanel";
+import ImportadorTextoRoteirizador from "./ImportadorTextoRoteirizador";
+import GradeParadasRoteirizador from "./GradeParadasRoteirizador";
+import RoteirizadorExportBar from "./RoteirizadorExportBar";
 import { mapearParadasParaPedidos } from "@/services/operacao/romaneioImportService";
 import { salvarRoteiroPlanejado } from "@/services/operacao/programacaoOperacionalService";
+import type { OrigemTextoExtraida } from "@/services/roteirizacao/roteirizadorTextoParser";
+import {
+  sugerirVeiculosERotas as sugerirVeiculosERotasMotor,
+  calcularDistanciasReaisRotas,
+  geocodificarPedidosLote,
+  consultarViaCepRoteirizador,
+  criarVeiculoVirtualParaModal,
+  modalDaRota,
+  CATALOGO_MODAIS,
+  type ModalRoteirizador,
+  type RecomendacaoOperacao,
+  type RotaSugerida,
+} from "@/services/roteirizacao/roteirizadorInteligenteService";
+import {
+  montarMensagemWhatsAppRota,
+  type OrigemExportavel,
+} from "@/services/roteirizacao/roteirizadorExportService";
 
 type ComposicaoItem = {
   tipo: TipoVeiculo;
@@ -231,6 +258,14 @@ const RoteirizadorWeb = () => {
     resultado: { veiculo: VeiculoRoteirizacao; pedidos: PedidoRoteirizacao[] };
     idx: number;
   } | null>(null);
+  // Roteirizador Conexão — motor inteligente / texto / exportação.
+  const [paradasSemGeo, setParadasSemGeo] = useState<string[]>([]);
+  const [recomendacao, setRecomendacao] = useState<RecomendacaoOperacao | null>(null);
+  const [regrasMaxParadas, setRegrasMaxParadas] = useState(8);
+  const [regrasKmMax, setRegrasKmMax] = useState(150);
+  const [preservarRotasTexto, setPreservarRotasTexto] = useState(false);
+  const [sugerindoInteligente, setSugerindoInteligente] = useState(false);
+  const [salvandoTodos, setSalvandoTodos] = useState(false);
 
   const sugestoesComparativas = useMemo(function() {
     if (pedidos.length === 0) return [];
@@ -439,6 +474,106 @@ const RoteirizadorWeb = () => {
   const origemCoords = temCoordenadaValida(origem.latitude, origem.longitude)
     ? { lat: origem.latitude, lng: origem.longitude }
     : undefined;
+
+  const origemExportavel: OrigemExportavel = {
+    rotulo: origem.rotulo,
+    cep: origem.cep,
+    endereco: origem.endereco,
+    cidade: origem.cidade,
+    uf: origem.uf,
+    latitude: origem.latitude,
+    longitude: origem.longitude,
+  };
+
+  /** Aplica a Origem detectada no texto ao Local de Carregamento (com ViaCEP + geocoding). */
+  const aplicarOrigemDoTexto = async (origemTexto: OrigemTextoExtraida) => {
+    const digitos = (origemTexto.cepDigitos || origemTexto.cep || "").replace(/\D/g, "");
+    let logradouro = origemTexto.logradouro || origemTexto.bairro || origemTexto.rotulo;
+    let cidade = origemTexto.cidade;
+    let uf = origemTexto.uf;
+    let cepFormatado =
+      digitos.length === 8
+        ? `${digitos.slice(0, 5)}-${digitos.slice(5)}`
+        : origemTexto.cep || origemTexto.cepDigitos || "";
+
+    if (digitos.length === 8 && (!logradouro || !cidade || !uf)) {
+      const viaCep = await consultarViaCepRoteirizador(digitos);
+      if (viaCep) {
+        logradouro = logradouro || viaCep.logradouro || viaCep.bairro;
+        cidade = cidade || viaCep.localidade;
+        uf = uf || viaCep.uf;
+        if (viaCep.cep) {
+          const d = viaCep.cep.replace(/\D/g, "");
+          if (d.length === 8) cepFormatado = `${d.slice(0, 5)}-${d.slice(5)}`;
+        }
+      }
+    }
+
+    const rotulo = origemTexto.bairro || origemTexto.rotulo || "Origem do texto";
+    const novaOrigem = {
+      rotulo,
+      cep: cepFormatado,
+      endereco: logradouro,
+      cidade,
+      uf,
+      latitude: 0,
+      longitude: 0,
+    };
+    setOrigem(novaOrigem);
+    toast.success(
+      `Local de Carregamento preenchido: ${[logradouro, cidade, uf, cepFormatado]
+        .filter(Boolean)
+        .join(" · ")}`,
+    );
+
+    const consulta = [logradouro, cidade, uf, cepFormatado, "Brasil"]
+      .filter(Boolean)
+      .join(", ");
+    if (consulta.trim()) {
+      const coord = await geocodificarEndereco(consulta);
+      if (coord) {
+        setOrigem((prev) =>
+          prev.cep === novaOrigem.cep && prev.rotulo === novaOrigem.rotulo
+            ? { ...prev, ...coord }
+            : prev,
+        );
+      }
+    }
+  };
+
+  /** Importa as paradas únicas do texto colado (substitui o lote atual). */
+  const importarTextoNoLote = (
+    novos: PedidoRoteirizacao[],
+    meta: { origem: OrigemTextoExtraida | null; duplicatasIgnoradas: number; rotasDetectadas: string[] },
+  ) => {
+    setPedidos(novos);
+    setImportedPedidos([]);
+    setDistribuicaoGerada([]);
+    setRotasCalculadas(new Map());
+    setRecomendacao(null);
+    setParadasSemGeo([]);
+    setComposicaoAplicada({});
+    setFileError("");
+    toast.success(
+      `${novos.length} parada(s) do texto no lote${
+        meta.duplicatasIgnoradas > 0
+          ? ` (${meta.duplicatasIgnoradas} duplicata(s) ignorada(s))`
+          : ""
+      }. Clique em "Sugerir Veículos & Rotas" para gerar as rotas.`,
+    );
+  };
+
+  const atualizarPedidosDaGrade = (lista: PedidoRoteirizacao[]) => {
+    setPedidos(lista);
+    setRecomendacao(null);
+    setDistribuicaoGerada([]);
+    setRotasCalculadas(new Map());
+    setParadasSemGeo(
+      lista
+        .filter((p) => p.geocodificacaoFalhou)
+        .map((p, i) => p.destinatario || p.numeroPedido || `Parada ${i + 1}`),
+    );
+  };
 
   /** Base de cálculo: coordenadas reais ou centroide determinístico da origem. */
   const origemParaCalculo = (() => {
@@ -1258,7 +1393,7 @@ const RoteirizadorWeb = () => {
     return res;
   };
 
-  const handleGerarRoteiros = async () => {
+  const handleGerarRoteirosLegado = async () => {
     if (pedidos.length === 0) {
       toast.error(
         "Nenhum pedido no lote. Importe uma planilha ou carregue as OS pendentes.",
@@ -1407,6 +1542,154 @@ const RoteirizadorWeb = () => {
     }
   };
 
+  /**
+   * Motor inteligente do Roteirizador Conexão:
+   * geocoding em camadas (cache -> ViaCEP -> Mapbox -> Nominatim), agrupamento
+   * por corredor logístico, sugestão de modal/veículo e km estimado marcado.
+   */
+  const sugerirVeiculosERotasInteligente = async () => {
+    if (pedidos.length === 0) {
+      toast.error(
+        "Nenhum pedido no lote. Cole um texto/WhatsApp, importe planilha ou carregue OS pendentes.",
+      );
+      return;
+    }
+    setSugerindoInteligente(true);
+    setIsGerando(true);
+    try {
+      const geo = await geocodificarPedidosLote(pedidos);
+      setPedidos(geo.pedidos);
+      setParadasSemGeo(geo.semCoordenada);
+      if (geo.geocodificados > 0) {
+        toast.success(`${geo.geocodificados} endereço(s) geocodificado(s) automaticamente.`);
+      }
+      if (geo.semCoordenada.length > 0) {
+        toast.warning(
+          `${geo.semCoordenada.length} parada(s) sem coordenada — marcadas em laranja para ajuste manual/CEP.`,
+        );
+      }
+
+      let origemAtual = origem;
+      if (!temCoordenadaValida(origemAtual.latitude, origemAtual.longitude)) {
+        const digitosOrigem = String(origemAtual.cep || "").replace(/\D/g, "");
+        if (digitosOrigem.length === 8 && (!origemAtual.endereco || !origemAtual.cidade)) {
+          const viaCep = await consultarViaCepRoteirizador(digitosOrigem);
+          if (viaCep) {
+            origemAtual = {
+              ...origemAtual,
+              endereco: origemAtual.endereco || viaCep.logradouro || viaCep.bairro,
+              cidade: origemAtual.cidade || viaCep.localidade,
+              uf: origemAtual.uf || viaCep.uf,
+            };
+            setOrigem(origemAtual);
+          }
+        }
+        const consulta = [
+          origemAtual.endereco,
+          origemAtual.cidade,
+          origemAtual.uf,
+          origemAtual.cep,
+          "Brasil",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        if (consulta.trim()) {
+          const coord = await geocodificarEndereco(consulta);
+          if (coord) {
+            origemAtual = { ...origemAtual, ...coord };
+            setOrigem(origemAtual);
+          }
+        }
+      }
+
+      const origemMotor = {
+        rotulo: origemAtual.rotulo,
+        cep: origemAtual.cep,
+        endereco: origemAtual.endereco,
+        cidade: origemAtual.cidade,
+        uf: origemAtual.uf,
+        latitude: origemAtual.latitude,
+        longitude: origemAtual.longitude,
+      };
+
+      const rec = sugerirVeiculosERotasMotor(geo.pedidos, {
+        maxParadasPorVeiculo: regrasMaxParadas,
+        kmMaxPorRota: regrasKmMax,
+        usarRetorno: modoPercurso === "com_retorno",
+        preservarRotasTexto,
+        origem: origemMotor,
+      });
+
+      setRecomendacao(rec);
+      setDistribuicaoGerada(rec.rotas);
+      const mapaFallback = new Map<number, {
+        distanciaKm: number;
+        tempoMin: number;
+        origem: string;
+        alertas: string[];
+        routeCoordinates?: [number, number][];
+      }>();
+      rec.rotas.forEach((r, idx) => {
+        mapaFallback.set(idx, {
+          distanciaKm: r.distanciaKm,
+          tempoMin: r.tempoMin,
+          origem: r.origemCalculo,
+          alertas: r.alertas.map((a) => a.mensagem),
+        });
+      });
+      setRotasCalculadas(mapaFallback);
+      setActiveTab("roteiros");
+      toast.success(rec.resumo);
+      if (rec.pesoNaoInformado) {
+        toast.info("peso não informado; ajuste o modal se a carga for volumosa.");
+      }
+
+      const seq = ++syncRoteirosSeqRef.current;
+      void (async () => {
+        try {
+          const atualizadas = await calcularDistanciasReaisRotas(rec.rotas, origemMotor, {
+            comRetorno: modoPercurso === "com_retorno",
+          });
+          if (seq !== syncRoteirosSeqRef.current) return;
+          const mapa = new Map<number, {
+            distanciaKm: number;
+            tempoMin: number;
+            origem: string;
+            alertas: string[];
+            routeCoordinates?: [number, number][];
+          }>();
+          atualizadas.forEach((r, idx) => {
+            mapa.set(idx, {
+              distanciaKm: r.distanciaKm,
+              tempoMin: r.tempoMin,
+              origem: r.origemCalculo,
+              alertas: r.alertas.map((a) => a.mensagem),
+            });
+          });
+          setRotasCalculadas(mapa);
+          setDistribuicaoGerada(atualizadas);
+        } catch {
+          // Mantém a estimativa marcada como estimada.
+        }
+      })();
+    } catch (err: unknown) {
+      toast.error(
+        "Erro ao sugerir veículos e rotas: " +
+          (err instanceof Error ? err.message : "desconhecido"),
+      );
+    } finally {
+      setIsGerando(false);
+      setSugerindoInteligente(false);
+    }
+  };
+
+  const handleGerarRoteiros = async () => {
+    if (Object.keys(composicaoAplicada).length > 0) {
+      return handleGerarRoteirosLegado();
+    }
+    return sugerirVeiculosERotasInteligente();
+  };
+
   const escaparHtml = (valor: unknown): string =>
     String(valor ?? "")
       .replace(/&/g, "&amp;")
@@ -1429,44 +1712,26 @@ const RoteirizadorWeb = () => {
   const montarTextoRota = (
     resultado: { veiculo: VeiculoRoteirizacao; pedidos: PedidoRoteirizacao[] },
     idx: number,
-    calculo: { distanciaKm: number; tempoMin: number } | undefined,
+    calculo: { distanciaKm: number; tempoMin: number; origem?: string } | undefined,
     pedidosOrdenados: PedidoRoteirizacao[],
   ): string => {
-    const pesoTotal = pedidosOrdenados.reduce((acc, p) => acc + (p.pesoKg || 0), 0);
-    const km = calculo?.distanciaKm ?? 0;
-    const base =
-      origem.endereco || origem.rotulo || origem.cidade || "Base de Carregamento";
-    const linhas: string[] = [];
-    void resultado;
-    void idx;
-    linhas.push("*ROTEIRO DE ENTREGAS — CONEXÃO EXPRESS*");
-    linhas.push(`*Base de Carregamento:* ${base}`);
-    linhas.push(`*Total de Paradas:* ${pedidosOrdenados.length}`);
-    linhas.push(`*Peso Total:* ${pesoTotal.toFixed(1)} kg`);
-    linhas.push(`*Distância Estimada:* ${formatarDistanciaKm(km)} km`);
-    linhas.push("");
-    pedidosOrdenados.forEach((p, i) => {
-      const nome = p.destinatario || p.cliente || "Destinatário";
-      const rua = [p.endereco || p.enderecoCompleto, p.numero].filter(Boolean).join(", ");
-      const restante = [
-        p.bairro,
-        [p.cidade, p.estado].filter(Boolean).join("/"),
-        p.cep,
-      ].filter(Boolean).join(" - ");
-      const endereco = [rua, restante].filter(Boolean).join(" - ");
-      const obs = p.observacoes?.trim()
-        ? p.observacoes.trim()
-        : `${p.pesoKg || 0} kg${p.quantidadeVolumes ? ` · ${p.quantidadeVolumes} vol` : ""}`;
-      const maps = temCoordenadaValida(p.latitude, p.longitude)
-        ? `https://www.google.com/maps/search/?api=1&query=${p.latitude},${p.longitude}`
-        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(endereco || nome)}`;
-      linhas.push(`*PARADA ${String(i + 1).padStart(2, "0")}* — ${nome}`);
-      linhas.push(`Endereço: ${endereco || "—"}`);
-      linhas.push(`Obs/Volume: ${obs || "—"}`);
-      linhas.push(`Maps: ${maps}`);
-      linhas.push("");
-    });
-    return linhas.join("\n");
+    const rota = resultado as RotaSugerida;
+    return montarMensagemWhatsAppRota(
+      {
+        nome: rota.nome || `Rota ${idx + 1}`,
+        corredor: rota.corredor || regiaoDaRota(resultado),
+        modalSugerido: rota.modalSugerido,
+        veiculo: resultado.veiculo,
+        pedidos: pedidosOrdenados,
+        distanciaKm: calculo?.distanciaKm ?? 0,
+        tempoMin: calculo?.tempoMin ?? 0,
+        origemCalculo: calculo?.origem,
+        kmEstimado: calculo?.origem === "estimativa_local",
+        pedagioEstimado: rota.pedagioEstimado ?? 0,
+      },
+      origemExportavel,
+      idx,
+    );
   };
 
   const copiarRotaWhatsApp = async (
@@ -1824,20 +2089,95 @@ const RoteirizadorWeb = () => {
       : 3;
 
   const downloadModeloPlanilha = () => {
-    const amostras = [
-      ["PED-001", "Cliente A", "João Silva", "11999999999", "123.456.789-00", "joao@exemplo.com", "01234-567", "Rua Augusta", "150", "Ap 12", "Consolação", "São Paulo", "SP", "2.5", "1", "30", "20", "15", "seco", "seco", "08:00", "12:00", "media", "Entregar na portaria"],
-      ["PED-002", "Cliente B", "Maria Santos", "11988888888", "", "", "04567-890", "Av Paulista", "1000", "", "Bela Vista", "São Paulo", "SP", "5.0", "2", "40", "30", "20", "seco", "seco", "", "", "alta", ""],
+    const exemplo = [
+      {
+        numero_pedido: "PED-001",
+        cliente: "Cliente A",
+        destinatario: "João Silva",
+        telefone: "11999999999",
+        documento: "123.456.789-00",
+        email: "joao@exemplo.com",
+        cep: "01234-567",
+        endereco: "Rua Augusta",
+        numero: "150",
+        complemento: "Ap 12",
+        bairro: "Consolação",
+        cidade: "São Paulo",
+        estado: "SP",
+        peso_kg: 2.5,
+        quantidade_volumes: 1,
+        comprimento_cm: 30,
+        largura_cm: 20,
+        altura_cm: 15,
+        tipo_carga: "seco",
+        seco_ou_refrigerado: "seco",
+        janela_inicio: "08:00",
+        janela_fim: "12:00",
+        prioridade: "media",
+        observacoes: "Entregar na portaria",
+      },
+      {
+        numero_pedido: "PED-002",
+        cliente: "Cliente B",
+        destinatario: "Maria Santos",
+        telefone: "11988888888",
+        documento: "",
+        email: "",
+        cep: "04567-890",
+        endereco: "Av Paulista",
+        numero: "1000",
+        complemento: "",
+        bairro: "Bela Vista",
+        cidade: "São Paulo",
+        estado: "SP",
+        peso_kg: 5,
+        quantidade_volumes: 2,
+        comprimento_cm: 40,
+        largura_cm: 30,
+        altura_cm: 20,
+        tipo_carga: "seco",
+        seco_ou_refrigerado: "seco",
+        janela_inicio: "",
+        janela_fim: "",
+        prioridade: "alta",
+        observacoes: "",
+      },
     ];
-    const csvContent = [
-      CABECALHO_PLANILHA.join(","),
-      ...amostras.map(function(linha) { return linha.join(","); }),
-    ].join("\n");
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(exemplo, { header: CABECALHO_PLANILHA });
+    ws["!cols"] = CABECALHO_PLANILHA.map((cab) => ({
+      wch: ["endereco", "cliente", "destinatario", "observacoes"].includes(cab) ? 32 : 16,
+    }));
+    XLSX.utils.book_append_sheet(wb, ws, "Modelo");
+    const instrucoes = [
+      ["Campo", "Como preencher"],
+      ["numero_pedido", "Número do pedido/NF (opcional; se vazio o sistema gera um código)"],
+      ["destinatario", "Nome de quem recebe"],
+      ["endereco / numero / complemento / bairro / cidade / estado / cep", "Endereço completo (CEP com 8 dígitos)"],
+      ["peso_kg / quantidade_volumes", "Peso em kg e quantidade de volumes (opcional; sem peso a carga é marcada como não informada)"],
+      ["comprimento_cm / largura_cm / altura_cm", "Dimensões em cm (opcional)"],
+      ["janela_inicio / janela_fim", "Horário no formato HH:MM (opcional)"],
+      ["outros cabeçalhos", "O importador aceita variações como Pedido, NF, Recebedor, Rua/Logradouro, Cidade, UF, Volumes, Peso (kg)"],
+    ];
+    const wsInstr = XLSX.utils.aoa_to_sheet(instrucoes);
+    wsInstr["!cols"] = [{ wch: 52 }, { wch: 90 }];
+    XLSX.utils.book_append_sheet(wb, wsInstr, "Instrucoes");
 
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = "modelo_importacao_pedidos.csv";
-    link.click();
+    const arquivo = "modelo_roteirizador_conexao.xlsx";
+    if (typeof document !== "undefined") {
+      const dados = XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
+      const blob = new Blob([dados], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = arquivo;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      return;
+    }
+    XLSX.writeFile(wb, arquivo);
   };
 
   const getAlertaIcon = (tipo: 'erro' | 'aviso' | 'sugestao') => {
@@ -1867,6 +2207,134 @@ const RoteirizadorWeb = () => {
     });
     setRotasCalculadas(new Map());
     toast.success("Parada movida entre roteiros.");
+  };
+
+  const atualizarRotasManuais = (novas: RotaSugerida[]) => {
+    setDistribuicaoGerada(novas);
+    setRotasCalculadas(new Map());
+  };
+
+  const alterarModalDaRota = (idx: number, modal: ModalRoteirizador) => {
+    const base = distribuicao.map((r, i) =>
+      i === idx
+        ? {
+            ...r,
+            modalSugerido: modal,
+            veiculo: criarVeiculoVirtualParaModal(modal, idx),
+          }
+        : r,
+    ) as RotaSugerida[];
+    atualizarRotasManuais(base);
+    toast.success(`Rota ${idx + 1}: modal alterado para ${modal}.`);
+  };
+
+  const alterarPedagioRota = (idx: number, valor: number) => {
+    const base = distribuicao.map((r, i) =>
+      i === idx ? { ...r, pedagioEstimado: Number(valor) || 0 } : r,
+    ) as RotaSugerida[];
+    setDistribuicaoGerada(base);
+  };
+
+  const moverParadaNaOrdem = (rotaIdx: number, pedidoId: string, delta: number) => {
+    const base = distribuicao.map((r) => ({ ...r, pedidos: [...r.pedidos] }));
+    const rota = base[rotaIdx];
+    if (!rota) return;
+    const pos = rota.pedidos.findIndex((p) => p.id === pedidoId);
+    if (pos < 0) return;
+    const destino = pos + delta;
+    if (destino < 0 || destino >= rota.pedidos.length) return;
+    const [item] = rota.pedidos.splice(pos, 1);
+    rota.pedidos.splice(destino, 0, item);
+    setDistribuicaoGerada(base.map((r) => ({ ...r })) as typeof distribuicao);
+    setRotasCalculadas(new Map());
+  };
+
+  const dividirRota = (idx: number) => {
+    const base = distribuicao.map((r) => ({ ...r, pedidos: [...r.pedidos] })) as RotaSugerida[];
+    const rota = base[idx];
+    if (!rota || rota.pedidos.length < 2) {
+      toast.info("A rota precisa de ao menos 2 paradas para ser dividida.");
+      return;
+    }
+    const meio = Math.ceil(rota.pedidos.length / 2);
+    const modal = modalDaRota(rota);
+    const novaA: RotaSugerida = {
+      ...rota,
+      pedidos: rota.pedidos.slice(0, meio),
+    };
+    const novaB: RotaSugerida = {
+      ...rota,
+      id: `rota-dividida-${Date.now()}`,
+      pedidos: rota.pedidos.slice(meio),
+      veiculo: criarVeiculoVirtualParaModal(modal, base.length),
+    };
+    base.splice(idx, 1, novaA, novaB);
+    atualizarRotasManuais(base.map((r, i) => ({ ...r, nome: `Rota ${i + 1}` })));
+    toast.success("Rota dividida em duas.");
+  };
+
+  const juntarRotaComProxima = (idx: number) => {
+    const base = distribuicao.map((r) => ({ ...r, pedidos: [...r.pedidos] })) as RotaSugerida[];
+    if (idx < 0 || idx >= base.length - 1) {
+      toast.info("Não há próxima rota para juntar.");
+      return;
+    }
+    const a = base[idx];
+    const b = base[idx + 1];
+    const unida: RotaSugerida = {
+      ...a,
+      pedidos: [...a.pedidos, ...b.pedidos],
+      corredor: [a.corredor, b.corredor].filter(Boolean).join(" / ") || a.corredor,
+    };
+    base.splice(idx, 2, unida);
+    atualizarRotasManuais(base.map((r, i) => ({ ...r, nome: `Rota ${i + 1}` })));
+    toast.success("Rotas unidas em uma só.");
+  };
+
+  const aplicarRecomendacao = () => {
+    if (!recomendacao) return;
+    const rotas = recomendacao.rotas.map((r) => ({ ...r }));
+    setDistribuicaoGerada(rotas);
+    const mapa = new Map<number, {
+      distanciaKm: number;
+      tempoMin: number;
+      origem: string;
+      alertas: string[];
+      routeCoordinates?: [number, number][];
+    }>();
+    rotas.forEach((r, idx) => {
+      mapa.set(idx, {
+        distanciaKm: r.distanciaKm,
+        tempoMin: r.tempoMin,
+        origem: r.origemCalculo,
+        alertas: r.alertas.map((a) => a.mensagem),
+      });
+    });
+    setRotasCalculadas(mapa);
+    toast.success("Recomendação aplicada (1 clique).");
+  };
+
+  const alternarModoPercurso = (modo: ModoPercurso) => {
+    setModoPercurso(modo);
+    setRotasCalculadas(new Map());
+    toast.info(
+      modo === "com_retorno"
+        ? "Percurso: Com Retorno à Base. Recalcule ou sugira novamente para atualizar km/tempo."
+        : "Percurso: Sem Retorno (Somente Ida). Recalcule ou sugira novamente para atualizar km/tempo.",
+    );
+  };
+
+  const salvarTodosRoteiros = async () => {
+    if (distribuicao.length === 0) return;
+    setSalvandoTodos(true);
+    try {
+      for (let i = 0; i < distribuicao.length; i++) {
+        await handleSalvarRotaNoSupabase(distribuicao[i], i);
+      }
+      toast.success("Roteiros salvos para a Programação Operacional e Despacho.");
+    } finally {
+      setSalvandoTodos(false);
+    }
   };
 
   const renderPendenciasDados = (lista: PedidoRoteirizacao[]) => {
@@ -2051,22 +2519,29 @@ const RoteirizadorWeb = () => {
         <div>
           <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
             <Route className="w-6 h-6 text-primary" />
-            Roteirizador Web Profissional
+            Roteirizador Conexão
           </h2>
-          <p className="text-sm text-muted-foreground">Planejamento de rotas multipontos</p>
+          <p className="text-sm text-muted-foreground">
+            Planejamento inteligente de rotas multipontos — texto/WhatsApp, planilha, veículos, PDF e despacho
+          </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={downloadModeloPlanilha}>
             <Download className="w-4 h-4 mr-2" />
-            Baixar Modelo
+            Baixar Modelo (Excel)
           </Button>
           <Button size="sm" onClick={() => setActiveTab("importar")}>
             <Upload className="w-4 h-4 mr-2" />
             Importar Planilha
           </Button>
-          <Button size="sm" className="bg-indigo-600 hover:bg-indigo-700 text-white" onClick={handleGerarRoteiros} disabled={isGerando}>
-            <Route className="w-4 h-4 mr-2" />
-            {isGerando ? "Gerando..." : "Gerar Roteiros Inteligentes"}
+          <Button
+            size="sm"
+            className="bg-indigo-600 hover:bg-indigo-700 text-white"
+            onClick={handleGerarRoteiros}
+            disabled={isGerando || sugerindoInteligente}
+          >
+            <Wand2 className="w-4 h-4 mr-2" />
+            {isGerando || sugerindoInteligente ? "Sugerindo..." : "Sugerir Veículos & Rotas"}
           </Button>
         </div>
       </div>
@@ -2148,7 +2623,7 @@ const RoteirizadorWeb = () => {
             <Button
               size="sm"
               variant={modoPercurso === "sem_retorno" ? "default" : "outline"}
-              onClick={function() { setModoPercurso("sem_retorno"); }}
+              onClick={function() { alternarModoPercurso("sem_retorno"); }}
             >
               <Flag className="w-3.5 h-3.5 mr-1" />
               Sem Retorno (Somente Ida)
@@ -2156,7 +2631,7 @@ const RoteirizadorWeb = () => {
             <Button
               size="sm"
               variant={modoPercurso === "com_retorno" ? "default" : "outline"}
-              onClick={function() { setModoPercurso("com_retorno"); }}
+              onClick={function() { alternarModoPercurso("com_retorno"); }}
             >
               <RotateCcw className="w-3.5 h-3.5 mr-1" />
               Com Retorno à Base (Ida e Volta)
@@ -2254,33 +2729,35 @@ const RoteirizadorWeb = () => {
 
       <Card className="border-slate-200 bg-white">
         <CardContent className="grid gap-3 p-3 md:grid-cols-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab("importar")}
-            className={`rounded-xl border p-3 text-left transition ${["visao_geral", "importar"].includes(activeTab) ? "border-indigo-500 bg-indigo-50" : "border-slate-200 hover:border-slate-300"}`}
+          <div
+            className={`rounded-xl border p-3 text-left ${etapaAtual === 1 ? "border-indigo-500 bg-indigo-50" : "border-slate-200"}`}
           >
             <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Passo 1</span>
-            <p className="text-sm font-bold text-slate-800">Origem do Cliente & Carga</p>
-            <p className="text-[11px] text-slate-500">Importação por Foto/PDF/IA, planilha ou OS pendentes + grade editável e Excel.</p>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("agrupamento")}
-            className={`rounded-xl border p-3 text-left transition ${["agrupamento", "veiculos", "mapa"].includes(activeTab) ? "border-indigo-500 bg-indigo-50" : "border-slate-200 hover:border-slate-300"}`}
+            <p className="text-sm font-bold text-slate-800">Importar & Origem</p>
+            <p className="text-[11px] text-slate-500">
+              Colar texto/WhatsApp, planilha XLSX/CSV, IA (quando configurada), OS pendentes e
+              grade editável. Use as abas "Passo 1" abaixo.
+            </p>
+          </div>
+          <div
+            className={`rounded-xl border p-3 text-left ${etapaAtual === 2 ? "border-indigo-500 bg-indigo-50" : "border-slate-200"}`}
           >
             <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Passo 2</span>
-            <p className="text-sm font-bold text-slate-800">Separação por Região, Veículos & Mapa</p>
-            <p className="text-[11px] text-slate-500">Agrupe por região/CEP, atribua veículo/motorista e visualize no mapa.</p>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("roteiros")}
-            className={`rounded-xl border p-3 text-left transition ${["roteiros", "auditoria"].includes(activeTab) ? "border-indigo-500 bg-indigo-50" : "border-slate-200 hover:border-slate-300"}`}
+            <p className="text-sm font-bold text-slate-800">Inteligência: Regiões, Veículos & Mapa</p>
+            <p className="text-[11px] text-slate-500">
+              Sugestão automática por corredor, regras de motor/paradas/km, troca de modal e
+              visualização no mapa (abas "Passo 2").
+            </p>
+          </div>
+          <div
+            className={`rounded-xl border p-3 text-left ${etapaAtual === 3 ? "border-indigo-500 bg-indigo-50" : "border-slate-200"}`}
           >
             <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Passo 3</span>
-            <p className="text-sm font-bold text-slate-800">Roteiros Salvos & Despacho</p>
-            <p className="text-[11px] text-slate-500">Roteiros persistidos no banco e envio direto à Programação Operacional & App.</p>
-          </button>
+            <p className="text-sm font-bold text-slate-800">Roteiros Salvos, Exportação & Despacho</p>
+            <p className="text-[11px] text-slate-500">
+              Recomendação aplicada, PDF/WhatsApp/Excel/CSV e envio à Programação Operacional & App.
+            </p>
+          </div>
         </CardContent>
         <div className="px-3 pb-3">
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
@@ -2293,37 +2770,52 @@ const RoteirizadorWeb = () => {
         </div>
       </Card>
 
+      {etapaAtual >= 2 && (
+        <RoteirizadorExportBar
+          rotas={distribuicao as RotaSugerida[]}
+          origem={origemExportavel}
+          modoPercurso={modoPercurso}
+          onSalvarTodos={salvarTodosRoteiros}
+          onDespacharRota={(idx) => {
+            const rota = distribuicao[idx];
+            if (rota) abrirAlocar(rota, idx);
+          }}
+          onAlterarModoPercurso={alternarModoPercurso}
+          salvandoTodos={salvandoTodos}
+        />
+      )}
+
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="bg-card border w-full justify-start overflow-x-auto flex-wrap">
+        <TabsList className="bg-card border w-full justify-start h-auto min-h-11 flex-wrap overflow-visible">
           <TabsTrigger value="visao_geral" className="gap-1">
             <LayoutDashboard className="w-4 h-4" />
-            1. Origem & Pedidos
+            Passo 1 · Origem & Pedidos
+          </TabsTrigger>
+          <TabsTrigger value="importar" className="gap-1">
+            <Upload className="w-4 h-4" />
+            Passo 1 · Importar (Texto/Planilha)
+          </TabsTrigger>
+          <TabsTrigger value="agrupamento" className="gap-1">
+            <MapPin className="w-4 h-4" />
+            Passo 2 · Agrupamento
+          </TabsTrigger>
+          <TabsTrigger value="veiculos" className="gap-1">
+            <Truck className="w-4 h-4" />
+            Passo 2 · Veículos
           </TabsTrigger>
           <TabsTrigger value="roteiros" className="gap-1">
             <Route className="w-4 h-4" />
             {distribuicao.length > 0
-              ? `2. Roteiros (${distribuicao.length})`
-              : "2. Roteiros"}
+              ? `Passo 2/3 · Rotas (${distribuicao.length})`
+              : "Passo 2/3 · Rotas & Recomendação"}
           </TabsTrigger>
           <TabsTrigger value="mapa" className="gap-1">
             <MapIcon className="w-4 h-4" />
-            3. Mapa
-          </TabsTrigger>
-          <TabsTrigger value="importar" className="gap-1">
-            <Upload className="w-4 h-4" />
-            Importar Pedidos
-          </TabsTrigger>
-          <TabsTrigger value="agrupamento" className="gap-1">
-            <MapPin className="w-4 h-4" />
-            Agrupamento
-          </TabsTrigger>
-          <TabsTrigger value="veiculos" className="gap-1">
-            <Truck className="w-4 h-4" />
-            Veículos
+            Passo 2 · Mapa
           </TabsTrigger>
           <TabsTrigger value="auditoria" className="gap-1">
             <FileCheck className="w-4 h-4" />
-            Auditoria
+            Passo 3 · Auditoria
           </TabsTrigger>
         </TabsList>
 
@@ -2365,6 +2857,117 @@ const RoteirizadorWeb = () => {
               </p>
             </CardContent>
           </Card>
+
+          <ImportadorTextoRoteirizador
+            onImportar={importarTextoNoLote}
+            onAplicarOrigem={aplicarOrigemDoTexto}
+            origemAtual={{
+              cep: origem.cep,
+              endereco: origem.endereco,
+              cidade: origem.cidade,
+              uf: origem.uf,
+            }}
+          />
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-indigo-500" />
+                Regras do Motor Inteligente (Sugestão de Veículos & Rotas)
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Configure os limites usados ao sugerir quantos veículos e quais modalidades usar.
+                O agrupamento separa corredores logísticos (ex.: Centro/Oeste/Alphaville/Brooklin x
+                Zona Leste/Mogi das Cruzes).
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Máx. paradas por veículo</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={regrasMaxParadas}
+                    onChange={(e) => setRegrasMaxParadas(Math.max(1, Number(e.target.value) || 8))}
+                    className="h-8 w-28"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">KM máx. estimado por rota</Label>
+                  <Input
+                    type="number"
+                    min={10}
+                    step={10}
+                    value={regrasKmMax}
+                    onChange={(e) => setRegrasKmMax(Math.max(10, Number(e.target.value) || 150))}
+                    className="h-8 w-28"
+                  />
+                </div>
+                <label className="flex items-center gap-2 pb-1.5 text-xs text-slate-700">
+                  <Checkbox
+                    checked={preservarRotasTexto}
+                    onCheckedChange={(v) => setPreservarRotasTexto(Boolean(v))}
+                  />
+                  Preservar rotas do texto (*ROTA 1*/*ROTA 2*)
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="ml-auto bg-indigo-600 hover:bg-indigo-700 text-white"
+                  onClick={handleGerarRoteiros}
+                  disabled={isGerando || sugerindoInteligente || pedidos.length === 0}
+                >
+                  <Wand2 className="w-3.5 h-3.5 mr-1" />
+                  {isGerando || sugerindoInteligente ? "Sugerindo..." : "Sugerir Veículos & Rotas"}
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-[11px] text-slate-500 mr-1">Catálogo de modais:</span>
+                {CATALOGO_MODAIS.map((cap) => (
+                  <Badge key={cap.modal} variant="outline" className="text-[10px]">
+                    {cap.modal} · {cap.pesoKg} kg / {cap.cubagemM3} m³
+                  </Badge>
+                ))}
+              </div>
+              {preservarRotasTexto && (
+                <p className="text-[11px] text-slate-500">
+                  Com esta opção marcada, os cabeçalhos *ROTA 1*/*ROTA 2* colados no texto são
+                  mantidos. Desmarque para reotimizar tudo do zero por corredor/região.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
+          <GradeParadasRoteirizador
+            pedidos={pedidos}
+            onChange={atualizarPedidosDaGrade}
+            onSugerir={() => void handleGerarRoteiros()}
+            sugerindo={isGerando || sugerindoInteligente}
+          />
+
+          {paradasSemGeo.length > 0 && (
+            <Card className="border-orange-300 bg-orange-50">
+              <CardContent className="flex flex-wrap items-start gap-2 p-3 text-xs text-orange-800">
+                <AlertTriangle className="w-4 h-4 text-orange-600 mt-0.5" />
+                <div>
+                  <p className="font-bold">
+                    {paradasSemGeo.length} parada(s) sem coordenada automática
+                  </p>
+                  <p>
+                    Ajuste o CEP/endereço na grade (linhas em laranja) ou use Coordenadas
+                    manuais. O lote não é bloqueado — essas paradas entram com km estimado por
+                    CEP/cidade.
+                  </p>
+                  <p className="mt-1 text-orange-700">
+                    {paradasSemGeo.slice(0, 12).join(" • ")}
+                    {paradasSemGeo.length > 12 ? " …" : ""}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <Card>
@@ -2539,14 +3142,44 @@ const RoteirizadorWeb = () => {
         </TabsContent>
 
         <TabsContent value="importar" className="space-y-4">
+          <Card className="border-indigo-200 bg-white">
+            <CardContent className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
+              <div>
+                <p className="font-bold text-indigo-900">Prefere colar texto ou WhatsApp?</p>
+                <p className="text-slate-600">
+                  A importação por texto/WhatsApp (parser livre com deduplicação) está no
+                  destaque principal do Passo 1 · Origem & Pedidos.
+                </p>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => setActiveTab("visao_geral")}>
+                <MessageSquareText className="w-3.5 h-3.5 mr-1" /> Ir para Colar Texto / WhatsApp
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card className="border-amber-200 bg-amber-50">
+            <CardContent className="p-3 text-xs text-amber-900">
+              <p className="font-bold flex items-center gap-1">
+                <AlertTriangle className="w-4 h-4" /> Foto / PDF (IA) — backend real necessário
+              </p>
+              <p className="mt-1">
+                A leitura por imagem/PDF usa a Edge Function <code>extrair-romaneio-ia</code> no
+                Supabase e só funciona com <code>GEMINI_API_KEY</code> ou{" "}
+                <code>OPENAI_API_KEY</code> configuradas no backend e a função deployada. Sem essa
+                configuração a IA fica indisponível (não há leitura simulada). Planilhas
+                XLSX/XLS/CSV/TSV, TXT e DOCX são lidos localmente, sem IA.
+              </p>
+            </CardContent>
+          </Card>
+
           <ImportadorRotaInteligente
             onAplicar={(dados) => {
               const pedidosImportados = mapearParadasParaPedidos(dados.paradas, dados.cabecalho);
               setImportedPedidos(pedidosImportados);
               toast.success(`${pedidosImportados.length} parada(s) prontas para conferir e importar.`);
             }}
-            titulo="Importar Romaneio (Foto, PDF ou Planilha) — IA"
-            descricao="Leitura universal do romaneio/OC do cliente. A grade editável alimenta a importação do roteirizador."
+            titulo="Importar Planilha (XLSX/CSV) ou Romaneio por Foto/PDF (IA — se configurada)"
+            descricao="Planilhas e texto são lidos localmente. Foto/PDF dependem da Edge Function extrair-romaneio-ia com chave de IA configurada no Supabase — sem fingir leitura."
           />
           <Card>
             <CardHeader>
@@ -3046,12 +3679,124 @@ const RoteirizadorWeb = () => {
 
         
         <TabsContent value="roteiros" className="space-y-4">
+          {recomendacao && (
+            <Card className="border-indigo-300 bg-indigo-50/40">
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm font-bold flex items-center gap-2 text-indigo-900">
+                      <Wand2 className="w-4 h-4 text-indigo-600" /> Recomendação da Operação
+                    </CardTitle>
+                    <CardDescription className="text-xs text-indigo-800">
+                      {recomendacao.resumo}
+                    </CardDescription>
+                  </div>
+                  <Button
+                    size="sm"
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                    onClick={aplicarRecomendacao}
+                  >
+                    <CheckCircle className="w-3.5 h-3.5 mr-1" /> Aplicar Recomendação (1 clique)
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline" className="bg-white">
+                    Regras: máx. {regrasMaxParadas} paradas/veículo · {regrasKmMax} km/rota
+                  </Badge>
+                  <Badge variant="outline" className="bg-white">
+                    {modoPercurso === "com_retorno"
+                      ? "Com Retorno à Base (ida e volta)"
+                      : "Sem Retorno (Somente Ida)"}
+                  </Badge>
+                  {recomendacao.pesoNaoInformado && (
+                    <Badge className="border border-orange-300 bg-orange-100 text-orange-800 hover:bg-orange-100">
+                      peso não informado; ajuste o modal se a carga for volumosa
+                    </Badge>
+                  )}
+                </div>
+                {recomendacao.alertas.length > 0 && (
+                  <div className="rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800">
+                    {recomendacao.alertas.map((a, i) => (
+                      <p key={i}>• {a}</p>
+                    ))}
+                  </div>
+                )}
+                <div className="grid gap-2 md:grid-cols-2">
+                  {distribuicao.map((rotaBase, idx) => {
+                    const rota = rotaBase as RotaSugerida;
+                    const calc = distanciaDaRota(rota.pedidos, idx);
+                    const modalAtual = modalDaRota(rota);
+                    return (
+                      <div key={idx} className="rounded-lg border bg-white p-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-slate-800">
+                            {rota.nome || `Rota ${idx + 1}`}
+                            {rota.corredor ? ` · ${rota.corredor}` : ""}
+                          </p>
+                          <div className="flex flex-wrap gap-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px]"
+                              onClick={() => dividirRota(idx)}
+                            >
+                              <Scissors className="w-3 h-3 mr-1" /> Dividir
+                            </Button>
+                            {idx < distribuicao.length - 1 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-[11px]"
+                                onClick={() => juntarRotaComProxima(idx)}
+                              >
+                                <GitMerge className="w-3 h-3 mr-1" /> Juntar
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] text-slate-500">
+                            {rota.pedidos.length} parada(s) · ~{calc.distanciaKm.toFixed(1)} km ·{" "}
+                            {calc.tempoMin} min
+                          </span>
+                          <div className="ml-auto w-44">
+                            <Select
+                              value={modalAtual}
+                              onValueChange={(v) => alterarModalDaRota(idx, v as ModalRoteirizador)}
+                            >
+                              <SelectTrigger className="h-7 text-[11px]">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {CATALOGO_MODAIS.map((c) => (
+                                  <SelectItem key={c.modal} value={c.modal}>
+                                    {c.modal} · {c.pesoKg} kg / {c.cubagemM3} m³
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+          )}
           <RoteirosPlanejadosPanel onChange={() => setActiveTab("roteiros")} />
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle>Roteiros Gerados</CardTitle>
-                <CardDescription>Distribuição inteligente dos pedidos entre os veículos</CardDescription>
+                <CardDescription>
+                  Sugestão inteligente por corredor logístico com veículo/modal recomendado,
+                  km estimado e controles para dividir, juntar, reordenar e trocar modal.
+                </CardDescription>
               </div>
               <div className="flex gap-2">
                 <Button 
@@ -3062,10 +3807,10 @@ const RoteirizadorWeb = () => {
                   <MapIcon className="w-4 h-4 mr-2"/>
                   {isCalculandoRotas ? "Calculando..." : "Calcular Todas as Distâncias"}
                 </Button>
-                <Button onClick={handleGerarRoteiros} disabled={isGerando}>
-                   <Route className="w-4 h-4 mr-2"/>
-                   {isGerando ? "Recalculando..." : "Atualizar Roteiros"}
-                </Button>
+                <Button onClick={handleGerarRoteiros} disabled={isGerando || sugerindoInteligente}>
+                   <Wand2 className="w-4 h-4 mr-2"/>
+                   {isGerando || sugerindoInteligente ? "Sugerindo..." : "Sugerir/Atualizar Roteiros"}
+                 </Button>
               </div>
             </CardHeader>
             <CardContent>
@@ -3074,7 +3819,7 @@ const RoteirizadorWeb = () => {
                   <div className="text-center py-12 bg-slate-50 rounded-lg border-2 border-dashed">
                     <Truck className="w-12 h-12 text-slate-300 mx-auto mb-3" />
                     <p className="text-muted-foreground">Nenhum roteiro gerado.</p>
-                    <p className="text-sm text-slate-500">Carregue pedidos e clique em "Gerar Roteiros Inteligentes" para distribuir a carga.</p>
+                    <p className="text-sm text-slate-500">Carregue/cole os pedidos e clique em "Sugerir Veículos & Rotas" para gerar a recomendação da operação.</p>
                   </div>
                 ) : (
                   <>
@@ -3137,12 +3882,29 @@ const RoteirizadorWeb = () => {
                                   {getIconeTipoVeiculo(resultado.veiculo.tipoVeiculo)}
                                 </div>
                                 <div>
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <h3 className="font-bold text-lg text-slate-800">{getNomeTipoVeiculo(resultado.veiculo.tipoVeiculo)}</h3>
                                     <Badge variant="outline" className="font-mono bg-white">{resultado.veiculo.placa || 'S/PLACA'}</Badge>
                                     {resultado.veiculo.tipoOperacao === 'refrigerado' && (
                                       <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-100 border-blue-200"><Thermometer className="w-3 h-3 mr-1"/> Refrig.</Badge>
                                     )}
+                                    <div className="w-48">
+                                      <Select
+                                        value={modalDaRota(resultado as RotaSugerida)}
+                                        onValueChange={(v) => alterarModalDaRota(idx, v as ModalRoteirizador)}
+                                      >
+                                        <SelectTrigger className="h-7 bg-white text-[11px]">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          {CATALOGO_MODAIS.map((c) => (
+                                            <SelectItem key={c.modal} value={c.modal}>
+                                              {c.modal} · {c.pesoKg} kg / {c.cubagemM3} m³
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </div>
                                   </div>
                                   <p className="text-sm text-slate-500">{resultado.veiculo.motorista || 'Sem motorista vinculado'}</p>
                                 </div>
@@ -3151,7 +3913,24 @@ const RoteirizadorWeb = () => {
                                 <Badge variant={ocupacaoPeso > 90 || ocupacaoCubagem > 90 ? 'destructive' : ocupacaoPeso > 70 || ocupacaoCubagem > 70 ? 'default' : 'outline'} className="text-sm px-3 py-1">
                                   {Math.max(ocupacaoPeso, ocupacaoCubagem).toFixed(0)}% Ocupação Máx
                                 </Badge>
-                                <div className="flex gap-2">
+                                <div className="flex flex-wrap justify-end gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => dividirRota(idx)}
+                                    disabled={resultado.pedidos.length < 2}
+                                  >
+                                    <Scissors className="w-3 h-3 mr-1" /> Dividir
+                                  </Button>
+                                  {idx < distribuicao.length - 1 && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => juntarRotaComProxima(idx)}
+                                    >
+                                      <GitMerge className="w-3 h-3 mr-1" /> Juntar
+                                    </Button>
+                                  )}
                                   <Button 
                                     size="sm" 
                                     variant="outline"
@@ -3176,7 +3955,7 @@ const RoteirizadorWeb = () => {
                               </div>
                             </div>
                             
-                            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-sm mt-4">
+                            <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-sm mt-4">
                               <div className="bg-white p-2 rounded border">
                                 <p className="text-slate-500 text-xs uppercase font-semibold">Paradas</p>
                                 <p className="font-bold text-slate-700">{resultado.pedidos.length}</p>
@@ -3220,6 +3999,18 @@ const RoteirizadorWeb = () => {
                                   )}
                                 </div>
                               </div>
+                              <div className="bg-white p-2 rounded border">
+                                <p className="text-slate-500 text-xs uppercase font-semibold">Pedágio (R$)</p>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={(resultado as RotaSugerida).pedagioEstimado ?? 0}
+                                  onChange={(e) => alterarPedagioRota(idx, Number(e.target.value))}
+                                  className="h-7 text-xs mt-1"
+                                />
+                                <p className="text-[10px] text-slate-500 mt-0.5">estimado/manual</p>
+                              </div>
                             </div>
 
                             {rotasCalculadas.get(idx)?.alertas && rotasCalculadas.get(idx)!.alertas.length > 0 && (
@@ -3235,6 +4026,19 @@ const RoteirizadorWeb = () => {
                                 <Badge variant="outline" className="bg-white">
                                   Região: {regiaoCard}
                                 </Badge>
+                                {(resultado as RotaSugerida).corredor && (
+                                  <Badge variant="outline" className="bg-white">
+                                    Corredor: {(resultado as RotaSugerida).corredor}
+                                  </Badge>
+                                )}
+                                {(resultado as RotaSugerida).pesoNaoInformado && (
+                                  <Badge
+                                    variant="outline"
+                                    className="border-orange-300 bg-orange-50 text-orange-800"
+                                  >
+                                    Peso não informado
+                                  </Badge>
+                                )}
                                 <Badge
                                   variant="outline"
                                   className={janelaCard.violacoes > 0
@@ -3311,7 +4115,7 @@ const RoteirizadorWeb = () => {
                                   <TableHead className="text-right">Peso</TableHead>
                                   <TableHead className="text-right">Cubagem</TableHead>
                                   <TableHead className="text-center">Tipo</TableHead>
-                                  <TableHead className="text-center">Mover</TableHead>
+                                  <TableHead className="text-center">Ordem / Mover</TableHead>
                                 </TableRow>
                               </TableHeader>
                               <TableBody>
@@ -3327,10 +4131,21 @@ const RoteirizadorWeb = () => {
                                       {pedido.numeroPedido}
                                       {pedido.prioridade === 'urgente' && <Badge variant="destructive" className="ml-2 text-[10px] px-1 py-0 h-4">URGENTE</Badge>}
                                     </TableCell>
-                                    <TableCell className="text-xs font-mono">{pedido.cep}</TableCell>
+                                    <TableCell className="text-xs font-mono">
+                                      {pedido.cep}
+                                      {pedido.geocodificacaoFalhou && (
+                                        <Badge
+                                          variant="outline"
+                                          className="ml-1 border-orange-300 bg-orange-100 text-[9px] text-orange-800"
+                                          title="Não foi possível geocodificar automaticamente — ajuste o CEP/endereço"
+                                        >
+                                          sem coord.
+                                        </Badge>
+                                      )}
+                                    </TableCell>
                                     <TableCell className="text-xs">
-                                      <p className="font-medium truncate max-w-[150px]" title={nomeSeguro(pedido.destinatario)}>{nomeSeguro(pedido.destinatario)}</p>
-                                      <p className="text-slate-500 truncate max-w-[150px]">{[pedido.cidade, pedido.estado].filter(Boolean).join("/") || "—"}</p>
+                                      <p className="font-medium truncate max-w-[150px]" title={nomeSeguro(pedido.destinatario)}>{nomeSeguro(pedido.destinatario)}{pedido.complemento ? ` · ${pedido.complemento}` : ""}</p>
+                                      <p className="text-slate-500 truncate max-w-[150px]">{[pedido.bairro, pedido.cidade, pedido.estado].filter(Boolean).join(" / ") || "—"}</p>
                                     </TableCell>
                                     <TableCell className="text-right text-xs">{pedido.pesoKg} kg{pedido.pesoEstimado ? "*" : ""}</TableCell>
                                     <TableCell className="text-right text-xs">{calcularCubagemPedido(pedido).toFixed(3)} m³</TableCell>
@@ -3340,26 +4155,52 @@ const RoteirizadorWeb = () => {
                                       </Badge>
                                     </TableCell>
                                     <TableCell className="text-center" onClick={function(e) { e.stopPropagation(); }}>
-                                      <Select
-                                        value=""
-                                        onValueChange={function(v) {
-                                          moverParada(idx, pedido.id, Number(v));
-                                        }}
-                                      >
-                                        <SelectTrigger className="h-8 w-[120px]">
-                                          <SelectValue placeholder="Mover" />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                          {distribuicao.map(function(_, di) {
-                                            if (di === idx) return null;
-                                            return (
-                                              <SelectItem key={di} value={String(di)}>
-                                                Rota {di + 1}
-                                              </SelectItem>
-                                            );
-                                          })}
-                                        </SelectContent>
-                                      </Select>
+                                      <div className="flex items-center justify-center gap-1">
+                                        <div className="flex flex-col">
+                                          <button
+                                            type="button"
+                                            aria-label="Subir parada"
+                                            title="Subir parada"
+                                            className="flex h-4 w-5 items-center justify-center rounded text-slate-500 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-30"
+                                            disabled={i === 0}
+                                            onClick={() => moverParadaNaOrdem(idx, pedido.id, -1)}
+                                          >
+                                            <ChevronUp className="w-3 h-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label="Descer parada"
+                                            title="Descer parada"
+                                            className="flex h-4 w-5 items-center justify-center rounded text-slate-500 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-30"
+                                            disabled={i === resultado.pedidos.length - 1}
+                                            onClick={() => moverParadaNaOrdem(idx, pedido.id, 1)}
+                                          >
+                                            <ChevronDown className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                        {distribuicao.length > 1 && (
+                                          <Select
+                                            value=""
+                                            onValueChange={function(v) {
+                                              moverParada(idx, pedido.id, Number(v));
+                                            }}
+                                          >
+                                            <SelectTrigger className="h-8 w-[120px]">
+                                              <SelectValue placeholder="Mover" />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                              {distribuicao.map(function(_, di) {
+                                                if (di === idx) return null;
+                                                return (
+                                                  <SelectItem key={di} value={String(di)}>
+                                                    Rota {di + 1}
+                                                  </SelectItem>
+                                                );
+                                              })}
+                                            </SelectContent>
+                                          </Select>
+                                        )}
+                                      </div>
                                     </TableCell>
                                   </TableRow>
                                 ))}
@@ -3736,23 +4577,42 @@ const RoteirizadorWeb = () => {
                     Dados pendentes do cliente: {p.dadosFaltantes.join(", ")}
                   </div>
                 )}
-                <Button
-                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white"
-                  onClick={() => {
-                    if (!queryMaps) {
-                      toast.error("Sem endereço para abrir no Google Maps.");
-                      return;
-                    }
-                    window.open(
-                      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryMaps)}`,
-                      "_blank",
-                      "noopener,noreferrer",
-                    );
-                  }}
-                >
-                  <ExternalLink className="w-4 h-4 mr-1" />
-                  Abrir no Google Maps
-                </Button>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                    onClick={() => {
+                      if (!queryMaps) {
+                        toast.error("Sem endereço para abrir no Google Maps.");
+                        return;
+                      }
+                      window.open(
+                        `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryMaps)}`,
+                        "_blank",
+                        "noopener,noreferrer",
+                      );
+                    }}
+                  >
+                    <ExternalLink className="w-4 h-4 mr-1" />
+                    Abrir no Google Maps
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      if (!queryMaps) {
+                        toast.error("Sem endereço para abrir no Waze.");
+                        return;
+                      }
+                      window.open(
+                        `https://waze.com/ul?q=${encodeURIComponent(queryMaps)}&navigate=yes`,
+                        "_blank",
+                        "noopener,noreferrer",
+                      );
+                    }}
+                  >
+                    <ExternalLink className="w-4 h-4 mr-1" />
+                    Abrir no Waze
+                  </Button>
+                </div>
               </div>
             );
           })()}

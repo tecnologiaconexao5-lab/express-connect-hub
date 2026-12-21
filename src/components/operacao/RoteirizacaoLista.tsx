@@ -8,7 +8,7 @@ const RoteirizacaoLista = () => {
         <Route className="w-16 h-16 text-slate-300 mb-4" />
         <h3 className="text-lg font-semibold text-slate-600 mb-2">Roteirização</h3>
         <p className="text-sm text-slate-400 max-w-md">
-          Utilize o <strong>Roteirizador Web</strong> na aba correspondente dentro da tela de Operação para criar e gerenciar rotas de entrega.
+          Utilize o <strong>Roteirizador Conexão</strong> na aba correspondente dentro da tela de Operação para criar e gerenciar rotas de entrega.
         </p>
       </div>
     </div>

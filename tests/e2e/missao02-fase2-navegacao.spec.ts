@@ -203,12 +203,12 @@ test.describe("MISSÃO 02 — FASE 2: Navegação Segura Operaçao/OS/Escala", (
     }
   });
 
-  test("08 - Aba Roteirizador Web via tab", async ({ page }) => {
+  test("08 - Aba Roteirizador Conexão via tab", async ({ page }) => {
     await setupCapture(page);
     await login(page);
     await sidebarClick(page, "Apoio Operacional");
 
-    const rotTab = page.locator('button[role="tab"]:has-text("Roteirizador Web")').first();
+    const rotTab = page.locator('button[role="tab"]:has-text("Roteirizador Conexão")').first();
     await rotTab.waitFor({ state: "visible", timeout: 8000 });
     await rotTab.click();
     await page.waitForTimeout(3000);

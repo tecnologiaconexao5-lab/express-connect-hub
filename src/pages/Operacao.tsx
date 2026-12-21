@@ -71,7 +71,7 @@ const Operacao = () => {
       </div>
 
       <Tabs value={currentTab} onValueChange={handleTabChange} className="w-full">
-        <TabsList className="bg-card border w-full justify-start overflow-x-auto">
+        <TabsList className="bg-card border w-full justify-start h-auto min-h-11 flex-wrap overflow-visible">
           <TabsTrigger value="solicitacoes" className="data-[state=active]:bg-primary/10 data-[state=active]:text-primary">
             <Users className="w-4 h-4 mr-2" />
             Solicitações Cliente
@@ -86,7 +86,7 @@ const Operacao = () => {
           </TabsTrigger>
           <TabsTrigger value="roteirizacao" className="data-[state=active]:bg-primary/10 data-[state=active]:text-primary">
             <MapIconSolid className="w-4 h-4 mr-2" />
-            Roteirizador Web
+            Roteirizador Conexão
           </TabsTrigger>
           <TabsTrigger value="ocorrencias" className="data-[state=active]:bg-primary/10 data-[state=active]:text-primary">
             <AlertTriangle className="w-4 h-4 mr-2" />

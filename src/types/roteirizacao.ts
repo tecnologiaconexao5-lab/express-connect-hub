@@ -37,6 +37,10 @@ export interface PedidoRoteirizacao {
   dadosFaltantes?: string[];
   /** Peso assumido por padrão (1 kg) porque a planilha não informou. */
   pesoEstimado?: boolean;
+  /** Rota de origem quando o endereço veio de texto colado (*ROTA 1: ...*). */
+  rotaTexto?: string;
+  /** Marca a parada quando o geocoding automático não encontrou coordenadas. */
+  geocodificacaoFalhou?: boolean;
 }
 
 export interface VeiculoRoteirizacao {
