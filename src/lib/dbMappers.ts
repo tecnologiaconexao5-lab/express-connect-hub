@@ -1578,7 +1578,9 @@ export const toOSInsert = (form: Partial<OSForm>): Record<string, any> => {
 
   // Campos não mapeados no OSForm mas presentes no OrdemServico
   if ((form as any).enderecos) {
-    (d as any).enderecos = ((form as any).enderecos).map((e: any) => ({
+    (d as any).enderecos = ((form as any).enderecos).map((e: any, idx: number) => ({
+      sequencia: idx + 1,
+      ordem: idx + 1,
       tipo: e.tipo || "coleta",
       cep: e.cep || "",
       logradouro: e.logradouro || "",
@@ -1611,9 +1613,39 @@ export const toOSInsert = (form: Partial<OSForm>): Record<string, any> => {
       janela_fim: e.janelaFim || "",
       observacaoPonto: e.observacaoPonto || "",
       observacao: e.observacaoPonto || "",
+      setor: e.setor || "",
+      ramal: e.ramal || "",
+      instrucoes: e.instrucoes || e.referencia || "",
+      portaria: e.portaria || "",
+      doca: e.doca || "",
+      procedimentoEntrada: e.procedimentoEntrada || "",
+      procedimento_entrada: e.procedimentoEntrada || "",
+      procedimentoSaida: e.procedimentoSaida || "",
+      procedimento_saida: e.procedimentoSaida || "",
+      estacionamento: e.estacionamento || "",
+      documentoNecessario: e.documentoNecessario || "",
+      documento_necessario: e.documentoNecessario || "",
+      codigoAcesso: e.codigoAcesso || "",
+      codigo_acesso: e.codigoAcesso || "",
+      exigenciaEpi: e.exigenciaEpi || false,
+      exigencia_epi: e.exigenciaEpi || false,
+      exigeAjudante: e.exigeAjudante || false,
+      exige_ajudante: e.exigeAjudante || false,
+      restricaoVeiculo: e.restricaoVeiculo || "",
+      restricao_veiculo: e.restricaoVeiculo || "",
+      restricaoAltura: e.restricaoAltura || "",
+      restricao_altura: e.restricaoAltura || "",
+      outrasRestricoes: e.outrasRestricoes || "",
+      outras_restricoes: e.outrasRestricoes || "",
+      contatoNome: e.contatoNome || e.contato || "",
+      contato_nome: e.contatoNome || e.contato || "",
+      statusPonto: e.statusPonto || "pendente",
+      status_ponto: e.statusPonto || "pendente",
+      agendamento: e.agendamento || false,
       latitude: e.latitude || null,
       longitude: e.longitude || null,
-      endereco: e.endereco || ""
+      endereco: e.endereco || "",
+      enderecoFormatado: e.enderecoFormatado || e.endereco || "",
     }));
   }
   if ((form as any).historico) (d as any).historico = (form as any).historico;
@@ -1934,7 +1966,9 @@ export const toOrcamentoInsert = (form: Partial<OrcamentoForm>): Record<string, 
   // Campos não mapeados no OrcamentoForm mas presentes no Orcamento
   // enderecos, carga, veiculo, valores, distancia_rota, frete_sugerido, motivoReprovacao
   if ((form as any).enderecos) {
-    (d as any).enderecos = ((form as any).enderecos).map((e: any) => ({
+    (d as any).enderecos = ((form as any).enderecos).map((e: any, idx: number) => ({
+      sequencia: idx + 1,
+      ordem: idx + 1,
       tipo: e.tipo || "coleta",
       cep: e.cep || "",
       logradouro: e.logradouro || "",

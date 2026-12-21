@@ -120,6 +120,10 @@ import {
   montarMensagemWhatsAppRota,
   type OrigemExportavel,
 } from "@/services/roteirizacao/roteirizadorExportService";
+import {
+  consumirParadasOSDoRoteirizador,
+  enderecosOSToPedidosRoteirizacao,
+} from "@/services/operacao/osRotasParadasService";
 
 type ComposicaoItem = {
   tipo: TipoVeiculo;
@@ -1392,6 +1396,39 @@ const RoteirizadorWeb = () => {
     void recalcularDistanciasReais(res, seq);
     return res;
   };
+
+  useEffect(() => {
+    const payload = consumirParadasOSDoRoteirizador();
+    if (!payload) return;
+    const origemOs = payload.origemEndereco;
+    if (origemOs && (origemOs.endereco || origemOs.cidade || origemOs.cep)) {
+      setOrigem((prev) => ({
+        ...prev,
+        rotulo: origemOs.rotulo || prev.rotulo,
+        cep: origemOs.cep || prev.cep,
+        endereco: origemOs.endereco || prev.endereco,
+        cidade: origemOs.cidade || prev.cidade,
+        uf: origemOs.uf || prev.uf,
+        latitude: Number(origemOs.latitude) || prev.latitude,
+        longitude: Number(origemOs.longitude) || prev.longitude,
+      }));
+    }
+    const pedidosOs = enderecosOSToPedidosRoteirizacao(payload.enderecos, {
+      osId: payload.osId,
+      numero: payload.numero,
+      clienteId: payload.clienteId,
+      clienteNome: payload.clienteNome,
+    });
+    if (pedidosOs.length === 0) return;
+    setPedidos(pedidosOs);
+    setImportedPedidos([]);
+    setComposicaoAplicada({});
+    sincronizarRoteirosAutomaticamente(pedidosOs, { composicao: {}, abrirAba: true });
+    toast.success(
+      `${pedidosOs.length} parada(s) do itinerário da OS ${payload.numero || ""} carregada(s) no Roteirizador.`,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleGerarRoteirosLegado = async () => {
     if (pedidos.length === 0) {

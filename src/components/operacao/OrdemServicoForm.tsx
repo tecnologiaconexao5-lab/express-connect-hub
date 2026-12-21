@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, Plus, Trash2, Calendar, Shield, CreditCard, FileText, Truck, MapPin, CheckCircle, Package, Lightbulb, Download, Check, Route, AlertTriangle, Clock, CheckCircle2, MessageCircle, Copy as CopyIcon, Send, Eye, DollarSign, Loader2, Link as LinkIcon, Building2, User, UserCheck, UserPlus, ChevronDown, Info, AlertCircle, TrendingUp, ListChecks, BarChart3, Gauge, Hash, Sparkles, Smartphone, Lock, Undo2 } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, Calendar, Shield, CreditCard, FileText, Truck, MapPin, CheckCircle, Package, Lightbulb, Download, Check, Route, AlertTriangle, Clock, CheckCircle2, MessageCircle, Copy as CopyIcon, Send, Eye, DollarSign, Loader2, Link as LinkIcon, Building2, User, UserCheck, UserPlus, ChevronDown, ChevronUp, Info, AlertCircle, TrendingUp, ListChecks, BarChart3, Gauge, Hash, Sparkles, Smartphone, Lock, Undo2, GripVertical, ArrowUp, ArrowDown, Upload, ClipboardPaste, ListOrdered, Navigation, Map as MapIcon, X, ExternalLink, FileSpreadsheet } from "lucide-react";
 import { FormSectionCard, DocStepNavigation, type DocStep } from "@/components/ui/premium-document";
 import {
   Field,
@@ -37,6 +37,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
 import { sincronizarComEscala, gerarNumeroOS } from "@/services/ordemServicoService";
+import { sincronizarOrdemParadasOS } from "@/services/operacao/rotaParadasGeoService";
 import { useTenant } from "@/contexts/TenantContext";
 import { diagnosticarOS, type DiagnosticoSincronizacao, obterLabelDivergencia } from "@/services/escala/syncDiagnostico";
 import VolumesPanel from "@/components/operacao/VolumesPanel";
@@ -135,6 +136,36 @@ import {
   gerarMensagemOSFinalizada,
   gerarMensagemOcorrenciaOS,
 } from "@/services/osWhatsAppTemplates";
+import {
+  normalizarSequenciaParadasOS,
+  moverParadaPasso,
+  moverParadaNaLista,
+  duplicarParadaNaLista,
+  primeiraParadaEhColeta,
+  voltarColetaParaPrimeira,
+  retornoEstaNoFinal,
+  moverRetornosParaFinal,
+  parsePlanilhaParadasOS,
+  lerPlanilhaParadasOS,
+  aplicarImportacaoParadasOS,
+  baixarXlsxParadasOS,
+  baixarCsvParadasOS,
+  baixarModeloPlanilhaParadasOS,
+  parseTextoWhatsAppParaEnderecosOS,
+  gerarLinksGoogleMapsItinerario,
+  otimizarOrdemItinerarioCompleto,
+  salvarParadasOSParaRoteirizador,
+  rotuloTipoParada,
+  paradaComEndereco,
+  pontoReferenciaPortaria,
+  observacaoParadaOS,
+  montarEnderecoParadaOS,
+  linkGoogleMapsParadaOS,
+  linkWazeParadaOS,
+  type ResultadoImportacaoParadasOS,
+  type ComparativoOtimizacaoItinerario,
+  type ResultadoTextoOS,
+} from "@/services/operacao/osRotasParadasService";
 
 const separarNumeroLogradouro = (endereco: string): { logradouro: string; numero: string } => {
   const match = endereco?.match(/^(.+?),\s*(\d+)\s*[-–]?\s*$/);
@@ -1042,6 +1073,31 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
   const [custoOperacional, setCustoOperacional] = useState<ResultadoCustoOperacional | null>(null);
   // ETAPA-4 — detalhamento das praças de pedágio (persistido em carga.pedagios).
   const [mostrarPedagiosDetalhe, setMostrarPedagiosDetalhe] = useState(false);
+  // ROTAS & PARADAS — ações profissionais do Itinerário da OS.
+  const importParadasFileRef = useRef<HTMLInputElement | null>(null);
+  const [paradasRecolhidas, setParadasRecolhidas] = useState<Record<number, boolean>>({});
+  const [dragParadaIdx, setDragParadaIdx] = useState<number | null>(null);
+  const [dragOverParadaIdx, setDragOverParadaIdx] = useState<number | null>(null);
+  const [importarParadasOpen, setImportarParadasOpen] = useState(false);
+  const [importarParadasLinhas, setImportarParadasLinhas] = useState<Record<string, unknown>[]>([]);
+  const [importarParadasResultado, setImportarParadasResultado] = useState<ResultadoImportacaoParadasOS | null>(null);
+  const [importarParadasNome, setImportarParadasNome] = useState("");
+  const [importarParadasModo, setImportarParadasModo] = useState<"adicionar" | "substituir">("adicionar");
+  const [importandoParadasArquivo, setImportandoParadasArquivo] = useState(false);
+  const [colarTextoParadasOpen, setColarTextoParadasOpen] = useState(false);
+  const [textoParadasColado, setTextoParadasColado] = useState("");
+  const [textoParadasResultado, setTextoParadasResultado] = useState<ResultadoTextoOS | null>(null);
+  const [textoParadasModo, setTextoParadasModo] = useState<"adicionar" | "substituir">("adicionar");
+  const [previaGoogleMapsOpen, setPreviaGoogleMapsOpen] = useState(false);
+  const [otimizandoParadas, setOtimizandoParadas] = useState(false);
+  const [otimizacaoProgresso, setOtimizacaoProgresso] = useState<{ feito: number; total: number } | null>(null);
+  const [otimizacaoParadas, setOtimizacaoParadas] = useState<ComparativoOtimizacaoItinerario | null>(null);
+  const [otimizacaoParadasOpen, setOtimizacaoParadasOpen] = useState(false);
+  const [otimizacaoGeoInfo, setOtimizacaoGeoInfo] = useState<{ geocodificadas: number; semCoordenada: number } | null>(null);
+  const [paradaMoverIdx, setParadaMoverIdx] = useState<number | null>(null);
+  const [moverParaNumero, setMoverParaNumero] = useState("");
+  const [confirmarRoteirizadorOpen, setConfirmarRoteirizadorOpen] = useState(false);
+  const [permitirSaidaRoteirizador, setPermitirSaidaRoteirizador] = useState(false);
   // UPGRADE — MATCH INTELIGENTE: sugestões ordenadas de prestadores compatíveis
   const [buscandoSugestao, setBuscandoSugestao] = useState(false);
   const [sugestoesPrestador, setSugestoesPrestador] = useState<SugestaoPrestadorMatch[]>([]);
@@ -1727,11 +1783,13 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
     const ultimaParada = [...enderecos].reverse().find((e) => tipoEhEntrega(e.tipo)) || enderecos[enderecos.length - 1];
     const retorno: OSEndereco = {
       ...coleta,
+      id: undefined,
       sequencia: enderecos.length + 1,
+      ordem: enderecos.length + 1,
       tipo: "retorno",
       nomeLocal: coleta.nomeLocal ? `${coleta.nomeLocal} (Retorno)` : "Retorno à Origem",
     };
-    update("enderecos", [...enderecos, retorno]);
+    update("enderecos", normalizarSequenciaParadasOS([...enderecos, retorno]));
     toast.info("Retorno à origem adicionado. Recalculando distância total e valores...");
     try {
       let kmTotal = Number(data.distanciaKm) || 0;
@@ -1751,6 +1809,335 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       toast.warning("Parada de retorno adicionada, mas não foi possível recalcular a distância.");
     }
   };
+
+  // ============================================================
+  // ROTAS & PARADAS — ordenação, importação/exportação, otimização e handoff.
+  // ============================================================
+  const atualizarParadasOS = (lista: OSEndereco[]) => {
+    update("enderecos", normalizarSequenciaParadasOS(lista));
+  };
+
+  const adicionarParadaOS = (tipo: OSEndereco["tipo"] = "entrega") => {
+    const atual = data.enderecos || [];
+    const nova = [...atual, tipo === "entrega" ? emptyEnd("entrega") : emptyEnd(tipo)];
+    const normalizada = normalizarSequenciaParadasOS(nova);
+    update("enderecos", normalizada);
+    setParadasRecolhidas((prev) => ({ ...prev, [normalizada.length - 1]: false }));
+  };
+
+  const removerParadaOS = (idx: number) => {
+    const atual = data.enderecos || [];
+    const restante = normalizarSequenciaParadasOS(atual.filter((_, i) => i !== idx));
+    update("enderecos", restante);
+    setParadasRecolhidas({});
+    toast.success(`Parada ${idx + 1} removida. Ordem das demais atualizada.`);
+  };
+
+  const moverParadaOS = (idx: number, delta: number) => {
+    const resultado = moverParadaPasso(data.enderecos || [], idx, delta);
+    if (!resultado) return;
+    atualizarParadasOS(resultado);
+    setParadasRecolhidas({});
+    const destino = idx + delta;
+    toast.success(`Parada ${idx + 1} movida para a posição ${destino + 1}.`);
+  };
+
+  const moverParadaParaPosicao = () => {
+    if (paradaMoverIdx === null) return;
+    const numero = Number(moverParaNumero);
+    if (!Number.isFinite(numero) || numero < 1 || numero > (data.enderecos || []).length) {
+      toast.error(`Informe uma posição entre 1 e ${(data.enderecos || []).length}.`);
+      return;
+    }
+    const resultado = moverParadaNaLista(data.enderecos || [], paradaMoverIdx, numero - 1);
+    atualizarParadasOS(resultado);
+    toast.success(`Parada movida para a posição ${numero}.`);
+    setParadaMoverIdx(null);
+    setMoverParaNumero("");
+    setParadasRecolhidas({});
+  };
+
+  const duplicarParadaOS = (idx: number) => {
+    const resultado = duplicarParadaNaLista(data.enderecos || [], idx);
+    atualizarParadasOS(resultado);
+    setParadasRecolhidas({});
+    toast.success(`Parada ${idx + 1} duplicada.`);
+  };
+
+  const alternarRecolhidaParada = (idx: number) => {
+    setParadasRecolhidas((prev) => ({ ...prev, [idx]: !(prev[idx] ?? false) }));
+  };
+
+  const recolherTodasParadas = () => {
+    const mapa: Record<number, boolean> = {};
+    (data.enderecos || []).forEach((_, idx) => { mapa[idx] = true; });
+    setParadasRecolhidas(mapa);
+  };
+
+  const expandirTodasParadas = () => {
+    setParadasRecolhidas({});
+  };
+
+  const iniciarArrastoParada = (idx: number, e: React.DragEvent) => {
+    setDragParadaIdx(idx);
+    try {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", String(idx));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const aoArrastarSobreParada = (idx: number, e: React.DragEvent) => {
+    if (dragParadaIdx === null) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = "move"; } catch { /* ignore */ }
+    if (dragOverParadaIdx !== idx) setDragOverParadaIdx(idx);
+  };
+
+  const soltarParada = (idx: number, e: React.DragEvent) => {
+    e.preventDefault();
+    const origem =
+      dragParadaIdx ??
+      (() => {
+        const bruto = e.dataTransfer.getData("text/plain");
+        const n = Number(bruto);
+        return Number.isFinite(n) ? n : null;
+      })();
+    setDragParadaIdx(null);
+    setDragOverParadaIdx(null);
+    if (origem === null || origem === idx) return;
+    const resultado = moverParadaNaLista(data.enderecos || [], origem, idx);
+    atualizarParadasOS(resultado);
+    setParadasRecolhidas({});
+    toast.success(`Parada ${origem + 1} movida para a posição ${idx + 1}.`);
+  };
+
+  const finalizarArrastoParada = () => {
+    setDragParadaIdx(null);
+    setDragOverParadaIdx(null);
+  };
+
+  const exportarPlanilhaParadas = () => {
+    if ((data.enderecos || []).length === 0) {
+      toast.warning("Adicione paradas antes de exportar.");
+      return;
+    }
+    baixarXlsxParadasOS(data.enderecos || [], `itinerario-${data.numero || "os"}.xlsx`);
+    toast.success("Planilha do itinerário exportada (.xlsx).");
+  };
+
+  const exportarCsvParadas = () => {
+    if ((data.enderecos || []).length === 0) {
+      toast.warning("Adicione paradas antes de exportar.");
+      return;
+    }
+    baixarCsvParadasOS(data.enderecos || [], `itinerario-${data.numero || "os"}.csv`);
+    toast.success("CSV do itinerário exportado.");
+  };
+
+  const baixarModeloParadas = () => {
+    baixarModeloPlanilhaParadasOS();
+    toast.success("Modelo de planilha baixado.");
+  };
+
+  const abrirSeletorPlanilhaParadas = () => {
+    if (readOnly) return;
+    importParadasFileRef.current?.click();
+  };
+
+  const handleArquivoPlanilhaParadas = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImportandoParadasArquivo(true);
+    try {
+      const leitura = await lerPlanilhaParadasOS(file);
+      const resultado = parsePlanilhaParadasOS(leitura.linhas);
+      if (resultado.paradas.length === 0) {
+        toast.error("Nenhuma parada válida encontrada na planilha. Verifique o layout/modelo.");
+        return;
+      }
+      setImportarParadasNome(leitura.nomeArquivo);
+      setImportarParadasLinhas(leitura.linhas);
+      setImportarParadasResultado(resultado);
+      setImportarParadasModo("adicionar");
+      setImportarParadasOpen(true);
+    } catch (erro) {
+      console.error("[OrdemServicoForm] Erro ao importar planilha de paradas:", erro);
+      toast.error("Não foi possível ler a planilha. Use .xlsx, .xls ou .csv.");
+    } finally {
+      setImportandoParadasArquivo(false);
+    }
+  };
+
+  const confirmarImportacaoPlanilhaParadas = () => {
+    if (!importarParadasResultado || importarParadasResultado.paradas.length === 0) {
+      toast.error("Nenhuma parada para importar.");
+      return;
+    }
+    const aplicado = aplicarImportacaoParadasOS(
+      data.enderecos || [],
+      importarParadasResultado.paradas,
+      importarParadasModo,
+    );
+    atualizarParadasOS(aplicado.paradas);
+    setParadasRecolhidas({});
+    setImportarParadasOpen(false);
+    setImportarParadasResultado(null);
+    setImportarParadasLinhas([]);
+    const duplicadas = aplicado.duplicatasIgnoradas + (importarParadasResultado.duplicatasIgnoradas || 0);
+    toast.success(
+      `${aplicado.inseridas} parada(s) importada(s)${duplicadas ? ` · ${duplicadas} duplicata(s) ignorada(s)` : ""}.`,
+      { description: "A ordem das linhas foi preservada no Itinerário." },
+    );
+    if (aplicado.paradas.length > 0 && !primeiraParadaEhColeta(aplicado.paradas)) {
+      toast.info("A primeira parada não é mais uma coleta. Use o aviso de integridade para corrigir.");
+    }
+  };
+
+  const abrirColarTextoParadas = () => {
+    setTextoParadasColado("");
+    setTextoParadasResultado(null);
+    setTextoParadasModo("adicionar");
+    setColarTextoParadasOpen(true);
+  };
+
+  const analisarTextoParadas = () => {
+    if (!textoParadasColado.trim()) {
+      toast.warning("Cole o texto com os endereços antes de analisar.");
+      return;
+    }
+    const resultado = parseTextoWhatsAppParaEnderecosOS(textoParadasColado);
+    setTextoParadasResultado(resultado);
+    if (resultado.paradas.length === 0) {
+      toast.warning("Nenhum endereço reconhecido no texto. Verifique o conteúdo colado.");
+    } else {
+      toast.success(`${resultado.paradas.length} parada(s) reconhecida(s) no texto.`);
+    }
+  };
+
+  const confirmarImportacaoTextoParadas = () => {
+    if (!textoParadasResultado || textoParadasResultado.paradas.length === 0) {
+      toast.error("Nenhuma parada reconhecida para importar.");
+      return;
+    }
+    const aplicado = aplicarImportacaoParadasOS(
+      data.enderecos || [],
+      textoParadasResultado.paradas,
+      textoParadasModo,
+    );
+    atualizarParadasOS(aplicado.paradas);
+    setParadasRecolhidas({});
+    setColarTextoParadasOpen(false);
+    setTextoParadasColado("");
+    setTextoParadasResultado(null);
+    const duplicadas = aplicado.duplicatasIgnoradas + (textoParadasResultado.duplicatasIgnoradas || 0);
+    toast.success(
+      `${aplicado.inseridas} parada(s) importada(s) do texto${duplicadas ? ` · ${duplicadas} duplicata(s) ignorada(s)` : ""}.`,
+    );
+  };
+
+  const executarOtimizacaoParadas = async () => {
+    if ((data.enderecos || []).length < 2) {
+      toast.warning("Adicione ao menos duas paradas para otimizar a ordem.");
+      return;
+    }
+    setOtimizandoParadas(true);
+    setOtimizacaoProgresso(null);
+    try {
+      const resultado = await otimizarOrdemItinerarioCompleto(data.enderecos || [], {
+        onProgress: (feito, total) => setOtimizacaoProgresso({ feito, total }),
+      });
+      setOtimizacaoParadas(resultado);
+      setOtimizacaoGeoInfo({
+        geocodificadas: resultado.geocodificadas,
+        semCoordenada: resultado.semCoordenada,
+      });
+      setOtimizacaoParadasOpen(true);
+    } catch (erro) {
+      console.error("[OrdemServicoForm] Erro ao otimizar paradas:", erro);
+      toast.error("Não foi possível otimizar a ordem das paradas.");
+    } finally {
+      setOtimizandoParadas(false);
+      setOtimizacaoProgresso(null);
+    }
+  };
+
+  const aplicarOtimizacaoParadas = async () => {
+    if (!otimizacaoParadas) return;
+    atualizarParadasOS(otimizacaoParadas.ordemSugerida);
+    setParadasRecolhidas({});
+    setOtimizacaoParadasOpen(false);
+    const economia = Number((otimizacaoParadas.distanciaAntesKm - otimizacaoParadas.distanciaDepoisKm).toFixed(1));
+    toast.success("Ordem das paradas otimizada e aplicada.", {
+      description: economia > 0
+        ? `Economia estimada: ${economia.toFixed(1)} km.`
+        : "Compare a distância no Resumo da Rota.",
+    });
+    try {
+      await calculaRotaEValor();
+    } catch {
+      /* o efeito de recálculo automático cobre o fallback */
+    }
+  };
+
+  const abrirPreviaGoogleMaps = () => {
+    const links = gerarLinksGoogleMapsItinerario(data.enderecos || []);
+    if (links.length === 0) {
+      toast.warning("Informe ao menos uma parada com endereço para gerar o link do Google Maps.");
+      return;
+    }
+    setPreviaGoogleMapsOpen(true);
+  };
+
+  const linksGoogleMapsItinerario = gerarLinksGoogleMapsItinerario(data.enderecos || []);
+
+  const montarPayloadHandoff = () =>
+    salvarParadasOSParaRoteirizador(data.enderecos || [], {
+      osId: data.id || null,
+      numero: data.numero || null,
+      clienteId: clienteIdEfetivo || null,
+      clienteNome: clienteNomeExibicao || data.cliente || null,
+    });
+
+  const enviarParaRoteirizador = () => {
+    const validas = (data.enderecos || []).filter(paradaComEndereco);
+    if (validas.length === 0) {
+      toast.warning("Informe pelo menos uma parada com endereço antes de enviar ao Roteirizador.");
+      return;
+    }
+    if (exitGuard.isDirty) {
+      setConfirmarRoteirizadorOpen(true);
+      return;
+    }
+    const total = montarPayloadHandoff();
+    if (total === 0) {
+      toast.error("Não foi possível preparar as paradas para o Roteirizador.");
+      return;
+    }
+    navigate("/operacao?tab=roteirizacao");
+    toast.success(`${total} parada(s) enviada(s) ao Roteirizador Conexão.`);
+  };
+
+  const confirmarEnvioParaRoteirizador = () => {
+    const total = montarPayloadHandoff();
+    if (total === 0) {
+      toast.error("Não foi possível preparar as paradas para o Roteirizador.");
+      return;
+    }
+    setConfirmarRoteirizadorOpen(false);
+    exitGuard.markClean();
+    setPermitirSaidaRoteirizador(true);
+    void total;
+  };
+
+  useEffect(() => {
+    if (!permitirSaidaRoteirizador || exitGuard.isDirty) return;
+    setPermitirSaidaRoteirizador(false);
+    navigate("/operacao?tab=roteirizacao");
+    toast.success("Paradas enviadas ao Roteirizador Conexão.");
+  }, [permitirSaidaRoteirizador, exitGuard.isDirty, navigate]);
 
   const handleTrocarRota = (tipo: TipoRota) => {
     setRotaSelecionada(tipo);
@@ -3062,6 +3449,14 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       if (error) throw error;
       const savedOS = dbResult;
 
+      // ROTAS & PARADAS — espelha a ordem/remanejamento em rota_paradas (best-effort).
+      void sincronizarOrdemParadasOS(
+        String(savedOS?.id || data.id || ""),
+        normalizarSequenciaParadasOS(data.enderecos || []),
+      ).catch((e) => {
+        console.warn("[OrdemServicoForm] Falha ao sincronizar ordem das paradas:", e?.message ?? e);
+      });
+
       // Sincronizar com Escala automaticamente
       try {
         let prestadorId = (data as any).prestadorId || null;
@@ -3317,6 +3712,17 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
     }
     void handleVoltar();
   };
+
+  const paradasOS = data.enderecos || [];
+  const totalParadasOS = paradasOS.length;
+  const paradasComEnderecoOS = paradasOS.filter(paradaComEndereco).length;
+  const coletasOS = paradasOS.filter((e) => tipoEhColeta(e.tipo)).length;
+  const entregasOS = paradasOS.filter((e) => tipoEhEntrega(e.tipo)).length;
+  const retornosOS = paradasOS.filter((e) => e.tipo === "retorno").length;
+  const coletaPrimeiraOk = totalParadasOS === 0 || primeiraParadaEhColeta(paradasOS);
+  const retornoFinalOk = retornoEstaNoFinal(paradasOS);
+  const todasParadasRecolhidas =
+    totalParadasOS > 0 && paradasOS.every((_, idx) => paradasRecolhidas[idx] === true);
 
   return (
     <PremiumDocumentDialog>
@@ -4298,22 +4704,145 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
             </TabsContent>
 
             <TabsContent value="enderecos" className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 sticky top-0 z-10 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
-                <h3 className="text-sm font-bold flex items-center gap-2"><MapPin className="w-4 h-4 text-primary"/> Itinerário da OS</h3>
-                {!readOnly && (
+              <div className="relative z-20 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button onClick={() => update("enderecos", [...(data.enderecos || []), emptyEnd("entrega")])} variant="outline" className="border-primary text-primary hover:bg-primary/5 h-8 text-xs">
-                      <Plus className="w-4 h-4 mr-1"/> Adicionar Parada
+                    <h3 className="text-sm font-bold flex items-center gap-2"><MapPin className="w-4 h-4 text-primary"/> Itinerário da OS</h3>
+                    <Badge variant="secondary" className="text-[10px] font-bold">
+                      {totalParadasOS} parada{totalParadasOS === 1 ? "" : "s"}
+                    </Badge>
+                    <Badge className="border border-violet-200 bg-violet-50 text-[10px] font-bold text-violet-700">
+                      {coletasOS} coleta{coletasOS === 1 ? "" : "s"}
+                    </Badge>
+                    <Badge className="border border-orange-200 bg-orange-50 text-[10px] font-bold text-orange-700">
+                      {entregasOS} entrega{entregasOS === 1 ? "" : "s"}
+                    </Badge>
+                    {retornosOS > 0 && (
+                      <Badge className="border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700">
+                        {retornosOS} retorno{retornosOS === 1 ? "" : "s"}
+                      </Badge>
+                    )}
+                    {data.distanciaKm ? (
+                      <Badge variant="outline" className="text-[10px] font-semibold">
+                        <Route className="mr-1 h-3 w-3" /> {formatarDistanciaKm(data.distanciaKm)} km
+                      </Badge>
+                    ) : null}
+                    {data.tempoEstimado ? (
+                      <Badge variant="outline" className="text-[10px] font-semibold">
+                        <Clock className="mr-1 h-3 w-3" /> {data.tempoEstimado}
+                      </Badge>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={importParadasFileRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv,.txt"
+                      className="hidden"
+                      onChange={(e) => void handleArquivoPlanilhaParadas(e)}
+                    />
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="outline" className="h-8 text-xs" disabled={importandoParadasArquivo}>
+                          {importandoParadasArquivo ? <Loader2 className="w-4 h-4 mr-1 animate-spin"/> : <FileSpreadsheet className="w-4 h-4 mr-1"/>}
+                          Planilha & Texto
+                          <ChevronDown className="ml-1 h-3.5 w-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-64">
+                        <DropdownMenuItem onClick={exportarPlanilhaParadas}>
+                          <Download className="mr-2 h-4 w-4" /> Exportar planilha (.xlsx)
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={exportarCsvParadas}>
+                          <Download className="mr-2 h-4 w-4" /> Exportar CSV
+                        </DropdownMenuItem>
+                        {!readOnly && (
+                          <DropdownMenuItem onClick={abrirSeletorPlanilhaParadas}>
+                            <Upload className="mr-2 h-4 w-4" /> Importar planilha (.xlsx/.csv)
+                          </DropdownMenuItem>
+                        )}
+                        {!readOnly && (
+                          <DropdownMenuItem onClick={abrirColarTextoParadas}>
+                            <ClipboardPaste className="mr-2 h-4 w-4" /> Colar texto / WhatsApp
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onClick={baixarModeloParadas}>
+                          <FileSpreadsheet className="mr-2 h-4 w-4" /> Baixar modelo de planilha
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+
+                    <Button
+                      onClick={abrirPreviaGoogleMaps}
+                      variant="outline"
+                      className="h-8 text-xs"
+                      disabled={paradasComEnderecoOS === 0}
+                      title="Gerar links do Google Maps para o itinerário"
+                    >
+                      <MapIcon className="w-4 h-4 mr-1" /> Google Maps
                     </Button>
                     <Button
-                      onClick={() => void adicionarRetornoOrigem()}
+                      onClick={() => void executarOtimizacaoParadas()}
                       variant="outline"
-                      className="border-violet-400 text-violet-700 hover:bg-violet-50 h-8 text-xs"
-                      disabled={!(data.enderecos || []).some((e) => tipoEhColeta(e.tipo))}
-                      title="Adiciona a coleta como última parada (Retorno) e recalcula distância e valores"
+                      className="h-8 text-xs"
+                      disabled={readOnly || otimizandoParadas || totalParadasOS < 2}
+                      title="Sugerir a melhor ordem das paradas (geocodificação em camadas)"
                     >
-                      <Undo2 className="w-4 h-4 mr-1"/> Adicionar Retorno à Origem
+                      {otimizandoParadas ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Navigation className="w-4 h-4 mr-1" />}
+                      {otimizandoParadas ? "Otimizando..." : "Otimizar Ordem"}
                     </Button>
+                    <Button
+                      onClick={enviarParaRoteirizador}
+                      variant="outline"
+                      className="h-8 border-indigo-300 text-xs text-indigo-700 hover:bg-indigo-50"
+                      disabled={paradasComEnderecoOS === 0}
+                      title="Salvar as paradas atuais na sessão e abrir o Roteirizador Conexão"
+                    >
+                      <Send className="w-4 h-4 mr-1" /> Enviar p/ Roteirizador Conexão
+                    </Button>
+                    {!readOnly && (
+                      <>
+                        <Button onClick={() => adicionarParadaOS("entrega")} variant="outline" className="border-primary text-primary hover:bg-primary/5 h-8 text-xs">
+                          <Plus className="w-4 h-4 mr-1"/> Adicionar Parada
+                        </Button>
+                        <Button
+                          onClick={() => void adicionarRetornoOrigem()}
+                          variant="outline"
+                          className="border-violet-400 text-violet-700 hover:bg-violet-50 h-8 text-xs"
+                          disabled={!paradasOS.some((e) => tipoEhColeta(e.tipo))}
+                          title="Adiciona a coleta como última parada (Retorno) e recalcula distância e valores"
+                        >
+                          <Undo2 className="w-4 h-4 mr-1"/> Adicionar Retorno à Origem
+                        </Button>
+                      </>
+                    )}
+                    {totalParadasOS > 1 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 text-[11px] text-slate-600"
+                        onClick={todasParadasRecolhidas ? expandirTodasParadas : recolherTodasParadas}
+                        title={todasParadasRecolhidas ? "Expandir todas as paradas" : "Recolher todas as paradas"}
+                      >
+                        {todasParadasRecolhidas ? <ChevronDown className="mr-1 h-3.5 w-3.5" /> : <ChevronUp className="mr-1 h-3.5 w-3.5" />}
+                        {todasParadasRecolhidas ? "Expandir todas" : "Recolher todas"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Arraste pelo ícone <GripVertical className="inline h-3 w-3" /> ou use ↑/↓ para reordenar. A ordem das paradas é salva em <code>sequencia</code>/<code>ordem</code> e sincronizada com o App.
+                </p>
+                {otimizandoParadas && (
+                  <div className="mt-2 flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-800">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Otimizando paradas e calculando coordenadas...
+                    {otimizacaoProgresso && (
+                      <span className="rounded bg-white/70 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                        {otimizacaoProgresso.feito}/{otimizacaoProgresso.total}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -4324,21 +4853,94 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                 <Badge className="border border-emerald-300 bg-emerald-100 text-[9px] font-bold text-emerald-800">Ponto de Referência / Portaria</Badge>
                 <Badge className="border border-emerald-300 bg-emerald-100 text-[9px] font-bold text-emerald-800">Janela Operacional</Badge>
                 <Badge className="border border-emerald-300 bg-emerald-100 text-[9px] font-bold text-emerald-800">Observação da Parada</Badge>
+                {paradasComEnderecoOS < totalParadasOS && (
+                  <Badge className="border border-amber-300 bg-amber-100 text-[9px] font-bold text-amber-800">
+                    {totalParadasOS - paradasComEnderecoOS} sem endereço completo
+                  </Badge>
+                )}
               </div>
-              
-{data.enderecos && data.enderecos.length > 0 ? (
-                <div className="space-y-4">
-                  {data.enderecos.map((end, idx) => (
-                    <Card key={idx} className="border-none shadow-sm rounded-xl overflow-hidden group">
-                      <CardHeader className="bg-slate-50 py-3 flex flex-row items-center justify-between px-6">
-                        <div className="flex items-center gap-3">
-                          <Badge variant="secondary" className="rounded-full w-6 h-6 flex items-center justify-center p-0 font-bold">{idx + 1}</Badge>
+
+              {!coletaPrimeiraOk && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    A primeira parada do itinerário não é uma coleta. Recomendado iniciar pela coleta.
+                  </span>
+                  {!readOnly && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 border-amber-400 text-xs text-amber-800 hover:bg-amber-100"
+                      onClick={() => {
+                        atualizarParadasOS(voltarColetaParaPrimeira(paradasOS));
+                        setParadasRecolhidas({});
+                        toast.success("Coleta movida para a primeira posição.");
+                      }}
+                    >
+                      Colocar coleta em 1º
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {!retornoFinalOk && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <Undo2 className="h-4 w-4 shrink-0" />
+                    Há parada de Retorno fora da última posição.
+                  </span>
+                  {!readOnly && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 border-indigo-400 text-xs text-indigo-800 hover:bg-indigo-100"
+                      onClick={() => {
+                        atualizarParadasOS(moverRetornosParaFinal(paradasOS));
+                        setParadasRecolhidas({});
+                        toast.success("Retorno movido para a última posição.");
+                      }}
+                    >
+                      Mover retorno para o final
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {data.enderecos && data.enderecos.length > 0 ? (
+                <div className="space-y-3">
+                  {data.enderecos.map((end, idx) => {
+                    const expandida = !(paradasRecolhidas[idx] ?? false);
+                    const resumoEndereco = montarEnderecoParadaOS(end);
+                    const temCoord = typeof end.latitude === "number" && Number.isFinite(end.latitude) && Number(end.latitude) !== 0 && typeof end.longitude === "number" && Number.isFinite(end.longitude) && Number(end.longitude) !== 0;
+                    const janela = end.janelaInicio || end.janelaFim
+                      ? `${end.janelaInicio || "—"} às ${end.janelaFim || "—"}`
+                      : "";
+                    return (
+                    <Card
+                      key={end.id || `parada-${idx}`}
+                      className={`border shadow-sm rounded-xl overflow-hidden group transition-all ${dragOverParadaIdx === idx && dragParadaIdx !== null && dragParadaIdx !== idx ? "border-primary ring-2 ring-primary/30" : "border-slate-200"} ${dragParadaIdx === idx ? "opacity-60" : ""}`}
+                      onDragOver={(e) => aoArrastarSobreParada(idx, e)}
+                      onDrop={(e) => soltarParada(idx, e)}
+                    >
+                      <CardHeader className="bg-slate-50 py-2.5 flex flex-col gap-2 px-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <div
+                            draggable={!readOnly}
+                            onDragStart={(e) => iniciarArrastoParada(idx, e)}
+                            onDragEnd={finalizarArrastoParada}
+                            className={`flex h-8 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 ${readOnly ? "cursor-default" : "cursor-grab active:cursor-grabbing hover:text-slate-700"}`}
+                            title={readOnly ? "Reordenação indisponível" : "Arraste para reordenar"}
+                            aria-label={`Arrastar parada ${idx + 1}`}
+                          >
+                            <GripVertical className="h-4 w-4" />
+                          </div>
+                          <Badge className="rounded-full w-6 h-6 shrink-0 flex items-center justify-center p-0 font-bold">{idx + 1}</Badge>
                           <Select value={end.tipo || "coleta"} onValueChange={(v) => {
                             const e = [...(data.enderecos || [])];
-                            e[idx].tipo = v as any;
-                            update("enderecos", e);
+                            e[idx] = { ...e[idx], tipo: v as OSEndereco["tipo"] };
+                            atualizarParadasOS(e);
                           }} disabled={readOnly}>
-                            <SelectTrigger className="w-[120px] h-8 text-xs font-bold uppercase"><SelectValue/></SelectTrigger>
+                            <SelectTrigger className="w-[132px] h-8 text-xs font-bold uppercase shrink-0"><SelectValue/></SelectTrigger>
                             <SelectContent>
                               <SelectItem value="coleta">Coleta</SelectItem>
                               <SelectItem value="entrega">Entrega</SelectItem>
@@ -4348,9 +4950,25 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                               <SelectItem value="devolucao">Devolução</SelectItem>
                             </SelectContent>
                           </Select>
-                          <span className="text-sm font-semibold text-slate-700">{end.nomeLocal || "Nova Parada"}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-slate-700">{end.nomeLocal || "Nova Parada"}</span>
+                              {janela && <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">{janela}</span>}
+                              <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${temCoord ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>
+                                {temCoord ? "Com coordenadas" : "Sem coordenadas"}
+                              </span>
+                              {end.notificarWhatsApp && (
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">🔔 Rastreio</span>
+                              )}
+                            </div>
+                            <div className="truncate text-[11px] text-slate-500">
+                              {resumoEndereco || "Endereço não informado"}
+                              {pontoReferenciaPortaria(end) ? ` • ${pontoReferenciaPortaria(end)}` : ""}
+                              {observacaoParadaOS(end) ? ` • Obs.: ${observacaoParadaOS(end)}` : ""}
+                            </div>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
                           <SaveFavoritoButton
                             clienteId={clienteIdEfetivo || undefined}
                             endereco={{
@@ -4371,12 +4989,75 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                             }}
                           />
                           {!readOnly && (
-                            <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-400 hover:text-red-600 transition-colors" onClick={() => update("enderecos", (data.enderecos || []).filter((_, i) => i !== idx))}>
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-slate-500 hover:text-slate-900"
+                                onClick={() => moverParadaOS(idx, -1)}
+                                disabled={idx === 0}
+                                title="Mover para cima"
+                                aria-label={`Mover parada ${idx + 1} para cima`}
+                              >
+                                <ArrowUp className="w-4 h-4" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-slate-500 hover:text-slate-900"
+                                onClick={() => moverParadaOS(idx, 1)}
+                                disabled={idx === totalParadasOS - 1}
+                                title="Mover para baixo"
+                                aria-label={`Mover parada ${idx + 1} para baixo`}
+                              >
+                                <ArrowDown className="w-4 h-4" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-slate-500 hover:text-slate-900"
+                                onClick={() => { setParadaMoverIdx(idx); setMoverParaNumero(String(idx + 1)); }}
+                                title="Ir para #"
+                                aria-label={`Mover parada ${idx + 1} para outra posição`}
+                              >
+                                <ListOrdered className="w-4 h-4" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-slate-500 hover:text-slate-900"
+                                onClick={() => duplicarParadaOS(idx)}
+                                disabled={end.tipo === "retorno"}
+                                title={end.tipo === "retorno" ? "Retorno não pode ser duplicado" : "Duplicar parada"}
+                                aria-label={`Duplicar parada ${idx + 1}`}
+                              >
+                                <CopyIcon className="w-4 h-4" />
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-slate-500 hover:text-slate-900"
+                            onClick={() => alternarRecolhidaParada(idx)}
+                            title={expandida ? "Recolher parada" : "Expandir parada"}
+                            aria-label={expandida ? `Recolher parada ${idx + 1}` : `Expandir parada ${idx + 1}`}
+                          >
+                            {expandida ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                          </Button>
+                          {!readOnly && (
+                            <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-400 hover:text-red-600 transition-colors" onClick={() => removerParadaOS(idx)} title="Excluir parada" aria-label={`Excluir parada ${idx + 1}`}>
                               <Trash2 className="w-4 h-4"/>
                             </Button>
                           )}
                         </div>
                       </CardHeader>
+                      {expandida && (
                       <CardContent className="p-6 grid grid-cols-1 md:grid-cols-4 gap-4">
                          <div className="md:col-span-3">
                             <EnderecoCompleto 
@@ -4514,13 +5195,455 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                               />
                             </Field>
                          </div>
+                         <div className="md:col-span-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                             <MapPin className="h-3.5 w-3.5" />
+                             <span className="truncate max-w-[520px]">{resumoEndereco || "Endereço não informado"}</span>
+                             {temCoord && (
+                               <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700">
+                                 {end.latitude}, {end.longitude}
+                               </span>
+                             )}
+                           </div>
+                           <div className="flex flex-wrap items-center gap-2">
+                             <Button
+                               type="button"
+                               size="sm"
+                               variant="outline"
+                               className="h-7 text-[11px]"
+                               disabled={!resumoEndereco}
+                               onClick={() => window.open(linkGoogleMapsParadaOS(end), "_blank", "noopener,noreferrer")}
+                             >
+                               <ExternalLink className="mr-1 h-3.5 w-3.5" /> Google Maps
+                             </Button>
+                             <Button
+                               type="button"
+                               size="sm"
+                               variant="outline"
+                               className="h-7 text-[11px]"
+                               disabled={!resumoEndereco}
+                               onClick={() => window.open(linkWazeParadaOS(end), "_blank", "noopener,noreferrer")}
+                             >
+                               <Navigation className="mr-1 h-3.5 w-3.5" /> Waze
+                             </Button>
+                             {paradaComEndereco(end) && (
+                               <Button
+                                 type="button"
+                                 size="sm"
+                                 variant="ghost"
+                                 className="h-7 text-[11px] text-slate-600"
+                                 onClick={() => {
+                                   void navigator.clipboard?.writeText(
+                                     `${idx + 1}. ${rotuloTipoParada(end.tipo)} — ${end.nomeLocal || "Parada"} — ${resumoEndereco}${observacaoParadaOS(end) ? ` — ${observacaoParadaOS(end)}` : ""}`
+                                   ).then(() => toast.success(`Parada ${idx + 1} copiada.`)).catch(() => undefined);
+                                 }}
+                               >
+                                 <CopyIcon className="mr-1 h-3.5 w-3.5" /> Copiar
+                               </Button>
+                             )}
+                           </div>
+                         </div>
                       </CardContent>
+                      )}
                     </Card>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="text-center p-8 text-slate-400">Nenhum endereço adicionado</div>
               )}
+
+              <Dialog open={importarParadasOpen} onOpenChange={setImportarParadasOpen}>
+                <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <FileSpreadsheet className="h-5 w-5 text-primary" /> Importar planilha do itinerário
+                    </DialogTitle>
+                    <DialogDescription>
+                      {importarParadasNome ? `Arquivo: ${importarParadasNome}. ` : ""}
+                      As linhas são importadas na ordem da planilha; duplicatas são ignoradas automaticamente.
+                    </DialogDescription>
+                  </DialogHeader>
+                  {importarParadasResultado && (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div className="rounded-lg border bg-slate-50 p-2 text-center">
+                          <p className="text-[10px] uppercase text-slate-500">Linhas lidas</p>
+                          <p className="text-lg font-bold">{importarParadasResultado.totalLinhas}</p>
+                        </div>
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-center">
+                          <p className="text-[10px] uppercase text-emerald-700">Válidas</p>
+                          <p className="text-lg font-bold text-emerald-800">{importarParadasResultado.linhasValidas}</p>
+                        </div>
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-center">
+                          <p className="text-[10px] uppercase text-amber-700">Ignoradas</p>
+                          <p className="text-lg font-bold text-amber-800">{importarParadasResultado.linhasIgnoradas}</p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-center">
+                          <p className="text-[10px] uppercase text-slate-500">Duplicatas</p>
+                          <p className="text-lg font-bold">{importarParadasResultado.duplicatasIgnoradas}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-slate-50 p-2 text-xs">
+                        <span className="font-semibold text-slate-600">Modo de importação:</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={importarParadasModo === "adicionar" ? "default" : "outline"}
+                          className="h-7 text-xs"
+                          onClick={() => setImportarParadasModo("adicionar")}
+                        >
+                          Adicionar à lista
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={importarParadasModo === "substituir" ? "default" : "outline"}
+                          className="h-7 text-xs"
+                          onClick={() => setImportarParadasModo("substituir")}
+                        >
+                          Substituir itinerário atual
+                        </Button>
+                      </div>
+
+                      <div className="overflow-x-auto rounded-lg border">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead className="w-10">#</TableHead>
+                              <TableHead>Tipo</TableHead>
+                              <TableHead>Nome Local</TableHead>
+                              <TableHead>Endereço</TableHead>
+                              <TableHead>Janela</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {importarParadasResultado.paradas.slice(0, 12).map((p, i) => (
+                              <TableRow key={i}>
+                                <TableCell className="text-xs font-bold">{i + 1}</TableCell>
+                                <TableCell className="text-xs">{rotuloTipoParada(p.tipo)}</TableCell>
+                                <TableCell className="text-xs">{p.nomeLocal || "—"}</TableCell>
+                                <TableCell className="text-xs">{montarEnderecoParadaOS(p) || "—"}</TableCell>
+                                <TableCell className="text-xs">
+                                  {p.janelaInicio || p.janelaFim ? `${p.janelaInicio || "—"} às ${p.janelaFim || "—"}` : "—"}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                      {importarParadasResultado.paradas.length > 12 && (
+                        <p className="text-[11px] text-slate-500">
+                          Exibindo as 12 primeiras de {importarParadasResultado.paradas.length} parada(s) válida(s).
+                        </p>
+                      )}
+
+                      {importarParadasResultado.avisos.length > 0 && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                          <p className="mb-1 flex items-center gap-1 font-semibold">
+                            <AlertTriangle className="h-3.5 w-3.5" /> Avisos da importação
+                          </p>
+                          <ul className="list-disc space-y-0.5 pl-5">
+                            {importarParadasResultado.avisos.slice(0, 8).map((aviso, i) => (
+                              <li key={i}>{aviso}</li>
+                            ))}
+                          </ul>
+                          {importarParadasResultado.avisos.length > 8 && (
+                            <p className="mt-1 text-[10px]">+{importarParadasResultado.avisos.length - 8} aviso(s)...</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setImportarParadasOpen(false)}>Cancelar</Button>
+                    <Button onClick={confirmarImportacaoPlanilhaParadas} disabled={!importarParadasResultado}>
+                      <Upload className="mr-1.5 h-4 w-4" />
+                      {importarParadasModo === "substituir" ? "Substituir itinerário" : "Adicionar paradas"}
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={colarTextoParadasOpen} onOpenChange={setColarTextoParadasOpen}>
+                <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <ClipboardPaste className="h-5 w-5 text-primary" /> Colar texto / WhatsApp
+                    </DialogTitle>
+                    <DialogDescription>
+                      Cole endereços livres, lista numerada de entregas ou texto com Origem/Retirada. O parser reconhece CEP, rua, número, bairro, cidade/UF, contato e observação.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="space-y-3">
+                    <Textarea
+                      value={textoParadasColado}
+                      onChange={(e) => { setTextoParadasColado(e.target.value); setTextoParadasResultado(null); }}
+                      rows={8}
+                      placeholder={"Ex.:\nOrigem: CD Matriz, Av. Paulista, 1000 - Bela Vista, São Paulo (CEP 01310-100)\n1. Maria: Rua das Flores, 123 - Centro, São Paulo (CEP 01001-000)\n2. João: Av. Brasil, 500 - Jardim América, Guarulhos (CEP 07020-000)"}
+                      className="font-mono text-xs"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button type="button" variant="outline" onClick={analisarTextoParadas}>
+                        <Sparkles className="mr-1.5 h-4 w-4" /> Analisar texto
+                      </Button>
+                      {textoParadasResultado && (
+                        <span className="text-xs font-medium text-slate-600">
+                          {textoParadasResultado.paradas.length} parada(s) reconhecida(s)
+                          {textoParadasResultado.duplicatasIgnoradas > 0 ? ` · ${textoParadasResultado.duplicatasIgnoradas} duplicata(s)` : ""}
+                        </span>
+                      )}
+                    </div>
+                    {textoParadasResultado && textoParadasResultado.paradas.length > 0 && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-slate-50 p-2 text-xs">
+                          <span className="font-semibold text-slate-600">Modo:</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={textoParadasModo === "adicionar" ? "default" : "outline"}
+                            className="h-7 text-xs"
+                            onClick={() => setTextoParadasModo("adicionar")}
+                          >
+                            Adicionar à lista
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={textoParadasModo === "substituir" ? "default" : "outline"}
+                            className="h-7 text-xs"
+                            onClick={() => setTextoParadasModo("substituir")}
+                          >
+                            Substituir itinerário
+                          </Button>
+                        </div>
+                        <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border p-2">
+                          {textoParadasResultado.paradas.map((p, i) => (
+                            <div key={i} className="rounded-md border bg-white px-2.5 py-1.5 text-xs">
+                              <span className="mr-1.5 font-bold text-primary">{i + 1}.</span>
+                              <span className="mr-1.5 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">
+                                {rotuloTipoParada(p.tipo)}
+                              </span>
+                              <span className="font-medium">{p.nomeLocal || p.contatoNome || "Parada"}</span>
+                              <span className="text-slate-500"> — {montarEnderecoParadaOS(p) || "sem endereço"}</span>
+                              {observacaoParadaOS(p) && <span className="text-slate-400"> • {observacaoParadaOS(p)}</span>}
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setColarTextoParadasOpen(false)}>Cancelar</Button>
+                    <Button onClick={confirmarImportacaoTextoParadas} disabled={!textoParadasResultado || textoParadasResultado.paradas.length === 0}>
+                      <Plus className="mr-1.5 h-4 w-4" />
+                      {textoParadasModo === "substituir" ? "Substituir itinerário" : "Adicionar paradas"}
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={previaGoogleMapsOpen} onOpenChange={setPreviaGoogleMapsOpen}>
+                <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <MapIcon className="h-5 w-5 text-primary" /> Itinerário no Google Maps
+                    </DialogTitle>
+                    <DialogDescription>
+                      {linksGoogleMapsItinerario.length > 1
+                        ? `A rota foi dividida em ${linksGoogleMapsItinerario.length} partes para respeitar o limite de waypoints do Google Maps (10 paradas por link).`
+                        : "Link completo da rota respeitando a ordem das paradas."}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="space-y-3">
+                    {linksGoogleMapsItinerario.map((link) => (
+                      <div key={link.parte} className="rounded-lg border p-3">
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold">
+                            {link.totalPartes > 1 ? `Parte ${link.parte} de ${link.totalPartes}` : "Rota completa"}
+                          </p>
+                          <span className="text-[10px] text-slate-500">{link.enderecos.length} parada(s)</span>
+                        </div>
+                        <p className="mb-2 text-[11px] text-slate-500">
+                          {link.enderecos.map((e, i) => `${i === 0 ? "" : " → "}${e.nomeLocal || e.bairro || e.cidade || `Parada`}`).join("")}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <a
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-semibold text-white hover:bg-primary/90"
+                          >
+                            <ExternalLink className="mr-1.5 h-3.5 w-3.5" /> Abrir no Google Maps
+                          </a>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(link.url)
+                                .then(() => toast.success(`Link da parte ${link.parte} copiado.`))
+                                .catch(() => toast.error("Não foi possível copiar o link."));
+                            }}
+                          >
+                            <CopyIcon className="mr-1.5 h-3.5 w-3.5" /> Copiar link
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <DialogFooter>
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        const todos = linksGoogleMapsItinerario.map((l) => l.url).join("\n");
+                        void navigator.clipboard?.writeText(todos)
+                          .then(() => toast.success("Todos os links foram copiados."))
+                          .catch(() => toast.error("Não foi possível copiar os links."));
+                      }}
+                    >
+                      <CopyIcon className="mr-1.5 h-4 w-4" /> Copiar todos os links
+                    </Button>
+                    <Button onClick={() => setPreviaGoogleMapsOpen(false)}>Fechar</Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={otimizacaoParadasOpen} onOpenChange={setOtimizacaoParadasOpen}>
+                <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <Navigation className="h-5 w-5 text-primary" /> Otimizar ordem das paradas
+                    </DialogTitle>
+                    <DialogDescription>
+                      Comparativo antes/depois preservando a coleta de origem em primeiro e o retorno em último. Nada é alterado até você confirmar.
+                    </DialogDescription>
+                  </DialogHeader>
+                  {otimizacaoParadas && (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded-xl border bg-slate-50 p-3">
+                          <p className="text-[11px] font-bold uppercase text-slate-500">Ordem atual</p>
+                          <p className="mt-1 text-2xl font-black text-slate-800">{otimizacaoParadas.distanciaAntesKm.toFixed(1)} km</p>
+                          <p className="text-xs text-slate-500">
+                            Tempo estimado: {Math.round(otimizacaoParadas.tempoAntesMin)} min · {otimizacaoParadas.rotuloAntes}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                          <p className="text-[11px] font-bold uppercase text-emerald-700">Ordem sugerida</p>
+                          <p className="mt-1 text-2xl font-black text-emerald-800">{otimizacaoParadas.distanciaDepoisKm.toFixed(1)} km</p>
+                          <p className="text-xs text-emerald-700">
+                            Tempo estimado: {Math.round(otimizacaoParadas.tempoDepoisMin)} min · {otimizacaoParadas.rotuloDepois}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {otimizacaoParadas.distanciaAntesKm - otimizacaoParadas.distanciaDepoisKm > 0.05 ? (
+                          <Badge className="border border-emerald-300 bg-emerald-100 text-emerald-800">
+                            Redução estimada de {(otimizacaoParadas.distanciaAntesKm - otimizacaoParadas.distanciaDepoisKm).toFixed(1)} km
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary">Sem ganho relevante nesta estimativa</Badge>
+                        )}
+                        {otimizacaoGeoInfo && (
+                          <Badge variant="outline">
+                            {otimizacaoGeoInfo.geocodificadas} geocodificada(s)
+                            {otimizacaoGeoInfo.semCoordenada > 0 ? ` · ${otimizacaoGeoInfo.semCoordenada} sem coordenada` : ""}
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div className="rounded-lg border">
+                          <p className="border-b bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-600">Ordem atual</p>
+                          <ol className="divide-y">
+                            {otimizacaoParadas.ordemAtual.map((p, i) => (
+                              <li key={i} className="flex items-start gap-2 px-3 py-1.5 text-[11px]">
+                                <span className="font-bold text-slate-500">{i + 1}.</span>
+                                <span className="min-w-0">
+                                  <span className="font-semibold">{p.nomeLocal || `Parada ${i + 1}`}</span>
+                                  <span className="block truncate text-slate-500">{montarEnderecoParadaOS(p) || "—"}</span>
+                                </span>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                        <div className="rounded-lg border border-emerald-200">
+                          <p className="border-b border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">Ordem sugerida</p>
+                          <ol className="divide-y divide-emerald-100">
+                            {otimizacaoParadas.ordemSugerida.map((p, i) => (
+                              <li key={i} className="flex items-start gap-2 px-3 py-1.5 text-[11px]">
+                                <span className="font-bold text-emerald-700">{i + 1}.</span>
+                                <span className="min-w-0">
+                                  <span className="font-semibold">{p.nomeLocal || `Parada ${i + 1}`}</span>
+                                  <span className="block truncate text-slate-500">{montarEnderecoParadaOS(p) || "—"}</span>
+                                </span>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setOtimizacaoParadasOpen(false)}>Cancelar</Button>
+                    <Button className="bg-emerald-600 hover:bg-emerald-700" onClick={() => void aplicarOtimizacaoParadas()}>
+                      <Check className="mr-1.5 h-4 w-4" /> Aplicar ordem sugerida
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={paradaMoverIdx !== null} onOpenChange={(open) => { if (!open) { setParadaMoverIdx(null); setMoverParaNumero(""); } }}>
+                <DialogContent className="max-w-sm">
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <ListOrdered className="h-5 w-5 text-primary" /> Mover parada
+                    </DialogTitle>
+                    <DialogDescription>
+                      Informe a nova posição da parada {paradaMoverIdx !== null ? paradaMoverIdx + 1 : ""} no itinerário (1 a {totalParadasOS}).
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="space-y-2 py-2">
+                    <Label htmlFor="mover-parada-numero">Nova posição (#)</Label>
+                    <Input
+                      id="mover-parada-numero"
+                      type="number"
+                      min={1}
+                      max={Math.max(1, totalParadasOS)}
+                      value={moverParaNumero}
+                      onChange={(e) => setMoverParaNumero(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); moverParadaParaPosicao(); } }}
+                      autoFocus
+                    />
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => { setParadaMoverIdx(null); setMoverParaNumero(""); }}>Cancelar</Button>
+                    <Button onClick={moverParadaParaPosicao}>Mover para #</Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={confirmarRoteirizadorOpen} onOpenChange={setConfirmarRoteirizadorOpen}>
+                <DialogContent className="max-w-md">
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <AlertTriangle className="h-5 w-5 text-amber-500" /> Alterações não salvas
+                    </DialogTitle>
+                    <DialogDescription>
+                      Existem alterações no formulário da OS que ainda não foram salvas. As paradas atuais serão enviadas ao Roteirizador e o rascunho local será preservado para você concluir o salvamento depois.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setConfirmarRoteirizadorOpen(false)}>Continuar editando</Button>
+                    <Button onClick={confirmarEnvioParaRoteirizador}>
+                      <Send className="mr-1.5 h-4 w-4" /> Salvar paradas e enviar
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
               
               <div className="flex items-center justify-between mb-4">
                 <Button 

@@ -85,6 +85,8 @@ export interface OSEndereco {
   id?: string;
   os_id?: string;
   sequencia: number;
+  /** Ordem explícita da parada no itinerário (espelha sequência após remanejamento). */
+  ordem?: number;
   tipo: "coleta" | "entrega" | "entrega_retirada" | "apoio" | "devolucao" | "retorno" | "origem" | "destino" | "parada" | "coleta_reversa";
   nomeLocal: string;
   setor?: string;

@@ -1,7 +1,7 @@
 import { supabase } from "@/lib/supabase";
 import { agoraSaoPauloISO, hojeISOSP } from "@/lib/formatDates";
 import { buscarTabelaPrestador } from "./precificacao/buscarTabelasService";
-import { garantirParadasGeorreferenciadas } from "./operacao/rotaParadasGeoService";
+import { garantirParadasGeorreferenciadas, sincronizarOrdemParadasOS } from "./operacao/rotaParadasGeoService";
 // M104: Eventos publicados automaticamente por SQL triggers no banco
 // import { publicarEvento } from "./eventBus/eventBusService";
 
@@ -235,6 +235,7 @@ export async function sincronizarComEscala(os: Record<string, any>): Promise<Res
         return { sucesso: false, acao: "ignorada", erro: error.message };
       }
 
+      void sincronizarOrdemParadasOS(String(osId), Array.isArray(enderecos) ? enderecos : null, String(existente.id)).catch(() => undefined);
       return { sucesso: true, acao: "atualizada", alocacaoId: existente.id };
     }
 
@@ -249,6 +250,7 @@ export async function sincronizarComEscala(os: Record<string, any>): Promise<Res
       return { sucesso: false, acao: "ignorada", erro: error.message };
     }
 
+    void sincronizarOrdemParadasOS(String(osId), Array.isArray(enderecos) ? enderecos : null, nova?.id ? String(nova.id) : null).catch(() => undefined);
     return { sucesso: true, acao: "criada", alocacaoId: nova?.id };
   } catch (err: any) {
     console.error("[SincronizacaoEscala] Erro geral:", err);
