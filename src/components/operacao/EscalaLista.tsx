@@ -3594,11 +3594,11 @@ export default function EscalaLista() {
                                         <Button variant="ghost" size="icon" className="h-6 w-6 text-red-500 hover:text-red-700 hover:bg-red-100 border border-red-300 rounded-md" onClick={(e) => { e.stopPropagation(); setCancelTarget(a); }} title="Cancelar Alocação" style={{minWidth: '24px'}}>
                                           <Trash2 className="w-3.5 h-3.5" />
                                         </Button>
-                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(a); setShowDossie(true); }} title="Relatório Executivo da Operação">
-                                          <ClipboardList className="w-3.5 h-3.5" />
-                                        </Button>
-                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(a); }} title="Relatório Executivo da Operação (paradas, evidências e geofencing)">
+                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(a); }} title="Paradas, fotos rotuladas, assinaturas, WhatsApp e PDF por endereço" aria-label="Dossiê de Paradas & Evidências">
                                           <FileSearch className="w-3.5 h-3.5" />
+                                        </Button>
+                                        <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(a); setShowDossie(true); }} title="Acompanhamento em tempo real, linha do tempo, financeiro, avaliação e auditoria" aria-label="Painel Ao Vivo & Executivo">
+                                          <ClipboardList className="w-3.5 h-3.5" />
                                         </Button>
                                         {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(statusRaw) && (
                                           <Button variant="ghost" size="icon" className="h-6 w-6 text-fuchsia-600 hover:text-fuchsia-700 hover:bg-fuchsia-100" onClick={(e) => { e.stopPropagation(); setSubstituicaoAlvo(a); setShowSubstituicao(true); }} title="Encontrar Substituto">
@@ -3743,11 +3743,11 @@ export default function EscalaLista() {
                                             <ExternalLink className="w-3.5 h-3.5" />
                                             Ver Carregamento
                                           </Button>
-                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(c); setShowDossie(true); }} title="Relatório Executivo da Operação">
-                                            <ClipboardList className="w-3.5 h-3.5" />
-                                          </Button>
-                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(c); }} title="Relatório Executivo da Operação (paradas, evidências e geofencing)">
+                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); setDossieRotaAlvo(c); }} title="Paradas, fotos rotuladas, assinaturas, WhatsApp e PDF por endereço" aria-label="Dossiê de Paradas & Evidências">
                                             <FileSearch className="w-3.5 h-3.5" />
+                                          </Button>
+                                          <Button variant="ghost" size="icon" className="h-6 w-6 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-100" onClick={(e) => { e.stopPropagation(); setDossieAlvo(c); setShowDossie(true); }} title="Acompanhamento em tempo real, linha do tempo, financeiro, avaliação e auditoria" aria-label="Painel Ao Vivo & Executivo">
+                                            <ClipboardList className="w-3.5 h-3.5" />
                                           </Button>
                                           {!["concluida", "concluido", "finalizado", "finalizada", "entregue", "cancelada", "cancelado"].includes(String(c.status || "").toLowerCase()) && (
                                             <Button variant="ghost" size="icon" className="h-6 w-6 text-fuchsia-600 hover:text-fuchsia-700 hover:bg-fuchsia-100" onClick={(e) => { e.stopPropagation(); setSubstituicaoAlvo(c); setShowSubstituicao(true); }} title="Encontrar Substituto">
@@ -6221,12 +6221,24 @@ export default function EscalaLista() {
         alocacao={dossieAlvo}
         open={showDossie}
         onOpenChange={(open) => { setShowDossie(open); if (!open) setDossieAlvo(null); }}
+        onAbrirDossieParadas={() => {
+          const alvo = dossieAlvo;
+          setShowDossie(false);
+          setDossieAlvo(null);
+          setDossieRotaAlvo(alvo);
+        }}
       />
 
       <DossieRotaFechada
         alocacao={dossieRotaAlvo}
         open={Boolean(dossieRotaAlvo)}
         onOpenChange={(open) => { if (!open) setDossieRotaAlvo(null); }}
+        onAbrirPainelExecutivo={() => {
+          const alvo = dossieRotaAlvo;
+          setDossieRotaAlvo(null);
+          setDossieAlvo(alvo);
+          setShowDossie(true);
+        }}
       />
 
       <SubstituicaoInteligenteModal

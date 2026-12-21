@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import {
   FileText,
+  FileCheck2,
   Download,
   Link2,
   Loader2,
@@ -137,6 +138,7 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   alocacao: AlocacaoDossie | null;
+  onAbrirDossieParadas?: () => void;
 }
 
 const RIGOR_LABEL: Record<string, string> = {
@@ -252,7 +254,7 @@ function montarScheduled(alocacao: AlocacaoDossie | null): Date | null {
   return d;
 }
 
-export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocacao }: Props) {
+export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocacao, onAbrirDossieParadas }: Props) {
   const [carregando, setCarregando] = useState(false);
   const [copiandoLink, setCopiandoLink] = useState(false);
   const [detalhe, setDetalhe] = useState<DossieDetalhe | null>(null);
@@ -998,7 +1000,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
       doc.setTextColor(255, 255, 255);
       doc.setFontSize(15);
       doc.setFont("helvetica", "bold");
-      doc.text("RELATÓRIO EXECUTIVO DA OPERAÇÃO", margin, 12);
+      doc.text("PAINEL AO VIVO & EXECUTIVO", margin, 12);
       doc.setFontSize(9);
       doc.setFont("helvetica", "normal");
       doc.text(`OS ${header.osNumero}${header.oc ? `  ·  OC ${header.oc}` : ""}`, margin, 19);
@@ -1156,8 +1158,8 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="w-[98vw] max-w-[1680px] h-[95vh] flex flex-col gap-0 overflow-hidden p-0 bg-slate-50">
-        <DialogTitle className="sr-only">Relatório Executivo da Operação</DialogTitle>
+      <DialogContent showCloseButton={false} className="w-[98vw] max-w-none h-[96vh] flex flex-col gap-0 overflow-hidden p-0 bg-slate-50">
+        <DialogTitle className="sr-only">Painel Ao Vivo &amp; Executivo</DialogTitle>
         <DialogDescription className="sr-only">
           Visão completa da rotina: métricas, checklist diário, evidências e entregas.
         </DialogDescription>
@@ -1168,7 +1170,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-orange-300 shrink-0" />
-                <h2 className="text-base font-black tracking-tight">Relatório Executivo da Operação</h2>
+                <h2 className="text-base font-black tracking-tight">Painel Ao Vivo &amp; Executivo</h2>
                 <span className="text-[10px] font-bold bg-white/15 px-2 py-0.5 rounded-full uppercase">{header.status}</span>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-white/85 font-semibold">
@@ -1181,7 +1183,20 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
                 <span className="flex items-center gap-1"><Truck className="w-3 h-3" /> {header.tipoVeiculo} · <span className="font-mono uppercase">{header.placa}</span></span>
               </div>
             </div>
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onAbrirDossieParadas && (
+                <Button size="sm" variant="secondary" className="gap-1.5 h-8 text-xs" onClick={onAbrirDossieParadas}>
+                  <FileCheck2 className="w-3.5 h-3.5" /> Ver Paradas &amp; Evidências
+                </Button>
+              )}
+              <a
+                href="/torre-controle"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/25 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                <Navigation className="w-3.5 h-3.5" /> Acompanhar no Mapa
+              </a>
               <Button size="sm" variant="secondary" className="gap-1.5 h-8 text-xs" onClick={() => void enviarRelatorioEmail()} disabled={enviandoEmail}>
                 {enviandoEmail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />} Enviar por E-mail (Para/CC)
               </Button>
@@ -1201,7 +1216,7 @@ export default function DossieOperacaoDedicadaModal({ open, onOpenChange, alocac
           {carregando ? (
             <div className="flex flex-col items-center justify-center h-full gap-2 text-slate-500">
               <Loader2 className="w-7 h-7 animate-spin" />
-              <span className="text-xs font-semibold">Carregando relatório executivo da operação...</span>
+              <span className="text-xs font-semibold">Carregando painel ao vivo &amp; executivo...</span>
             </div>
           ) : (
             <div className="p-4 space-y-4">

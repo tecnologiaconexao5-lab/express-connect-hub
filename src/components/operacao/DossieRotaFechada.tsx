@@ -5,14 +5,17 @@ import {
   Activity,
   AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   FileCheck2,
+  FileDown,
   Gauge,
-  Image as ImageIcon,
   Loader2,
   Mail,
   MapPin,
+  Navigation,
   Package,
   Send,
   ShieldAlert,
@@ -59,6 +62,15 @@ import {
   rotuloStatusParada,
   vincularPodsPorParada,
 } from "@/lib/operacaoParadas";
+import {
+  linkGoogleMapsParada,
+  montarFotosParada,
+  montarMensagemParadaWhatsApp,
+  type DadosParadaIndividual,
+  type FotoParadaIndividual,
+} from "@/lib/paradaIndividual";
+import { baixarPdfParadaIndividual } from "@/lib/pdf/paradaIndividualPdf";
+import { lerChecklistVeiculo } from "@/lib/checklistVeiculo";
 
 interface ParadaRota {
   id: string;
@@ -92,7 +104,11 @@ interface PodRota {
   observacao: string | null;
   foto_entrega_url: string | null;
   foto_canhoto_url: string | null;
+  foto_fachada_url?: string | null;
+  canhoto_frente_url?: string | null;
+  canhoto_verso_url?: string | null;
   assinatura_url: string | null;
+  tipo_comprovante?: string | null;
   latitude: number | null;
   longitude: number | null;
   fora_geofence: boolean;
@@ -124,6 +140,7 @@ export interface DossieRotaFechadaProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   embedded?: boolean;
+  onAbrirPainelExecutivo?: () => void;
 }
 
 const STATUS_PARADA_BADGE: Record<string, string> = {
@@ -161,41 +178,61 @@ function statusEfetivoParada(p: ParadaRota, pod: PodRota | undefined): string | 
   return p.status;
 }
 
-interface ChecklistVeiculoView {
-  itens: Array<{ titulo: string; status: string; ok: boolean | null; horario: string | null }>;
-  horario: string | null;
-  foto: string | null;
+interface ResumoParadaCtx {
+  cliente: string;
+  prestador: string;
+  placa: string;
+  veiculo?: string | null;
+  romaneio: string;
+  status: string;
 }
 
-function lerChecklistVeiculo(meta: Record<string, any> | undefined): ChecklistVeiculoView {
-  const raw = meta?.checklist_veiculo ?? meta?.checklistVeiculo;
-  if (!raw) return { itens: [], horario: null, foto: null };
-  const foto =
-    (typeof raw?.foto_url === "string" && raw.foto_url) ||
-    (typeof raw?.foto_veiculo_url === "string" && raw.foto_veiculo_url) ||
-    null;
-  const horario = raw?.registrado_em || raw?.horario || raw?.data_hora || raw?.preenchido_em || null;
-  const colecao: any[] = Array.isArray(raw?.itens)
-    ? raw.itens
-    : Array.isArray(raw)
-      ? raw
-      : raw && typeof raw === "object"
-        ? Object.entries(raw)
-            .filter(([k]) => !["foto_url", "foto_veiculo_url", "registrado_em", "horario", "data_hora", "preenchido_em", "atualizado_em", "created_at", "updated_at"].includes(k))
-            .map(([k, v]) => ({ item: k, ...(typeof v === "object" && v ? (v as Record<string, any>) : { status: v }) }))
-        : [];
-  const itens = colecao.map((it: any) => {
-    const titulo = String(it?.titulo || it?.item || it?.nome || it?.label || "Item");
-    const status = String(it?.status || it?.situacao || (it?.ok === true ? "ok" : it?.ok === false ? "falha" : ""));
-    const ok =
-      it?.ok === true || /ok|aprov|conforme|bom/i.test(status)
-        ? true
-        : /falha|reprov|ruim|pendente/i.test(status)
-          ? false
-          : null;
-    return { titulo, status: status || (ok === true ? "OK" : ok === false ? "Falha" : "—"), ok, horario: it?.horario || it?.data_hora || null };
-  });
-  return { itens, horario: horario ? String(horario) : null, foto };
+function montarDadosParadaIndividual(
+  p: ParadaRota,
+  pod: PodRota | undefined,
+  numeroParada: number,
+  ctx: {
+    resumo: ResumoParadaCtx;
+    codigoAlocacao: string;
+    dataOperacao?: string | null;
+    fotos: FotoParadaIndividual[];
+  },
+): DadosParadaIndividual {
+  const latitude = p.latitude ?? pod?.latitude ?? null;
+  const longitude = p.longitude ?? pod?.longitude ?? null;
+  const geofencing =
+    pod && podTemRegistroRaio(pod)
+      ? pod.fora_geofence
+        ? `Fora do Raio${pod.distancia_parada_metros != null ? ` • ${Math.round(pod.distancia_parada_metros)}m` : ""}${pod.justificativa_geofence ? ` · ${pod.justificativa_geofence}` : ""}`
+        : "Dentro do Raio"
+      : null;
+  return {
+    numeroParada,
+    destinatario: p.destinatario || p.endereco || "Parada",
+    operacao: ctx.codigoAlocacao || ctx.resumo.romaneio || "Operação",
+    codigoAlocacao: ctx.codigoAlocacao || null,
+    romaneio: ctx.resumo.romaneio,
+    cliente: ctx.resumo.cliente,
+    prestador: ctx.resumo.prestador,
+    placa: ctx.resumo.placa,
+    veiculo: ctx.resumo.veiculo,
+    dataOperacao: ctx.dataOperacao || null,
+    status: rotuloStatusParada(statusEfetivoParada(p, pod)),
+    endereco: montarEnderecoParada(p),
+    numeroNota: p.numero_nota,
+    volumes: p.volumes,
+    recebedor: pod?.nome_recebedor || null,
+    documentoRecebedor: pod?.documento_recebedor || null,
+    vinculo: pod?.receiver_relationship || null,
+    dataHora: pod?.data_hora_entrega || p.data_hora || null,
+    referenciaDataHora: p.data_hora,
+    geofencing,
+    observacao: pod?.observacao || p.ocorrencia || null,
+    latitude,
+    longitude,
+    fotos: ctx.fotos,
+    assinaturaUrl: pod?.assinatura_url || null,
+  };
 }
 
 interface BipagemView {
@@ -267,6 +304,7 @@ export default function DossieRotaFechada({
   open = true,
   onOpenChange,
   embedded = false,
+  onAbrirPainelExecutivo,
 }: DossieRotaFechadaProps) {
   const alocacaoId = String(alocacao?.id || "");
   const osIdInicial = String(alocacao?.osId || alocacao?.metadata?.ordem_servico_id || "").trim();
@@ -274,6 +312,8 @@ export default function DossieRotaFechada({
   const [dados, setDados] = useState<DadosDossie | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [gerandoPdf, setGerandoPdf] = useState(false);
+  const [copiadoParadaId, setCopiadoParadaId] = useState<string | null>(null);
+  const [gerandoPdfParadaId, setGerandoPdfParadaId] = useState<string | null>(null);
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailPara, setEmailPara] = useState("");
   const [emailCc, setEmailCc] = useState("");
@@ -286,7 +326,7 @@ export default function DossieRotaFechada({
     if (!alocacaoId) return;
     setCarregando(true);
     try {
-      const [alocRes, paradasRes, podsRes, alertasRes] = await Promise.all([
+      const [alocRes, paradasRes, podsRes, proofsRes, alertasRes] = await Promise.all([
         supabase.from("alocacoes_escala").select("*").eq("id", alocacaoId).maybeSingle(),
         supabase
           .from("rota_paradas")
@@ -298,6 +338,11 @@ export default function DossieRotaFechada({
           .select("id, parada_id, nome_recebedor, documento_recebedor, receiver_relationship, data_hora_entrega, created_at, status, observacao, foto_entrega_url, foto_canhoto_url, assinatura_url, latitude, longitude, fora_geofence, distancia_parada_metros, justificativa_geofence")
           .eq("alocacao_id", alocacaoId)
           .order("data_hora_entrega", { ascending: true }),
+        supabase
+          .from("delivery_proofs")
+          .select("id, parada_id, status, receiver_name, receiver_document, receiver_relationship, delivered_at, created_at, photo_url, foto_canhoto_url, canhoto_frente_url, canhoto_verso_url, signature_url, latitude, longitude, tipo_comprovante, observation")
+          .eq("operation_id", alocacaoId)
+          .order("created_at", { ascending: true }),
         supabase
           .from("operacao_alertas")
           .select("id, tipo, severidade, mensagem, status, created_at")
@@ -337,9 +382,53 @@ export default function DossieRotaFechada({
 
       const kmAloc = (kmRes?.alocacoes || []).find((a) => a.alocacao_id === alocacaoId) || kmRes?.alocacoes?.[0] || null;
 
+      // Consolida entregas_protocolo + delivery_proofs por parada_id (vínculo
+      // estrito da parada; nunca por índice/sequência). Campos de canhoto
+      // frente/verso e foto_url vêm do delivery_proofs quando disponíveis.
+      const podPorParadaBruto = new Map<string, Record<string, any>>();
+      for (const raw of (podsRes.data || []) as Record<string, unknown>[]) {
+        const pid = String(raw.parada_id || "").trim();
+        if (!pid) continue;
+        podPorParadaBruto.set(pid, { ...raw });
+      }
+      for (const raw of (proofsRes.data || []) as Record<string, unknown>[]) {
+        const pid = String(raw.parada_id || "").trim();
+        if (!pid) continue;
+        const atual = podPorParadaBruto.get(pid);
+        if (!atual) {
+          podPorParadaBruto.set(pid, {
+            ...raw,
+            foto_entrega_url: raw.photo_url ?? null,
+            assinatura_url: raw.signature_url ?? null,
+            nome_recebedor: raw.receiver_name ?? null,
+            documento_recebedor: raw.receiver_document ?? null,
+            data_hora_entrega: raw.delivered_at ?? null,
+            observacao: raw.observation ?? null,
+          });
+          continue;
+        }
+        podPorParadaBruto.set(pid, {
+          ...raw,
+          ...atual,
+          nome_recebedor: atual.nome_recebedor ?? raw.receiver_name ?? null,
+          documento_recebedor: atual.documento_recebedor ?? raw.receiver_document ?? null,
+          receiver_relationship: atual.receiver_relationship ?? raw.receiver_relationship ?? null,
+          data_hora_entrega: atual.data_hora_entrega ?? raw.delivered_at ?? null,
+          observacao: atual.observacao ?? raw.observation ?? null,
+          foto_entrega_url: atual.foto_entrega_url ?? raw.photo_url ?? null,
+          foto_canhoto_url: atual.foto_canhoto_url ?? raw.foto_canhoto_url ?? null,
+          canhoto_frente_url: raw.canhoto_frente_url ?? atual.canhoto_frente_url ?? null,
+          canhoto_verso_url: raw.canhoto_verso_url ?? atual.canhoto_verso_url ?? null,
+          assinatura_url: atual.assinatura_url ?? raw.signature_url ?? null,
+        });
+      }
+      const resolverSe = async (valor: unknown): Promise<string | null> => {
+        const txt = String(valor ?? "").trim();
+        return txt ? resolverMidiaPod(txt) : null;
+      };
       const pods: PodRota[] = await Promise.all(
-        ((podsRes.data || []) as Record<string, unknown>[]).map(async (p) => ({
-          id: String(p.id),
+        Array.from(podPorParadaBruto.values()).map(async (p) => ({
+          id: String(p.id || ""),
           parada_id: (p.parada_id as string) || null,
           nome_recebedor: (p.nome_recebedor as string) || null,
           documento_recebedor: (p.documento_recebedor as string) || null,
@@ -348,9 +437,13 @@ export default function DossieRotaFechada({
           created_at: (p.created_at as string) || null,
           status: (p.status as string) || null,
           observacao: (p.observacao as string) || null,
-          foto_entrega_url: await resolverMidiaPod((p.foto_entrega_url as string) || null),
-          foto_canhoto_url: await resolverMidiaPod((p.foto_canhoto_url as string) || null),
-          assinatura_url: await resolverMidiaPod((p.assinatura_url as string) || null),
+          foto_entrega_url: await resolverSe(p.foto_entrega_url ?? p.photo_url),
+          foto_canhoto_url: await resolverSe(p.foto_canhoto_url),
+          foto_fachada_url: await resolverSe(p.foto_fachada_url ?? p.foto_chegada_url),
+          canhoto_frente_url: await resolverSe(p.canhoto_frente_url),
+          canhoto_verso_url: await resolverSe(p.canhoto_verso_url),
+          assinatura_url: await resolverSe(p.assinatura_url ?? p.signature_url),
+          tipo_comprovante: (p.tipo_comprovante as string) || null,
           latitude: p.latitude != null ? Number(p.latitude) : null,
           longitude: p.longitude != null ? Number(p.longitude) : null,
           fora_geofence: p.fora_geofence === true,
@@ -495,23 +588,44 @@ export default function DossieRotaFechada({
   );
   const codigoAlocacao = String(dados?.aloc?.codigo_alocacao || alocacao?.codigoAlocacao || "");
 
-  const midias = useMemo<LightboxMedia[]>(() => {    const lista: LightboxMedia[] = [];
+  const midias = useMemo<LightboxMedia[]>(() => {
+    const lista: LightboxMedia[] = [];
     const aloc = dados?.aloc || {};
     const meta = (aloc.metadata || {}) as Record<string, any>;
     const app = (meta.app_motorista || {}) as Record<string, unknown>;
+    const vistos = new Set<string>();
     const push = (url?: string | null, label?: string) => {
-      if (url) lista.push({ url, label });
+      const u = String(url || "").trim();
+      if (!u || vistos.has(u)) return;
+      vistos.add(u);
+      lista.push({ url: u, label: label || "Evidência" });
     };
-    push(dados?.midiasExtras?.chegada || (typeof app.foto_chegada_url === "string" ? app.foto_chegada_url : null), "Chegada no Pátio");
-    push(dados?.midiasExtras?.coleta || (typeof app.foto_coleta_url === "string" ? app.foto_coleta_url : null), "Foto do Carregamento");
+    push(dados?.midiasExtras?.chegada || (typeof app.foto_chegada_url === "string" ? app.foto_chegada_url : null), "Chegada no Pátio / CD");
+    push(dados?.midiasExtras?.coleta || (typeof app.foto_coleta_url === "string" ? app.foto_coleta_url : null), "Foto do Veículo Carregado / Carga");
     push(dados?.km?.km?.foto_km_inicial_url, "Hodômetro — KM Inicial");
     push(dados?.km?.km?.foto_km_final_url, "Hodômetro — KM Final");
     push(dados?.midiasExtras?.veiculo, "Foto do Veículo (Checklist)");
-    (dados?.pods || []).forEach((p, i) => {
-      push(p.foto_entrega_url, `Foto da Entrega ${i + 1}`);
-      push(p.foto_canhoto_url, `Canhoto ${i + 1}`);
-      push(p.assinatura_url, `Assinatura ${i + 1}`);
+    (dados?.paradas || []).forEach((p, idx) => {
+      const pod = podPorParada.get(p.id);
+      const rotulo = `${idx + 1}. ${p.destinatario || "Parada"}`;
+      for (const foto of montarFotosParada(pod, p.metadata)) {
+        push(foto.url, `${rotulo} — ${foto.label}`);
+      }
+      push(pod?.assinatura_url, `${rotulo} — Assinatura`);
     });
+    return lista;
+  }, [dados, podPorParada]);
+
+  const midiasCd = useMemo(() => {
+    const lista: Array<{ url: string; label: string }> = [];
+    const push = (url?: string | null, label?: string) => {
+      const u = String(url || "").trim();
+      if (!u || lista.some((m) => m.url === u)) return;
+      lista.push({ url: u, label: label || "Foto da Operação" });
+    };
+    push(dados?.midiasExtras?.chegada, "Chegada no CD");
+    push(dados?.midiasExtras?.coleta, "Foto do Veículo Carregado / Carga");
+    push(dados?.midiasExtras?.veiculo, "Foto do Veículo (Checklist)");
     return lista;
   }, [dados]);
 
@@ -527,7 +641,7 @@ export default function DossieRotaFechada({
       doc.rect(0, 0, pageW, 24, "F");
       doc.setTextColor(255, 255, 255);
       doc.setFontSize(14);
-      doc.text("CONEXÃO EXPRESS — Relatório Executivo da Operação", 14, 12);
+      doc.text("CONEXÃO EXPRESS — Dossiê de Paradas & Evidências", 14, 12);
       doc.setFontSize(9);
       doc.text(`Gerado em ${new Date().toLocaleString("pt-BR")}`, 14, 18);
       doc.setTextColor(30, 41, 59);
@@ -639,8 +753,8 @@ export default function DossieRotaFechada({
         }
       }
 
-      doc.save(`relatorio-executivo-operacao-${String(resumo.romaneio || codigoAlocacao || alocacaoId).replace(/[^\w.-]+/g, "-")}.pdf`);
-      toast.success("Relatório Executivo PDF gerado.");
+      doc.save(`dossie-paradas-evidencias-${String(resumo.romaneio || codigoAlocacao || alocacaoId).replace(/[^\w.-]+/g, "-")}.pdf`);
+      toast.success("Dossiê de Paradas PDF gerado.");
     } catch (e) {
       console.error("[RelatorioExecutivo] Erro ao gerar PDF:", e);
       toast.error("Não foi possível gerar o Relatório Executivo PDF.");
@@ -688,8 +802,8 @@ export default function DossieRotaFechada({
         resumo.cliente || "Cliente",
         "geral",
         {
-          assunto: `Relatório Executivo da Operação — ${resumo.romaneio || codigoAlocacao || "Conexão Express"}`,
-          mensagem: `Segue o Relatório Executivo da Operação ${codigoAlocacao || resumo.romaneio || ""} — cliente ${resumo.cliente || ""} — unidade ${resumo.unidade || ""}.`,
+          assunto: `Dossiê de Paradas & Evidências — ${resumo.romaneio || codigoAlocacao || "Conexão Express"}`,
+          mensagem: `Segue o Dossiê de Paradas & Evidências ${codigoAlocacao || resumo.romaneio || ""} — cliente ${resumo.cliente || ""} — unidade ${resumo.unidade || ""}.`,
           cliente: resumo.cliente,
           unidade: resumo.unidade,
           romaneio: resumo.romaneio,
@@ -715,45 +829,105 @@ export default function DossieRotaFechada({
     }
   }, [emailPara, emailCc, resumo, codigoAlocacao]);
 
+  const construirInfoParada = useCallback(
+    (p: ParadaRota, pod: PodRota | undefined, numeroParada: number): DadosParadaIndividual => {
+      const fotos = montarFotosParada(pod, p.metadata);
+      return montarDadosParadaIndividual(p, pod, numeroParada, {
+        resumo,
+        codigoAlocacao,
+        dataOperacao: dados?.aloc?.data_escala || dados?.aloc?.data || null,
+        fotos,
+      });
+    },
+    [resumo, codigoAlocacao, dados],
+  );
+
+  const copiarWhatsAppParada = useCallback(
+    async (p: ParadaRota, pod: PodRota | undefined, numeroParada: number) => {
+      try {
+        const info = construirInfoParada(p, pod, numeroParada);
+        const mensagem = montarMensagemParadaWhatsApp(info);
+        await navigator.clipboard.writeText(mensagem);
+        setCopiadoParadaId(p.id);
+        toast.success("Copiado!");
+        setTimeout(() => setCopiadoParadaId((atual) => (atual === p.id ? null : atual)), 2000);
+      } catch (e) {
+        console.error("[DossieParadas] Erro ao copiar WhatsApp:", e);
+        toast.error("Não foi possível copiar a mensagem da parada.");
+      }
+    },
+    [construirInfoParada],
+  );
+
+  const gerarPdfDaParada = useCallback(
+    async (p: ParadaRota, pod: PodRota | undefined, numeroParada: number) => {
+      try {
+        setGerandoPdfParadaId(p.id);
+        const info = construirInfoParada(p, pod, numeroParada);
+        await baixarPdfParadaIndividual(info);
+        toast.success("PDF da parada gerado.");
+      } catch (e) {
+        console.error("[DossieParadas] Erro ao gerar PDF individual:", e);
+        toast.error("Não foi possível gerar o PDF da parada.");
+      } finally {
+        setGerandoPdfParadaId(null);
+      }
+    },
+    [construirInfoParada],
+  );
+
   const conteudo = (
-    <div className="flex flex-col min-h-0">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#4A148C] text-white">
             <FileCheck2 className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-sm font-extrabold text-slate-800">Relatório Executivo da Operação</p>
+            <p className="text-sm font-extrabold text-slate-800">Dossiê de Paradas &amp; Evidências</p>
             <p className="text-[11px] text-slate-500">
               {codigoAlocacao ? `${codigoAlocacao} · ` : ""}{resumo.cliente} · Unidade {resumo.unidade} · {resumo.placa} · {obterLabelStatus(resumo.status)}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onAbrirPainelExecutivo && (
+            <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={onAbrirPainelExecutivo}>
+              <Activity className="h-3.5 w-3.5" /> Ver Painel Ao Vivo
+            </Button>
+          )}
+          <a
+            href="/torre-controle"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Navigation className="h-3.5 w-3.5" /> Acompanhar no Mapa
+          </a>
           <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => void abrirEmailRelatorio()} disabled={!dados}>
             <Mail className="h-3.5 w-3.5" /> Enviar por E-mail
           </Button>
-          <Button size="sm" className="h-8 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700" onClick={gerarPdf} disabled={gerandoPdf || !dados}>
+          <Button size="sm" className="h-8 gap-1.5 bg-[#4A148C] text-white hover:bg-[#3B1070]" onClick={gerarPdf} disabled={gerandoPdf || !dados}>
             {gerandoPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-            Exportar Relatório PDF
+            Exportar Dossiê PDF
           </Button>
           {!embedded && <DialogCloseButton className="text-slate-500 hover:bg-slate-100 hover:text-slate-800" />}
         </div>
       </div>
 
-      <div className="space-y-4 bg-slate-50 p-5">
+      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-4 bg-slate-50 p-5">
         {carregando && !dados ? (
           <div className="flex items-center justify-center py-16 text-slate-500">
-            <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Carregando relatório executivo...
+            <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Carregando dossiê de paradas...
           </div>
         ) : !dados ? (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
-            Salve a alocação para visualizar o Relatório Executivo da Operação.
+            Salve a alocação para visualizar o Dossiê de Paradas &amp; Evidências.
           </div>
         ) : (
           <>
             {/* Resumo operacional e financeiro */}
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
               <CardResumo titulo="Cliente / Unidade" valor={`${resumo.cliente} · ${resumo.unidade}`} icone={<Truck className="h-3.5 w-3.5" />} />
               <CardResumo titulo="Romaneio / OC" valor={String(resumo.romaneio)} icone={<FileCheck2 className="h-3.5 w-3.5" />} />
               <CardResumo titulo="Paradas" valor={`${resumo.entregues} entregues · ${resumo.pendentes} pendentes · ${resumo.devolvidas} devolvidas`} icone={<Package className="h-3.5 w-3.5" />} />
@@ -791,16 +965,23 @@ export default function DossieRotaFechada({
                   {checklistVeiculo.horario && <span className="ml-2 text-[10px] font-medium normal-case text-slate-500">· {formatarDataHoraChecklistSP(checklistVeiculo.horario)}</span>}
                 </p>
                 {checklistVeiculo.itens.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                     {checklistVeiculo.itens.map((it) => (
-                      <Badge
+                      <div
                         key={it.titulo}
-                        variant="outline"
-                        className={`text-[10px] ${it.ok === true ? "border-emerald-200 bg-emerald-50 text-emerald-700" : it.ok === false ? "border-rose-200 bg-rose-50 text-rose-700" : "border-slate-200 bg-slate-50 text-slate-600"}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700"
                       >
-                        {it.ok === true ? "✓" : it.ok === false ? "✗" : "•"} {it.titulo}: {it.status}
-                        {it.horario ? ` (${fmtHora(it.horario)})` : ""}
-                      </Badge>
+                        <span className="min-w-0 truncate" title={it.titulo}>
+                          {it.titulo}
+                          {it.horario ? <span className="ml-1 text-[10px] font-normal text-slate-400">({fmtHora(it.horario)})</span> : null}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={`shrink-0 text-[10px] ${it.ok === true ? "border-emerald-200 bg-emerald-50 text-emerald-700" : it.ok === false ? "border-rose-200 bg-rose-50 text-rose-700" : "border-slate-200 bg-slate-100 text-slate-600"}`}
+                        >
+                          {it.status}
+                        </Badge>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -812,35 +993,30 @@ export default function DossieRotaFechada({
               </div>
             )}
 
-            {/* Galeria auditável */}
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
-                <Camera className="h-3.5 w-3.5" /> Galeria Visual Auditável
-              </p>
-              {midias.length === 0 ? (
-                <p className="text-[11px] text-slate-400">Nenhuma evidência fotográfica recebida do App.</p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {midias.map((m) => (
+            {/* Fotos da operação (CD / veículo carregado) — bloco próprio, separado das paradas */}
+            {midiasCd.length > 0 && (
+              <div className="rounded-xl border border-sky-200 bg-white p-4">
+                <p className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-sky-800">
+                  <Camera className="h-3.5 w-3.5" /> Fotos da Operação — Chegada no CD / Veículo Carregado
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+                  {midiasCd.map((m) => (
                     <button
                       key={m.url}
                       type="button"
                       onClick={() => setLightboxUrl(m.url)}
-                      className="group relative overflow-hidden rounded-lg border border-slate-200"
-                      title={m.label}
+                      className="group overflow-hidden rounded-lg border border-sky-100 bg-sky-50/40 text-left shadow-sm hover:opacity-90"
+                      title={`Ampliar: ${m.label}`}
                     >
-                      <img src={m.url} alt={m.label || "Evidência"} loading="lazy" className="h-20 w-24 object-cover transition group-hover:opacity-80" />
-                      <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">
+                      <img src={m.url} alt={m.label} loading="lazy" className="h-24 w-full object-cover" />
+                      <span className="block truncate bg-sky-900/85 px-2 py-1 text-[9px] font-black uppercase tracking-wide text-white">
                         {m.label}
                       </span>
                     </button>
                   ))}
                 </div>
-              )}
-              <p className="mt-2 flex items-center gap-1 text-[10px] text-slate-400">
-                <ImageIcon className="h-3 w-3" /> Clique em uma evidência para ampliar (lightbox).
-              </p>
-            </div>
+              </div>
+            )}
 
             {/* Paradas / protocolos */}
             <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -859,8 +1035,11 @@ export default function DossieRotaFechada({
                     const pin = metaParada.pin_entrega != null ? String(metaParada.pin_entrega) : "";
                     const bipagem = lerBipagem(metaParada, p.volumes);
                     const reordenacoes = lerReordenacao(metaParada);
+                    const fotosParada = montarFotosParada(pod, metaParada);
+                    const linkMapa = linkGoogleMapsParada(p.latitude ?? pod?.latitude, p.longitude ?? pod?.longitude);
+                    const temEvidencias = fotosParada.length > 0 || Boolean(pod?.assinatura_url);
                     return (
-                      <div key={p.id} className="rounded-lg border border-slate-200 p-3">
+                      <div key={p.id} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="min-w-0">
                             <p className="truncate text-xs font-bold text-slate-800">
@@ -945,51 +1124,96 @@ export default function DossieRotaFechada({
                               </Badge>
                             )
                           )}
-                          {pod?.foto_canhoto_url && (
-                            <button
-                              type="button"
-                              onClick={() => setLightboxUrl(pod.foto_canhoto_url)}
-                              className="overflow-hidden rounded border border-slate-200 hover:opacity-80"
-                              title="Canhoto / NF Assinada"
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1.5 text-[10px] font-bold"
+                            onClick={() => void copiarWhatsAppParada(p, pod, idx + 1)}
+                          >
+                            {copiadoParadaId === p.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                            {copiadoParadaId === p.id ? "Copiado!" : "Copiar p/ WhatsApp"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1.5 text-[10px] font-bold"
+                            onClick={() => void gerarPdfDaParada(p, pod, idx + 1)}
+                            disabled={gerandoPdfParadaId === p.id}
+                          >
+                            {gerandoPdfParadaId === p.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileDown className="w-3 h-3" />}
+                            {gerandoPdfParadaId === p.id ? "Gerando..." : "PDF da Parada"}
+                          </Button>
+                          {linkMapa ? (
+                            <a
+                              href={linkMapa}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[10px] font-bold text-slate-700 hover:bg-slate-50"
                             >
-                              <img src={pod.foto_canhoto_url} alt="Canhoto" className="h-14 w-20 object-cover" loading="lazy" />
-                            </button>
-                          )}
-                          {pod?.foto_entrega_url && (
-                            <button
-                              type="button"
-                              onClick={() => setLightboxUrl(pod.foto_entrega_url)}
-                              className="overflow-hidden rounded border border-slate-200 hover:opacity-80"
-                              title="Foto da Entrega / Local"
+                              <Navigation className="w-3 h-3" /> Ver no Mapa
+                            </a>
+                          ) : (
+                            <span
+                              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-[10px] font-semibold text-slate-400"
+                              title="Parada sem coordenadas"
                             >
-                              <img src={pod.foto_entrega_url} alt="Foto da Entrega" className="h-14 w-20 object-cover" loading="lazy" />
-                            </button>
+                              <Navigation className="w-3 h-3" /> Sem coordenadas
+                            </span>
                           )}
                         </div>
+
+                        {fotosParada.length > 0 && (
+                          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                            {fotosParada.map((foto) => (
+                              <button
+                                key={`${foto.label}-${foto.url}`}
+                                type="button"
+                                onClick={() => setLightboxUrl(foto.url)}
+                                className="group overflow-hidden rounded-lg border border-slate-200 bg-white text-left shadow-sm hover:border-[#4A148C]/40"
+                                title={`Ampliar: ${foto.label}`}
+                              >
+                                <img
+                                  src={foto.url}
+                                  alt={foto.label}
+                                  className="h-24 w-full object-cover transition group-hover:opacity-85"
+                                  loading="lazy"
+                                />
+                                <span className="block truncate bg-[#4A148C] px-2 py-1 text-[9px] font-black uppercase tracking-wide text-white">
+                                  {foto.label}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
                         {pod?.assinatura_url && (
-                          <div className="mt-2 inline-block rounded-lg border border-slate-200 bg-white p-2">
-                            <p className="mb-1 flex items-center gap-1 text-[9px] font-black uppercase text-slate-500">
-                              <Signature className="h-3 w-3" /> Assinatura Digital do Recebedor
+                          <div className="mt-3 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+                            <p className="mb-1.5 flex items-center gap-1 text-[9px] font-black uppercase tracking-wide text-[#4A148C]">
+                              <Signature className="h-3 w-3" /> Assinatura
                             </p>
-                            <button type="button" onClick={() => setLightboxUrl(pod.assinatura_url)} title="Ampliar assinatura">
+                            <button
+                              type="button"
+                              onClick={() => setLightboxUrl(pod.assinatura_url!)}
+                              title="Ampliar assinatura"
+                              className="block w-full"
+                            >
                               <img
                                 src={pod.assinatura_url}
-                                alt="Assinatura Digital do Recebedor"
-                                className="h-24 max-w-[260px] object-contain rounded bg-white"
+                                alt="Assinatura do recebedor"
+                                className="mx-auto h-28 max-w-[260px] object-contain rounded bg-white"
                                 loading="lazy"
                               />
                             </button>
-                            <p className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[9px] font-semibold text-slate-500">
-                              <span>{pod.data_hora_entrega ? fmtDataHora(pod.data_hora_entrega, p.data_hora) : (p.data_hora ? fmtDataHora(p.data_hora) : "—")}</span>
-                              <span className="font-mono">
-                                {pod.latitude != null && pod.longitude != null
-                                  ? `${Number(pod.latitude).toFixed(5)}, ${Number(pod.longitude).toFixed(5)}`
-                                  : p.latitude != null && p.longitude != null
-                                    ? `${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}`
-                                    : "GPS —"}
-                              </span>
-                            </p>
                           </div>
+                        )}
+
+                        {!temEvidencias && (
+                          <p className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-400">
+                            Sem evidências registradas para esta parada.
+                          </p>
                         )}
                         {st === "devolvida" && (
                           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-800">
@@ -1030,7 +1254,7 @@ export default function DossieRotaFechada({
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Mail className="h-5 w-5 text-indigo-600" /> Enviar Relatório Executivo por E-mail
+              <Mail className="h-5 w-5 text-[#4A148C]" /> Enviar Dossiê de Paradas por E-mail
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3 py-1">
@@ -1058,7 +1282,7 @@ export default function DossieRotaFechada({
             <Button variant="outline" onClick={() => setEmailOpen(false)} disabled={enviandoEmail}>Cancelar</Button>
             <Button onClick={() => void enviarEmailRelatorio()} disabled={enviandoEmail} className="gap-1.5">
               {enviandoEmail ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {enviandoEmail ? "Enviando..." : "Enviar Relatório"}
+              {enviandoEmail ? "Enviando..." : "Enviar Dossiê"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1069,9 +1293,9 @@ export default function DossieRotaFechada({
   if (embedded) return conteudo;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="flex h-[92vh] w-[96vw] max-w-[1200px] flex-col overflow-hidden rounded-2xl p-0" aria-describedby={undefined}>
-        <DialogTitle className="sr-only">Relatório Executivo da Operação</DialogTitle>
-        <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar">{conteudo}</div>
+      <DialogContent showCloseButton={false} className="flex h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-2xl p-0" aria-describedby={undefined}>
+        <DialogTitle className="sr-only">Dossiê de Paradas &amp; Evidências</DialogTitle>
+        {conteudo}
       </DialogContent>
     </Dialog>
   );
