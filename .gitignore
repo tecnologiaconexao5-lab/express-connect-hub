@@ -57,3 +57,6 @@ playwright-report-master/
 *.cer
 certs/
 certificates/
+
+# Backups financeiros locais (dados reais) - NUNCA commitar
+backups/
