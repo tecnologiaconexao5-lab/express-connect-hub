@@ -44,6 +44,10 @@ import DossieEntregaSheet from "@/components/comprovantes/DossieEntregaSheet";
 import KmEvidenciasPanel from "@/components/operacao/KmEvidenciasPanel";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
 import { FaturaPanel, type ItemSelecionadoFatura } from "./FaturaPanel";
+import {
+  comporRubricas,
+  montarCamposItemFaturaCliente,
+} from "@/services/financeiro/composicaoFinanceiraCanonica";
 import { supabase } from "@/lib/supabase";
 import { mascararCPF, mascararTelefone } from "@/lib/masking";
 import { useTenant } from "@/contexts/TenantContext";
@@ -489,8 +493,16 @@ function DossieFinanceiroSheet({
             <div className="min-w-0">
               <SheetTitle className="text-sm font-bold">Detalhes do Serviço</SheetTitle>
               <SheetDescription className="text-[11px]">
-                {item.osNumero ? (
-                  <>OS Interna: <span className="font-bold text-slate-700">{item.osNumero}</span></>
+                {item.identificadorConexao?.temIdentificador || item.osNumero ? (
+                  <>
+                    Identificador Conexão:{" "}
+                    <span className="font-bold text-slate-700">
+                      {item.identificadorConexao?.principal || item.osNumero}
+                    </span>
+                    {item.identificadorConexao?.secundario ? (
+                      <span className="text-slate-500 font-mono"> · {item.identificadorConexao.secundario}</span>
+                    ) : null}
+                  </>
                 ) : (
                   <span className="text-amber-600 font-semibold">Serviço sem OS Interna vinculada</span>
                 )}
@@ -510,6 +522,17 @@ function DossieFinanceiroSheet({
             </div>
           </div>
 
+          {item.composicaoDivergente && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+              <p className="font-bold mb-0.5">Divergência de composição (normalizada na leitura)</p>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {item.composicaoDivergenciaMotivos.map((m, i) => (
+                  <li key={i}>{m}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {/* A31D — cards compactos de resumo */}
           <div className="grid grid-cols-2 gap-2">
             <CardResumo label="Total Cliente" valor={fmtM(item.valorClienteTotal)} cor="text-blue-600" />
@@ -527,9 +550,16 @@ function DossieFinanceiroSheet({
           </div>
 
           <Grupo secoesAbertas={secoesAbertas} toggleSecao={toggleSecao} titulo="Identificação" chave="identificacao">
-            <Linha label="OS Interna" valor={
-              item.osNumero ? <span className="font-bold text-slate-800">{item.osNumero}</span> : <span className="text-amber-600 font-semibold">não informada</span>
-            } mono={!!item.osNumero} />
+            <Linha label="OS Interna / ALOC" valor={
+              (item.identificadorConexao?.temIdentificador || item.osNumero) ? (
+                <span className="font-bold text-slate-800">
+                  {item.identificadorConexao?.principal || item.osNumero}
+                  {item.identificadorConexao?.secundario ? (
+                    <span className="block text-[10px] font-mono text-slate-500">{item.identificadorConexao.secundario}</span>
+                  ) : null}
+                </span>
+              ) : <span className="text-amber-600 font-semibold">não informada</span>
+            } mono={!!(item.identificadorConexao?.temIdentificador || item.osNumero)} />
             <Linha label="Cliente" valor={
               item.clienteId ? item.clienteNome : <span className="text-amber-600 font-semibold">{item.clienteNome || "NÃO INFORMADO"}</span>
             } />
@@ -1604,24 +1634,37 @@ export default function ConferenciaFinanceira() {
 
   const itensParaFatura: ItemSelecionadoFatura[] = useMemo(
     () =>
-      itensSelecionados.map((i) => ({
-        osId: i.osId || "",
-        alocacaoId: i.alocacaoId,
-        clienteId: i.clienteId || "",
-        romaneio: i.romaneioOC || i.romaneio,
-        descricao: `${i.osNumero || "Serviço"} — ${i.origem || ""} → ${i.destino || ""}`.trim(),
-        dataServico: i.data,
-        valorBase: i.valorClienteBase,
-        valorAdicionais: i.valorClienteAdicionais,
-        valorDescontos: i.valorClienteDescontos,
-        valorTotal: i.valorClienteTotal,
-        kmExcedente: i.detalhe?.valorKmExcedenteCliente || 0,
-        pedagioCliente: i.valorClienteAdicionais >= 0 ? i.valorClienteAdicionais : 0,
-        ajudanteCliente: i.detalhe?.ajudanteCliente || 0,
-        diariaCliente: i.detalhe?.diariasCliente || 0,
-        saidasAdicionaisCliente: i.detalhe?.saidasCliente || 0,
-        osNumero: i.osNumero,
-      })),
+      itensSelecionados.map((i) => {
+        // Composição canônica em centavos: KM excedente fica exclusivamente em
+        // kmExcedente; pedagio/ajudante/diária/saídas vêm das rubricas reais e
+        // `valorAdicionais` recebe apenas os adicionais NÃO-KM (inclui "outros").
+        const comp = comporRubricas(
+          {
+            freteBase: i.valorClienteBase,
+            kmExcedente: i.detalhe?.valorKmExcedenteCliente || 0,
+            pedagio: i.detalhe?.pedagioCliente || 0,
+            ajudante: i.detalhe?.ajudanteCliente || 0,
+            diaria: i.detalhe?.diariasCliente || 0,
+            saidasAdicionais: i.detalhe?.saidasCliente || 0,
+            outrosAdicionais: i.detalhe?.outrosCliente || 0,
+            descontos: i.valorClienteDescontos,
+          },
+          { totalInformado: i.valorClienteTotal }
+        );
+        const campos = montarCamposItemFaturaCliente(comp);
+        const identificador =
+          i.identificadorConexao?.principal || i.osNumero || i.codigoAlocacao || "Serviço";
+        return {
+          osId: i.osId || "",
+          alocacaoId: i.alocacaoId,
+          clienteId: i.clienteId || "",
+          romaneio: i.romaneioOC || i.romaneio,
+          descricao: `${identificador} — ${i.origem || ""} → ${i.destino || ""}`.trim(),
+          dataServico: i.data,
+          ...campos,
+          osNumero: identificador,
+        };
+      }),
     [itensSelecionados]
   );
 
@@ -1862,8 +1905,8 @@ export default function ConferenciaFinanceira() {
               <Input type="date" className="h-8 text-xs" value={filtros.dataFim || ""} onChange={(e) => setFiltro("dataFim", e.target.value)} />
             </div>
             <div className="space-y-1">
-              <Label className="text-[9px] text-muted-foreground">OS Interna</Label>
-              <Input className="h-8 text-xs" placeholder="OS-..." value={filtros.os || ""} onChange={(e) => setFiltro("os", e.target.value)} />
+              <Label className="text-[9px] text-muted-foreground">OS Interna / ALOC</Label>
+              <Input className="h-8 text-xs" placeholder="OS-... / ALOC-..." value={filtros.os || ""} onChange={(e) => setFiltro("os", e.target.value)} />
             </div>
             <div className="space-y-1">
               <Label className="text-[9px] text-muted-foreground">Romaneio/OC</Label>
@@ -2082,10 +2125,25 @@ export default function ConferenciaFinanceira() {
                       )}
                       {colunasVisiveis.os && (
                         <TableCell className="text-xs">
-                          {a.osNumero ? (
-                            <span className="inline-flex items-center gap-1 font-bold text-slate-700">
-                              <Hash className="w-3 h-3 text-[#F97316]" /> {a.osNumero}
-                            </span>
+                          {a.identificadorConexao?.temIdentificador || a.osNumero ? (
+                            <div className="flex flex-col gap-0.5">
+                              <span
+                                className="inline-flex items-center gap-1 font-bold text-slate-700 font-mono"
+                                title={
+                                  a.identificadorConexao?.tipo === "alocacao"
+                                    ? "Código Conexão da alocação (sem OS oficial vinculada)"
+                                    : "OS Interna oficial"
+                                }
+                              >
+                                <Hash className="w-3 h-3 text-[#F97316]" />{" "}
+                                {a.identificadorConexao?.principal || a.osNumero}
+                              </span>
+                              {a.identificadorConexao?.secundario ? (
+                                <span className="text-[9px] text-slate-400 font-mono">
+                                  {a.identificadorConexao.secundario}
+                                </span>
+                              ) : null}
+                            </div>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 bg-amber-50 rounded px-1.5 py-0.5" title="Serviço sem OS Interna vinculada — romaneio pode vir do App">
                               <AlertTriangle className="w-3 h-3" /> Sem OS

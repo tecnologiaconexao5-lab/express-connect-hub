@@ -13,6 +13,16 @@
 
 import { supabase } from "@/lib/supabase";
 import { criarOrdemServico } from "@/services/ordemServicoService";
+import {
+  comporAlocacaoCliente,
+  comporAlocacaoPrestador,
+  calcularKmExcedenteClienteQtd,
+  calcularKmExcedentePrestadorQtd,
+  selecionarRepasseAlocacao,
+  resolverIdentificadorConexao,
+  type IdentificadorConexao,
+  type PagamentoPrestadorLike,
+} from "./composicaoFinanceiraCanonica";
 
 export type SituacaoSemafaro = "verde" | "amarelo" | "vermelho";
 
@@ -21,6 +31,13 @@ export interface CentralItemFinanceiro {
   alocacaoId: string;
   osId: string | null;
   osNumero: string;
+  /** Código Conexão da alocação (ex.: ALOC-20261214-0002). */
+  codigoAlocacao: string;
+  /** Identificador operacional resolvido (OS oficial ou ALOC). */
+  identificadorConexao: IdentificadorConexao;
+  /** Sinaliza composição legada ambígua normalizada na leitura. */
+  composicaoDivergente: boolean;
+  composicaoDivergenciaMotivos: string[];
   romaneio: string | null;
   romaneioOC: string | null;
   data: string;
@@ -265,15 +282,17 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
     }
   }
 
-  // 5. pagamentos_prestadores por os_id (UUID)
-  let pagtoMap = new Map<string, any>();
-  if (osIdSet.size) {
+  // 5. pagamentos_prestadores — vínculo ESTRITO por alocação (os_id = alocação.id)
+  //    ou, na ausência, pela OS. Nunca soma linhas nem cruza romaneio/datas.
+  let pagamentosLista: PagamentoPrestadorLike[] = [];
+  const alvoPagamento = Array.from(new Set([...alocacaoIds, ...osIds]));
+  if (alvoPagamento.length) {
     const { data: pagtos, error: pagtoErr } = await supabase
       .from("pagamentos_prestadores")
-      .select("id, os_id, status, status_pagamento, valor_liquido")
-      .in("os_id", Array.from(osIdSet));
+      .select("id, os_id, status, status_pagamento, valor_liquido, updated_at")
+      .in("os_id", alvoPagamento);
     if (!pagtoErr) {
-      pagtoMap = new Map((pagtos || []).map((p: any) => [p.os_id, p]));
+      pagamentosLista = (pagtos || []) as PagamentoPrestadorLike[];
     }
   }
 
@@ -341,49 +360,46 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
     const prestadorNome = a.prestadores?.nome_completo || "NÃO INFORMADO";
     const osId = (a.ordem_servico_id as string) || null;
 
-    // KM excedente — duas pernas (mesma lógica da Escala; A31-J1.6):
-    //   CLIENTE: franquia/preço de metadata.faturamento.
-    //   PRESTADOR: franquia/preço de metadata.repasse (fallback para faturamento).
-    //   Não assume que as duas franquias/preços são iguais.
+    // Composição canônica (centavos inteiros) — fonte única para Cliente e Prestador.
+    const compCliente = comporAlocacaoCliente(a);
+    const compPrestador = comporAlocacaoPrestador(a);
     const kmRealizados = num(a.km_realizados) || num(a.km_rodados);
-    const franquiaKm = num(a.metadata?.faturamento?.franquia_km);
-    const kmExcedente = franquiaKm > 0 ? Math.max(kmRealizados - franquiaKm, 0) : 0;
-    const valorKmExcedente = num(a.metadata?.faturamento?.valor_km_excedente);
-    const valorKmExcedenteCliente = kmExcedente * valorKmExcedente;
-    const franquiaKmPrestador = num(a.metadata?.repasse?.franquia_km_prestador ?? a.metadata?.faturamento?.franquia_km);
-    const kmExcedentePrestador = franquiaKmPrestador > 0 ? Math.max(kmRealizados - franquiaKmPrestador, 0) : 0;
-    const valorKmExcedentePrestador = num(a.metadata?.repasse?.valor_km_prestador);
-    const kmExcedentePrestadorValor = kmExcedentePrestador * valorKmExcedentePrestador;
+    const kmExcedenteQtdCliente = calcularKmExcedenteClienteQtd(a);
+    const kmExcedenteQtdPrestador = calcularKmExcedentePrestadorQtd(a);
 
     // Cliente (perna receita)
-    const valorClienteBase = num(a.valor_frete) + num(a.reversa_valor_cliente);
-    const pedagioCliente = num(a.pedagio_cobrar_excedente) ? num(a.valor_pedagio) : 0;
-    const ajudanteCliente = num(a.valor_ajudante);
-    const diariasCliente = num(a.diarias_adicionais) * num(a.valor_diaria);
-    const saidasCliente = num(a.valor_segunda_saida) + num(a.valor_terceira_saida) + num(a.valor_saida_adicional);
-    const outrosCliente = num(a.valor_adicional);
-    const adicionaisCliente = pedagioCliente + ajudanteCliente + diariasCliente + saidasCliente + outrosCliente;
-    const descontosCliente = num(a.valor_desconto);
-    const valorClienteTotal = valorClienteBase + adicionaisCliente + valorKmExcedenteCliente - descontosCliente;
+    const valorClienteBase = compCliente.freteBase;
+    const pedagioCliente = compCliente.pedagio;
+    const ajudanteCliente = compCliente.ajudante;
+    const diariasCliente = compCliente.diaria;
+    const saidasCliente = compCliente.saidasAdicionais;
+    const outrosCliente = compCliente.outrosAdicionais;
+    const valorKmExcedenteCliente = compCliente.kmExcedente;
+    const adicionaisCliente =
+      pedagioCliente + ajudanteCliente + diariasCliente + saidasCliente + outrosCliente;
+    const descontosCliente = compCliente.descontos;
+    const valorClienteTotal = compCliente.total;
 
     // Prestador (perna custo)
-    const valorPrestadorBase = num(a.valor_repasse) + num(a.reversa_valor_prestador);
+    const valorPrestadorBase = compPrestador.freteBase;
     const pedagioPrestador = num(a.valor_pedagio);
     const combustivelPrestador = num(a.valor_combustivel);
-    const ajudantePrestador = num(a.valor_ajudante);
-    const diariasPrestador = num(a.diarias_adicionais) * num(a.valor_diaria);
-    const saidasPrestador = num(a.valor_segunda_saida) + num(a.valor_terceira_saida) + num(a.valor_saida_adicional);
+    const ajudantePrestador = compPrestador.ajudante;
+    const diariasPrestador = compPrestador.diaria;
+    const saidasPrestador = compPrestador.saidasAdicionais;
     const reembolsoOutrosPrestador = num(a.valor_reembolso_outros);
-    // A31-J1.9 — pernas separadas sem duplicidade: "outros cobrados" (cliente) usa
-    // valor_adicional; "outros reembolsos" (prestador) usa valor_reembolso_outros.
-    // valor_adicional NÃO alimenta a perna prestador (elimina a duplicidade 66,43 +
-    // 66,43 quando o pedágio era lançado também em "Outros adicionais").
-    const outrosPrestador = 0;
+    const outrosPrestador = Math.max(
+      0,
+      Math.round(
+        (compPrestador.outrosAdicionais - combustivelPrestador - reembolsoOutrosPrestador) * 100
+      ) / 100
+    );
     const adicionaisPrestador =
-      pedagioPrestador + combustivelPrestador + ajudantePrestador +
-      diariasPrestador + saidasPrestador + reembolsoOutrosPrestador + outrosPrestador;
-    const descontosPrestador = num(a.valor_desconto_prestador);
-    const valorPrestadorTotal = valorPrestadorBase + adicionaisPrestador + kmExcedentePrestadorValor - descontosPrestador;
+      compPrestador.pedagio + ajudantePrestador +
+      diariasPrestador + saidasPrestador + compPrestador.outrosAdicionais;
+    const descontosPrestador = compPrestador.descontos;
+    const valorKmExcedentePrestador = compPrestador.kmExcedente;
+    const valorPrestadorTotal = compPrestador.total;
 
     const podRaw = podMap.get(a.id) || null;
     const pod = podRaw
@@ -404,8 +420,19 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
 
     const receber = osId ? (receberMap.get(osId) || null) : null;
     const pagar = osId ? (pagarMap.get(osId) || null) : null;
-    const pagto = osId ? (pagtoMap.get(osId) || null) : null;
+    const pagto = selecionarRepasseAlocacao(pagamentosLista, a.id, osId);
     const comp = osId ? (compMap.get(osId) || null) : null;
+
+    const codigoAlocacao = (a.codigo_alocacao as string) || "";
+    const identificadorConexao = resolverIdentificadorConexao({
+      numeroOs: os.numero || "",
+      codigoAlocacao,
+    });
+    const composicaoDivergente = compCliente.divergente || compPrestador.divergente;
+    const composicaoDivergenciaMotivos = [
+      ...compCliente.motivosDivergencia,
+      ...compPrestador.motivosDivergencia,
+    ];
 
     const romaneio = os.romaneio || a.metadata?.numeroOC || a.metadata?.app_motorista?.romaneio || null;
     const faturamento = osId ? (faturamentoMap.get(osId) || { status: "nao_faturado" as const, numero: null, faturaId: null }) : { status: "nao_faturado" as const, numero: null, faturaId: null };
@@ -426,6 +453,10 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
       alocacaoId: a.id,
       osId,
       osNumero: os.numero || "",
+      codigoAlocacao,
+      identificadorConexao,
+      composicaoDivergente,
+      composicaoDivergenciaMotivos,
       romaneio: romaneio,
       romaneioOC: romaneio,
       data: a.data_escala || "",
@@ -450,15 +481,15 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
       valorPrestadorTotal,
       detalhe: {
         kmRealizados,
-        kmExcedenteCliente: kmExcedente,
+        kmExcedenteCliente: kmExcedenteQtdCliente,
         valorKmExcedenteCliente: valorKmExcedenteCliente,
         pedagioCliente,
         ajudanteCliente,
         diariasCliente,
         saidasCliente,
         outrosCliente,
-        kmExcedentePrestador: kmExcedente,
-        valorKmExcedentePrestador: kmExcedentePrestadorValor,
+        kmExcedentePrestador: kmExcedenteQtdPrestador,
+        valorKmExcedentePrestador: valorKmExcedentePrestador,
         pedagioPrestador,
         combustivelPrestador,
         ajudantePrestador,
@@ -485,6 +516,9 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
   if (q) {
     resultado = resultado.filter((i) =>
       i.osNumero.toLowerCase().includes(q) ||
+      i.codigoAlocacao.toLowerCase().includes(q) ||
+      i.identificadorConexao.principal.toLowerCase().includes(q) ||
+      (i.identificadorConexao.secundario || "").toLowerCase().includes(q) ||
       (i.romaneioOC || "").toLowerCase().includes(q) ||
       i.clienteNome.toLowerCase().includes(q) ||
       i.prestadorNome.toLowerCase().includes(q) ||
@@ -496,7 +530,15 @@ export async function buscarCentralFinanceiro(filtros: CentralFiltros = {}): Pro
     );
   }
   if (filtros.cliente) resultado = resultado.filter((i) => i.clienteNome.toLowerCase().includes(filtros.cliente!.toLowerCase()));
-  if (filtros.os) resultado = resultado.filter((i) => i.osNumero.toLowerCase().includes(filtros.os!.toLowerCase()));
+  if (filtros.os) {
+    const alvo = filtros.os.toLowerCase();
+    resultado = resultado.filter((i) =>
+      i.osNumero.toLowerCase().includes(alvo) ||
+      i.codigoAlocacao.toLowerCase().includes(alvo) ||
+      i.identificadorConexao.principal.toLowerCase().includes(alvo) ||
+      (i.identificadorConexao.secundario || "").toLowerCase().includes(alvo)
+    );
+  }
   if (filtros.romaneio) resultado = resultado.filter((i) => (i.romaneioOC || "").toLowerCase().includes(filtros.romaneio!.toLowerCase()));
   if (filtros.prestador) resultado = resultado.filter((i) => i.prestadorNome.toLowerCase().includes(filtros.prestador!.toLowerCase()));
   if (filtros.placa) resultado = resultado.filter((i) => i.placa.toLowerCase().includes(filtros.placa!.toLowerCase()));

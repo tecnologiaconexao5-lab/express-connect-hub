@@ -43,6 +43,16 @@ import {
 } from "@/services/financeiro/faturaService";
 import { baixarPDFFatura, type PdfFaturaInput } from "@/utils/pdfFatura";
 import { resolverDestinatariosCliente } from "@/lib/clienteEmails";
+import {
+  decomporItemFatura,
+  paraCentavos,
+  type ComposicaoFinanceira,
+  type IdentificadorConexao,
+} from "@/services/financeiro/composicaoFinanceiraCanonica";
+import {
+  buscarComposicaoOperacaoAlocacao,
+  buscarIdentificadoresConexaoItens,
+} from "@/services/financeiro/composicaoOperacaoService";
 
 const fmtM = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const fmtData = (iso: string | null | undefined) => {
@@ -88,6 +98,32 @@ interface FaturaPanelProps {
 }
 
 function DetalheItemModal({ item, onClose }: { item: ItemSelecionadoFatura | null; onClose: () => void }) {
+  const [compOperacao, setCompOperacao] = useState<ComposicaoFinanceira | null>(null);
+  const [carregandoComp, setCarregandoComp] = useState(false);
+
+  useEffect(() => {
+    let ativo = true;
+    if (!item?.alocacaoId) {
+      setCompOperacao(null);
+      setCarregandoComp(false);
+      return;
+    }
+    setCompOperacao(null);
+    setCarregandoComp(true);
+    buscarComposicaoOperacaoAlocacao(item.alocacaoId)
+      .then((res) => {
+        if (!ativo) return;
+        setCompOperacao(res?.cliente || null);
+        setCarregandoComp(false);
+      })
+      .catch(() => {
+        if (!ativo) return;
+        setCompOperacao(null);
+        setCarregandoComp(false);
+      });
+    return () => { ativo = false; };
+  }, [item]);
+
   if (!item) return null;
   const Linha = ({ label, valor }: { label: string; valor: React.ReactNode }) => (
     <div className="flex items-center justify-between gap-2 text-xs">
@@ -95,29 +131,77 @@ function DetalheItemModal({ item, onClose }: { item: ItemSelecionadoFatura | nul
       <span className="font-semibold text-slate-800">{valor}</span>
     </div>
   );
+
+  const decompItem = decomporItemFatura({
+    valorBase: item.valorBase,
+    valorAdicionais: item.valorAdicionais,
+    valorDescontos: item.valorDescontos,
+    valorTotal: item.valorTotal,
+    kmExcedente: item.kmExcedente,
+    pedagioCliente: item.pedagioCliente,
+    ajudanteCliente: item.ajudanteCliente,
+    diariaCliente: item.diariaCliente,
+    saidasAdicionaisCliente: item.saidasAdicionaisCliente,
+  });
+  const usandoOperacao = !!compOperacao;
+  const exibicao = compOperacao || decompItem;
+  const divergenteOperacao =
+    usandoOperacao && paraCentavos(compOperacao!.total) !== paraCentavos(item.valorTotal);
+
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="sm:max-w-md">
-        <DialogHeader>
+        <DialogHeader className="pr-10">
           <DialogTitle className="text-sm font-bold">Detalhe do valor faturado</DialogTitle>
           <DialogDescription className="text-[11px]">
             {item.osNumero || item.descricao || "Serviço"} {item.romaneio ? `· Romaneio ${item.romaneio}` : ""}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-2">
-          <Linha label="Frete / Base" valor={fmtM(item.valorBase)} />
-          <Linha label="KM excedente" valor={fmtM(item.kmExcedente)} />
-          <Linha label="Pedágio" valor={fmtM(item.pedagioCliente)} />
-          <Linha label="Ajudante" valor={fmtM(item.ajudanteCliente)} />
-          <Linha label="Diária" valor={fmtM(item.diariaCliente)} />
-          <Linha label="Saídas adicionais" valor={fmtM(item.saidasAdicionaisCliente)} />
-          <Linha label="Outros adicionais" valor={fmtM(item.valorAdicionais)} />
-          <Linha label="Descontos" valor={<span className="text-red-600">- {fmtM(item.valorDescontos)}</span>} />
+          {divergenteOperacao && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+              <p className="font-bold">Divergência para conferência</p>
+              <p>
+                Item faturado: {fmtM(item.valorTotal)} · Composição da operação: {fmtM(compOperacao!.total)}.
+                Valores normalizados pela fonte operacional.
+              </p>
+            </div>
+          )}
+          <Linha label="Frete / Base" valor={fmtM(exibicao.freteBase)} />
+          <Linha label="KM excedente" valor={fmtM(exibicao.kmExcedente)} />
+          <Linha label="Pedágio" valor={fmtM(exibicao.pedagio)} />
+          <Linha label="Ajudante" valor={fmtM(exibicao.ajudante)} />
+          <Linha label="Diária" valor={fmtM(exibicao.diaria)} />
+          <Linha label="Saídas adicionais" valor={fmtM(exibicao.saidasAdicionais)} />
+          <Linha label="Outros adicionais" valor={fmtM(exibicao.outrosAdicionais)} />
+          <Linha label="Descontos" valor={<span className="text-red-600">- {fmtM(exibicao.descontos)}</span>} />
           <Separator />
           <div className="flex items-center justify-between gap-2 text-sm">
-            <span className="font-bold text-slate-700">Total</span>
-            <span className="font-extrabold text-blue-600">{fmtM(item.valorTotal)}</span>
+            <span className="font-bold text-slate-700">
+              {usandoOperacao ? "Total da operação" : "Total"}
+            </span>
+            <span className="font-extrabold text-blue-600">{fmtM(exibicao.total)}</span>
           </div>
+          {divergenteOperacao && (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700">
+              <span>Total gravado no item</span>
+              <span className="font-semibold">{fmtM(item.valorTotal)}</span>
+            </div>
+          )}
+          {divergenteOperacao && (
+            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+              <span>Soma das rubricas da operação</span>
+              <span className="font-semibold">{fmtM(exibicao.somaRubricas)}</span>
+            </div>
+          )}
+          {decompItem.divergente && !usandoOperacao && (
+            <p className="text-[10px] text-amber-700">
+              Composição divergente: {decompItem.motivosDivergencia.join(" · ")}
+            </p>
+          )}
+          {carregandoComp && (
+            <p className="text-[10px] text-slate-400">Conferindo composição da operação...</p>
+          )}
           <p className="text-[10px] text-slate-400 pt-1">
             Valor cobrado do cliente (não inclui custo do prestador).
           </p>
@@ -156,6 +240,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   // TMS-FAT-URG-02 — transição de validação/aprovação (pré-emissão)
   const [processandoStatus, setProcessandoStatus] = useState(false);
   const [itemDetalhe, setItemDetalhe] = useState<ItemSelecionadoFatura | null>(null);
+  const [identificadoresItens, setIdentificadoresItens] = useState<Record<string, IdentificadorConexao>>({});
   const [msgPosEmissao, setMsgPosEmissao] = useState<string | null>(null);
   const navigate = useNavigate();
   // TMS-FIN-PROG-05D.1 — dados do documento apos a emissao oficial (Nº Conexao,
@@ -202,6 +287,22 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   useEffect(() => {
     carregarEmpresa();
   }, [carregarEmpresa]);
+
+  // Identificador Conexão (OS oficial ou ALOC) por item da fatura.
+  useEffect(() => {
+    let ativo = true;
+    const itensAtuais = fatura?.itens || [];
+    if (!itensAtuais.length) {
+      setIdentificadoresItens({});
+      return;
+    }
+    buscarIdentificadoresConexaoItens(
+      itensAtuais.map((i) => ({ id: i.id, os_id: i.os_id, alocacao_id: i.alocacao_id }))
+    )
+      .then((mapa) => { if (ativo) setIdentificadoresItens(mapa); })
+      .catch(() => { if (ativo) setIdentificadoresItens({}); });
+    return () => { ativo = false; };
+  }, [fatura?.itens]);
 
   // Checagem de duplicidade do número (debounce)
   useEffect(() => {
@@ -533,27 +634,30 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-4xl max-h-[92vh] overflow-y-auto">
-          <DialogHeader>
-            <div className="flex items-center gap-2">
-              <div className="w-9 h-9 rounded-xl bg-[#F97316]/10 flex items-center justify-center">
+          <DialogHeader className="pr-10">
+            <div className="flex items-start gap-2">
+              <div className="w-9 h-9 rounded-xl bg-[#F97316]/10 flex items-center justify-center shrink-0">
                 <Receipt className="w-4 h-4 text-[#F97316]" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <DialogTitle className="text-sm font-bold">
                   Fatura — {fatura?.numero && fatura.numero !== "Rascunho" ? fatura.numero : "Rascunho"}
                 </DialogTitle>
-                <DialogDescription className="text-[11px]">
-                  {clienteNome || "Sem cliente vinculado"} · {fatura ? `${fatura.itens.length} serviço(s)` : "carregando..."} ·{" "}
+                <DialogDescription className="text-[11px] break-words">
+                  {clienteNome || "Sem cliente vinculado"} · {fatura ? `${fatura.itens.length} serviço(s)` : "carregando..."}
                   {(destinatariosFatura.para.length > 0 || destinatariosFatura.cc.length > 0) && (
-                    <span className="text-[11px] text-slate-500">
-                      Para: {destinatariosFatura.para.join(", ") || "—"}
-                      {destinatariosFatura.cc.length > 0 ? ` · CC: ${destinatariosFatura.cc.join(", ")}` : ""}
-                    </span>
+                    <>
+                      {" · "}
+                      <span className="text-[11px] text-slate-500">
+                        Para: {destinatariosFatura.para.join(", ") || "—"}
+                        {destinatariosFatura.cc.length > 0 ? ` · CC: ${destinatariosFatura.cc.join(", ")}` : ""}
+                      </span>
+                    </>
                   )}
-                  {fatura ? fmtM(total) : ""}
+                  {fatura ? <>{" · "}<span className="font-semibold text-slate-600">{fmtM(total)}</span></> : ""}
                 </DialogDescription>
               </div>
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex items-center gap-2 shrink-0">
                 {fatura && (
                   <Badge variant="outline" className={
                     emitida ? "bg-emerald-50 text-emerald-700 border-emerald-200"
@@ -714,7 +818,7 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                     <thead>
                       <tr className="bg-slate-50 text-left">
                         <th className="p-2 font-semibold text-slate-600">Data</th>
-                        <th className="p-2 font-semibold text-slate-600">OS Interna</th>
+                        <th className="p-2 font-semibold text-slate-600" title="OS Interna oficial ou código ALOC da alocação">OS Conexão</th>
                         <th className="p-2 font-semibold text-slate-600">Romaneio/OC</th>
                         <th className="p-2 font-semibold text-slate-600">Descrição</th>
                         <th className="p-2 font-semibold text-slate-600 text-right">Valor</th>
@@ -725,7 +829,24 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                       {(fatura.itens || []).map((item) => (
                         <tr key={item.id} className="border-t">
                           <td className="p-2 whitespace-nowrap">{fmtData(item.data_servico)}</td>
-                          <td className="p-2">{item.os_id?.slice(0, 8) || "—"}</td>
+                          <td className="p-2">
+                            {identificadoresItens[item.id]?.temIdentificador ? (
+                              <div className="flex flex-col gap-0.5">
+                                <span className="font-semibold text-slate-700 font-mono">
+                                  {identificadoresItens[item.id].principal}
+                                </span>
+                                {identificadoresItens[item.id].secundario && (
+                                  <span className="text-[9px] text-slate-400 font-mono">
+                                    {identificadoresItens[item.id].secundario}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400 font-mono">
+                                {item.os_id?.slice(0, 8) || "—"}
+                              </span>
+                            )}
+                          </td>
                           <td className="p-2">
                             {item.romaneio ? <span className="font-semibold text-indigo-600">{item.romaneio}</span> : <span className="text-slate-400">—</span>}
                           </td>

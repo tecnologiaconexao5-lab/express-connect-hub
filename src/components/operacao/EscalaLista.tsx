@@ -2179,7 +2179,11 @@ export default function EscalaLista() {
       valor_pedagio: financeiro.pedagio || 0,
       valor_combustivel: financeiro.combustivel || 0,
       valor_ajudante: (financeiro.ajudantes || 0) * (financeiro.valorAjudante || 0),
-      valor_adicional: totals.prestador.adicionais,
+      // AUDITORIA FINANCEIRA — valor_adicional é o "outros adicionais" do CLIENTE.
+      // O ajuste positivo do cliente já é embutido em valor_frete (dividirDescontosEscala);
+      // adicionais do prestador (ex.: KM) já ficam em valor_repasse/metadata.repasse e
+      // NÃO podem ser copiados para valor_adicional (duplicava o total do cliente).
+      valor_adicional: 0,
       // A31-J1.12 — contrato oficial: desconto cliente em valor_desconto; desconto
       // prestador em valor_desconto_prestador (ajuste cliente negativo = desconto cliente).
       ...(() => {
