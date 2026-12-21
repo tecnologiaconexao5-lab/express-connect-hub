@@ -277,13 +277,60 @@ export async function listarFaturas(params: { cliente_id?: string; status?: stri
   }
 }
 
-/** Busca fatura por id com seus itens. */
+/** Hash determinístico para número estável de pré-fatura (sem consumir sequência oficial). */
+function hashPreFatura(texto: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < texto.length; i++) {
+    h ^= texto.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return String(Math.abs(h) % 1000000).padStart(6, "0");
+}
+
+/**
+ * Número estável de pré-fatura (PF-AAAA-NNNNNN). Prioriza metadata.numeroPreFatura
+ * e, quando informado, metadata.numeroCliente; senão deriva deterministicamente do
+ * UUID da fatura (sem consumir f_gerar_numero_fatura/FAT oficial).
+ */
+export function gerarNumeroPreFaturaFatura(
+  fatura: Pick<Fatura, "id" | "data_emissao" | "criado_em" | "metadata">
+): string {
+  const meta = (fatura.metadata && typeof fatura.metadata === "object" ? fatura.metadata : {}) as Record<string, unknown>;
+  const salvo = meta.numeroPreFatura ?? meta.numeroCliente;
+  if (salvo !== undefined && salvo !== null && String(salvo).trim()) return String(salvo).trim();
+  const anoBase = String(fatura.data_emissao || fatura.criado_em || "").slice(0, 4);
+  const ano = /^\d{4}$/.test(anoBase) ? anoBase : String(new Date().getFullYear());
+  const hex = String(fatura.id || "").replace(/[^0-9a-f]/gi, "");
+  const seq = hex ? String(parseInt(hex.slice(0, 8), 16) % 1000000).padStart(6, "0") : hashPreFatura(String(fatura.id || ""));
+  return `PF-${ano}-${seq}`;
+}
+
+/** Busca fatura por id com seus itens. Persiste numeroPreFatura estável ao abrir fatura válida. */
 export async function buscarFaturaComItens(faturaId: string): Promise<FaturaComItens | null> {
   try {
     const { data, error } = await supabase.from("faturas").select("*").eq("id", faturaId).single();
     if (error || !data) return null;
     const itens = await listarItensFatura(faturaId);
-    return { ...mapFatura(data), itens };
+    const fatura: FaturaComItens = { ...mapFatura(data), itens };
+    if (
+      !fatura.numero &&
+      fatura.itens.length > 0 &&
+      Math.round((Number(fatura.valor_total) || 0) * 100) > 0
+    ) {
+      const metaAtual = (fatura.metadata && typeof fatura.metadata === "object" ? fatura.metadata : {}) as Record<string, unknown>;
+      const temPre = metaAtual.numeroPreFatura ?? metaAtual.numeroCliente;
+      if (temPre === undefined || temPre === null || !String(temPre).trim()) {
+        const pf = gerarNumeroPreFaturaFatura(fatura);
+        const novaMeta = { ...metaAtual, numeroPreFatura: pf };
+        try {
+          await supabase.from("faturas").update({ metadata: novaMeta }).eq("id", fatura.id);
+        } catch {
+          // best-effort: o PDF continua calculando o mesmo PF de forma determinística
+        }
+        fatura.metadata = novaMeta;
+      }
+    }
+    return fatura;
   } catch {
     return null;
   }
@@ -991,6 +1038,7 @@ export function montarPreviaFatura(
   dadosCliente: DadosClienteFatura | null
 ): {
   numero: string;
+  numeroPreFatura: string;
   descricao: string;
   cliente: string;
   data: string;
@@ -1022,7 +1070,9 @@ export function montarPreviaFatura(
     const numeroOS = extrairNumeroOSItem(i);
     const servicoTrajeto = extrairTrajetoItem(i);
     return {
-      data: i.data_servico || fatura.data_emissao,
+      // Data real do serviço (quando ausente, o enriquecimento usa data_escala/OS;
+      // nunca preencher com "hoje").
+      data: i.data_servico || "",
       os: numeroOS || "—",
       romaneio: i.romaneio || "",
       descricao: i.descricao || "",
@@ -1049,6 +1099,7 @@ export function montarPreviaFatura(
     : "";
   return {
     numero: fatura.numero || numeroManual || "Rascunho",
+    numeroPreFatura: gerarNumeroPreFaturaFatura(fatura),
     descricao: fatura.descricao || "",
     cliente: dadosCliente?.razaoSocial || dadosCliente?.nomeFantasia || "",
     data: fatura.data_emissao,
@@ -1101,10 +1152,11 @@ function acharSeparadorTrajeto(texto: string): number {
 /** Traduz o status interno para a linguagem comercial do documento do cliente. */
 function mapStatusComercialFatura(status: string): string {
   switch (status) {
-    case "rascunho": return "Rascunho";
+    case "rascunho": return "Aguardando aprovação";
     case "aguardando_aprovacao": return "Aguardando aprovação";
-    case "aprovada": return "Aprovada";
+    case "aprovada": return "Aguardando aprovação";
     case "emitida": return "Emitida";
+    case "paga": return "Paga";
     case "cancelada": return "Cancelada";
     default: return "";
   }
@@ -1444,6 +1496,7 @@ export async function cancelarFaturaManualEmitida(faturaId: string, motivo?: str
     modelo: fatura.modelo || "conexao_express",
     ...(estiloPdf ? { estiloPdf } : {}),
     numero: previa.numero,
+    numeroPreFatura: previa.numeroPreFatura,
     numeroCliente: fatura.numero_cliente ?? null,
     descricao: previa.descricao || "",
     cliente: previa.cliente,

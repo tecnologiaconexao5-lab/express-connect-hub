@@ -126,7 +126,7 @@ export async function enriquecerPdfFaturaInput(input: PdfFaturaInput): Promise<P
   );
   const ordens = await selectSeguro(
     "ordens_servico",
-    "id, numero, romaneio, prestador_id, cliente_id",
+    "id, numero, romaneio, prestador_id, cliente_id, tipo_veiculo, data",
     osIds.length ? { coluna: "id", valores: osIds } : undefined
   );
   const osMap = new Map<string, Record<string, unknown>>();
@@ -157,6 +157,11 @@ export async function enriquecerPdfFaturaInput(input: PdfFaturaInput): Promise<P
     "id, ordem_servico_id, numero, status",
     osIds.length ? { coluna: "ordem_servico_id", valores: osIds } : undefined
   );
+  const ctes = await selectSeguro(
+    "fiscal_ctes",
+    "id, ordem_servico_id, numero, status",
+    osIds.length ? { coluna: "ordem_servico_id", valores: osIds } : undefined
+  );
   const documentosFiscaisPorOs = new Map<string, string[]>();
   const pushDoc = (osId: string, texto: string) => {
     if (!osId || !texto) return;
@@ -180,6 +185,12 @@ export async function enriquecerPdfFaturaInput(input: PdfFaturaInput): Promise<P
     if (["cancelada", "cancelado", "erro_emissao"].includes(status)) continue;
     const numero = txt(n.numero);
     if (numero) pushDoc(txt(n.ordem_servico_id), `NFS-e ${numero}`);
+  }
+  for (const cte of ctes) {
+    const status = txt(cte.status).toLowerCase();
+    if (["cancelada", "cancelado", "erro_emissao"].includes(status)) continue;
+    const numero = txt(cte.numero);
+    if (numero) pushDoc(txt(cte.ordem_servico_id), `CT-e ${numero}`);
   }
 
   const entregasPorAloc = await selectSeguro(
@@ -218,7 +229,7 @@ export async function enriquecerPdfFaturaInput(input: PdfFaturaInput): Promise<P
     const os = osId ? osMap.get(osId) : undefined;
     const prestadorId = txt(aloc?.prestador_id) || txt(os?.prestador_id) || txt(item.prestadorId) || null;
     const prestadorNome = (prestadorId && prestadorMap.get(prestadorId)) || txt(item.prestadorNome) || null;
-    const modal = item.modal || formatarModalFatura(txt(aloc?.tipo_veiculo)) || "—";
+    const modal = item.modal || formatarModalFatura(txt(aloc?.tipo_veiculo) || txt(os?.tipo_veiculo)) || "—";
     const paradasQtd = alocId
       ? (paradasCount.get(alocId) ?? (Number(aloc?.total_paradas) > 0 ? Number(aloc?.total_paradas) : null))
       : (item.paradasQtd ?? null);
@@ -293,8 +304,14 @@ export async function enriquecerPdfFaturaInput(input: PdfFaturaInput): Promise<P
       ? docs.join(" · ")
       : (item.documentoFiscal || item.cte || item.nfse || "—");
 
+    const dataReal =
+      txt(item.data) ||
+      txt(aloc?.data_escala).slice(0, 10) ||
+      txt(os?.data).slice(0, 10);
+
     return {
       ...item,
+      data: dataReal,
       alocacaoId: alocId || null,
       osId: osId || null,
       prestadorId,

@@ -482,6 +482,9 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   const descontos = useMemo(() => (fatura?.itens || []).reduce((s, i) => s + i.valor_descontos, 0), [fatura]);
   const total = fatura?.valor_total ?? subtotal;
   const podeEmitir = !!fatura && fatura.itens.length > 0 && Math.round((Number(total) || 0) * 100) > 0;
+  const faturaVaziaPdf = !fatura || fatura.itens.length === 0 || Math.round((Number(total) || 0) * 100) <= 0;
+  const avisoFaturaVaziaPdf =
+    "Fatura sem itens (R$ 0,00) — adicione serviços ou cancele este registro antes de gerar o PDF.";
   const totaisCentavos = useMemo(() => {
     const lista = fatura?.itens || [];
     const base = lista.reduce((s, i) => s + paraCentavos(i.valor_base || 0), 0);
@@ -726,9 +729,21 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
   }, [fatura, dadosEmpresa, dadosCliente, modelo, descricao, dataEmissao, vencimento, contaBancariaId, estiloPdf]);
 
   const handleBaixarPDF = async () => {
+    if (faturaVaziaPdf) {
+      setErro(avisoFaturaVaziaPdf);
+      return;
+    }
     const pdf = await montarPdfInput();
     if (!pdf) return;
-    await baixarPDFFatura(pdf);
+    if (!pdf.itens || pdf.itens.length === 0 || Math.round((Number(pdf.total) || 0) * 100) <= 0) {
+      setErro(avisoFaturaVaziaPdf);
+      return;
+    }
+    try {
+      await baixarPDFFatura(pdf);
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "Não foi possível gerar o PDF.");
+    }
   };
 
   const emitida = fatura?.status === "emitida";
@@ -856,7 +871,14 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                 <Button size="sm" className="bg-[#F97316] hover:bg-[#EA580C]" onClick={() => { onOpenChange(false); navigate("/financeiro?tab=receber"); }}>
                   <ExternalLink className="w-3.5 h-3.5 mr-1" /> Ver em Contas a Receber
                 </Button>
-                <Button size="sm" onClick={handleBaixarPDF}><Printer className="w-3.5 h-3.5 mr-1" /> Baixar PDF</Button>
+                <Button
+                  size="sm"
+                  onClick={handleBaixarPDF}
+                  disabled={faturaVaziaPdf}
+                  title={faturaVaziaPdf ? avisoFaturaVaziaPdf : "Baixar PDF da fatura"}
+                >
+                  <Printer className="w-3.5 h-3.5 mr-1" /> Baixar PDF
+                </Button>
                 <Button size="sm" variant="outline" onClick={() => onOpenChange(false)}>Voltar para Central</Button>
               </div>
             </div>
@@ -1086,6 +1108,12 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                 <div className="flex justify-between text-sm"><span className="font-bold text-slate-700">TOTAL</span><span className="font-extrabold text-orange-600 tabular-nums">{fmtM(total)}</span></div>
               </div>
 
+              {faturaVaziaPdf && (
+                <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800">
+                  {avisoFaturaVaziaPdf}
+                </p>
+              )}
+
               {/* Ações */}
               <div className="flex items-center justify-end gap-2 flex-wrap border-t pt-4">
                 {/* MICRO-EDICAO-FATURA — salvar em modo edição fora de rascunho (ex.: fatura emitida) */}
@@ -1101,7 +1129,13 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                       {salvando ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : <FileText className="w-3.5 h-3.5 mr-1" />}
                       Salvar Rascunho
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setMostrarPrevia(true)} disabled={processandoStatus}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setMostrarPrevia(true)}
+                      disabled={processandoStatus || faturaVaziaPdf}
+                      title={faturaVaziaPdf ? avisoFaturaVaziaPdf : "Visualizar prévia da fatura"}
+                    >
                       <Eye className="w-3.5 h-3.5 mr-1" /> Visualizar Prévia
                     </Button>
                     <Button
@@ -1118,7 +1152,13 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                 )}
                 {aguardandoValidacao && (
                   <>
-                    <Button variant="outline" size="sm" onClick={() => setMostrarPrevia(true)} disabled={processandoStatus}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setMostrarPrevia(true)}
+                      disabled={processandoStatus || faturaVaziaPdf}
+                      title={faturaVaziaPdf ? avisoFaturaVaziaPdf : "Visualizar prévia da fatura"}
+                    >
                       <Eye className="w-3.5 h-3.5 mr-1" /> Visualizar Prévia
                     </Button>
                     <Button variant="outline" size="sm" onClick={handleDevolver} disabled={processandoStatus}>
@@ -1132,7 +1172,13 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                 )}
                 {aprovada && (
                   <>
-                    <Button variant="outline" size="sm" onClick={() => setMostrarPrevia(true)} disabled={emitindo}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setMostrarPrevia(true)}
+                      disabled={emitindo || faturaVaziaPdf}
+                      title={faturaVaziaPdf ? avisoFaturaVaziaPdf : "Visualizar prévia da fatura"}
+                    >
                       <Eye className="w-3.5 h-3.5 mr-1" /> Visualizar Prévia
                     </Button>
                     <Button
@@ -1154,7 +1200,14 @@ export function FaturaPanel({ open, onOpenChange, itens, clienteNome, onEmitida,
                 )}
                 {emitida && (
                   <>
-                    <Button size="sm" onClick={handleBaixarPDF}><Printer className="w-3.5 h-3.5 mr-1" /> Baixar PDF</Button>
+                    <Button
+                      size="sm"
+                      onClick={handleBaixarPDF}
+                      disabled={faturaVaziaPdf}
+                      title={faturaVaziaPdf ? avisoFaturaVaziaPdf : "Baixar PDF da fatura"}
+                    >
+                      <Printer className="w-3.5 h-3.5 mr-1" /> Baixar PDF
+                    </Button>
                     <Button variant="outline" size="sm" disabled title="Integração com a Efí será habilitada em fase futura">
                       <Barcode className="w-3.5 h-3.5 mr-1" /> Gerar Boleto
                     </Button>
@@ -1383,7 +1436,10 @@ export function PreviaModal({
             <div>
               <DialogTitle className="text-sm font-bold">Prévia da Fatura</DialogTitle>
               <DialogDescription className="text-[11px]">
-                {previa.numero} · Esta prévia NÃO consome numeração definitiva.
+                {(previa.numero && previa.numero !== "Rascunho"
+                  ? `FATURA Nº ${previa.numero}`
+                  : `PRÉ-FATURA Nº ${previa.numeroPreFatura || "—"}`)}{" "}
+                · Esta prévia NÃO consome numeração definitiva.
               </DialogDescription>
               <div className="mt-1">
                 <Badge variant="outline" className="text-[9px] bg-[#F97316]/10 text-[#F97316] border-[#F97316]/20">
@@ -1404,7 +1460,21 @@ export function PreviaModal({
                   </SelectContent>
                 </Select>
               )}
-              <Button variant="outline" size="sm" className="h-8 text-[11px]" onClick={onBaixar}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-[11px]"
+                onClick={onBaixar}
+                disabled={
+                  fatura.itens.length === 0 ||
+                  Math.round((Number(fatura.valor_total) || 0) * 100) <= 0
+                }
+                title={
+                  fatura.itens.length === 0 || Math.round((Number(fatura.valor_total) || 0) * 100) <= 0
+                    ? "Fatura sem itens (R$ 0,00) — adicione serviços ou cancele este registro antes de gerar o PDF."
+                    : "Baixar PDF da fatura"
+                }
+              >
                 <Printer className="w-3.5 h-3.5 mr-1" /> Baixar PDF
               </Button>
             </div>

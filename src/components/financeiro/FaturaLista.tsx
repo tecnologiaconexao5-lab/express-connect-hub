@@ -32,7 +32,7 @@ import {
   type Fatura,
   type FaturaComItens,
 } from "@/services/financeiro/faturaService";
-import { baixarPDFFatura } from "@/utils/pdfFatura";
+import { baixarPDFFatura, MENSAGEM_FATURA_VAZIA_PDF } from "@/utils/pdfFatura";
 import { enriquecerPdfFaturaInput } from "@/services/financeiro/faturaPdfEnriquecimentoService";
 import {
   ESTILOS_PDF_FATURA,
@@ -231,6 +231,13 @@ export function FaturaLista({ ano }: { ano?: number } = {}) {
   const baixarPdf = async (f: Fatura) => {
     const detalhe = await buscarFaturaComItens(f.id);
     if (!detalhe) return;
+    if (
+      detalhe.itens.length === 0 ||
+      Math.round((Number(detalhe.valor_total) || 0) * 100) <= 0
+    ) {
+      toast.error(MENSAGEM_FATURA_VAZIA_PDF);
+      return;
+    }
     const emp = await buscarDadosEmpresaParaFatura();
     const cli = await buscarClienteParaFatura(detalhe.cliente_id || "");
     // F38-MANUAL — montador oficial aplica número manual + snapshot de conta
@@ -241,7 +248,15 @@ export function FaturaLista({ ano }: { ano?: number } = {}) {
       ...pdfBase,
       ...(detalhe.modelo === "calvo" && !estiloSalvo ? {} : { estiloPdf: estiloAplicar }),
     });
-    await baixarPDFFatura(pdf);
+    if (!pdf.itens || pdf.itens.length === 0 || Math.round((Number(pdf.total) || 0) * 100) <= 0) {
+      toast.error(MENSAGEM_FATURA_VAZIA_PDF);
+      return;
+    }
+    try {
+      await baixarPDFFatura(pdf);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível gerar o PDF.");
+    }
   };
 
   return (
@@ -420,7 +435,20 @@ export function FaturaLista({ ano }: { ano?: number } = {}) {
                         )}
                         {/* Emitida: PDF, editar metadados, cancelar */}
                         {f.status === "emitida" && (
-                          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" title="PDF" onClick={() => baixarPdf(f)}><Printer className="w-3.5 h-3.5" /></Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0"
+                            title={
+                              Math.round((Number(f.valor_total) || 0) * 100) <= 0
+                                ? MENSAGEM_FATURA_VAZIA_PDF
+                                : "PDF"
+                            }
+                            disabled={Math.round((Number(f.valor_total) || 0) * 100) <= 0}
+                            onClick={() => baixarPdf(f)}
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </Button>
                         )}
                         {f.status === "emitida" && (
                           <Button variant="ghost" size="sm" className="h-7 w-7 p-0" title="Editar fatura emitida" onClick={() => abrirEdicao(f, "editar")}><Pencil className="w-3.5 h-3.5 text-emerald-600" /></Button>
@@ -533,6 +561,8 @@ function FaturaDetalheModal({
     const d = new Date(iso.length === 10 ? iso + "T12:00:00" : iso);
     return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("pt-BR");
   };
+  const vaziaPdf =
+    fatura.itens.length === 0 || Math.round((Number(fatura.valor_total) || 0) * 100) <= 0;
   const Linha = ({ label, valor }: { label: string; valor: React.ReactNode }) => (
     <div className="flex justify-between text-xs py-0.5">
       <span className="text-slate-500">{label}</span>
@@ -547,17 +577,33 @@ function FaturaDetalheModal({
             <div className="w-9 h-9 rounded-xl bg-[#F97316]/10 flex items-center justify-center"><Receipt className="w-4 h-4 text-[#F97316]" /></div>
             <div>
               <p className="text-sm font-bold">Fatura {fatura.numero || "Rascunho"}</p>
-              <p className="text-[11px] text-muted-foreground">{fatura.itens.length} serviço(s) · {fmt(fatura.valor_total)}</p>
+              <p className="text-[11px] text-muted-foreground">{fatura.itens.length} servi��o(s) �� {fmt(fatura.valor_total)}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" className="h-8 text-[11px]" onClick={onBaixarPdf}><Printer className="w-3.5 h-3.5 mr-1" /> PDF</Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-[11px]"
+              onClick={onBaixarPdf}
+              disabled={vaziaPdf}
+              title={vaziaPdf ? MENSAGEM_FATURA_VAZIA_PDF : "Baixar PDF da fatura"}
+            >
+              <Printer className="w-3.5 h-3.5 mr-1" /> PDF
+            </Button>
             {fatura.status === "rascunho" && (
               <Button variant="outline" size="sm" className="h-8 text-[11px] text-[#F97316]" onClick={onEditar}><FileText className="w-3.5 h-3.5 mr-1" /> Continuar</Button>
             )}
             <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={onClose}><Search className="w-0 h-0" />X</Button>
           </div>
         </div>
+        {vaziaPdf && (
+          <div className="px-4 pt-3">
+            <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800">
+              {MENSAGEM_FATURA_VAZIA_PDF}
+            </p>
+          </div>
+        )}
         <div className="p-4 grid grid-cols-2 md:grid-cols-3 gap-3">
           <div className="rounded-lg border bg-slate-50/60 p-3">
             <Linha label="Status" valor={<Badge variant="outline" className={STATUS_LABEL[fatura.status]?.cls}>{STATUS_LABEL[fatura.status]?.label || fatura.status}</Badge>} />

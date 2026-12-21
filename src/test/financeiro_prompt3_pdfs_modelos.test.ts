@@ -382,8 +382,11 @@ describe("PROMPT 3 — os 3 modelos de PDF", () => {
       statusComercial: "Aguardando aprovação",
       numero: "Rascunho",
     });
-    expect(texto).toContain("FATURA Nº RASCUNHO");
+    // Prompt 6: pré-emissão nunca imprime RASCUNHO/APROVADA no documento do cliente
+    expect(texto).toContain("PRÉ-FATURA Nº");
     expect(texto).toContain("AGUARDANDO APROVAÇÃO");
+    expect(texto).not.toContain("FATURA Nº RASCUNHO");
+    expect(texto).not.toContain("APROVADA");
   });
 });
 
