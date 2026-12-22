@@ -1886,11 +1886,11 @@ const OrdensServicoLista = () => {
               <div className="md:col-span-4 grid grid-cols-2 gap-4 animate-in fade-in duration-300">
                 <div className="space-y-1.5">
                   <Label className="text-[10px] uppercase font-bold text-muted-foreground">Data Inicial</Label>
-                  <Input type="date" value={dataInicio} onChange={(e) => setDataInicio(e.target.value)} className="h-9" />
+                  <Input type="date" value={dataInicio} onChange={(e) => setDataInicio(e.target.value)} className="h-9 min-w-[140px] pr-2" />
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-[10px] uppercase font-bold text-muted-foreground">Data Final</Label>
-                  <Input type="date" value={dataFim} onChange={(e) => setDataFim(e.target.value)} className="h-9" />
+                  <Input type="date" value={dataFim} onChange={(e) => setDataFim(e.target.value)} className="h-9 min-w-[140px] pr-2" />
                 </div>
               </div>
             )}
@@ -1948,7 +1948,7 @@ const OrdensServicoLista = () => {
                     setSomenteAbertasOutrosDias(false);
                     setPage(1);
                   }}
-                  className="h-8 w-[132px] text-xs"
+                  className="h-8 w-[150px] min-w-[150px] shrink-0 pr-2 text-xs"
                 />
                 <span className="text-[10px] text-muted-foreground">até</span>
                 <Input
@@ -1961,7 +1961,7 @@ const OrdensServicoLista = () => {
                     setSomenteAbertasOutrosDias(false);
                     setPage(1);
                   }}
-                  className="h-8 w-[132px] text-xs"
+                  className="h-8 w-[150px] min-w-[150px] shrink-0 pr-2 text-xs"
                 />
               </div>
             </div>
@@ -2046,9 +2046,9 @@ const OrdensServicoLista = () => {
                   <TableHead className="text-[10px] uppercase font-bold">Tipo Veículo</TableHead>
                   <TableHead className="text-[10px] uppercase font-bold">Carga</TableHead>
                   <TableHead className="text-[10px] uppercase font-bold">Prestador / Placa</TableHead>
-                  <TableHead className="text-[10px] uppercase font-bold">Status</TableHead>
                   <TableHead className="text-[10px] uppercase font-bold">Sinc</TableHead>
                   <TableHead className="text-[10px] uppercase font-bold">Prazo</TableHead>
+                  <TableHead className="text-[10px] uppercase font-bold">Status</TableHead>
                   <TableHead className="text-right text-[10px] uppercase font-bold">Ações</TableHead>
                 </TableRow>
               </TableHeader>
@@ -2120,7 +2120,7 @@ const OrdensServicoLista = () => {
                         <div className="flex items-center gap-1.5 font-bold text-sm">
                           {comOcorrencia && <AlertTriangle className="w-3.5 h-3.5 text-orange-500" />}
                           {semPrestador && <ShieldAlert className="w-3.5 h-3.5 text-red-600 animate-pulse" />}
-                          {os.numero}
+                          <span className="whitespace-nowrap tabular-nums">{os.numero}</span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-1 text-xs text-gray-500">
                           <Calendar className="w-3 h-3" /> {safeFormatDate(os.data)}
@@ -2266,22 +2266,6 @@ const OrdensServicoLista = () => {
                          )}
                       </TableCell>
                       <TableCell>
-                        <Badge className={`${obterClasseBadgeGlobal(os.status, "preenchido")} inline-flex items-center whitespace-nowrap text-[9px] uppercase font-bold py-0.5 px-2`}>
-                          {statusAtivo && (
-                            <span
-                              className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse"
-                              aria-hidden="true"
-                            />
-                          )}
-                          {STATUS_GLOBAL_INFO[obterStatusGlobalOS(os.status)].label}
-                        </Badge>
-                        {(os.dataProgramada || os.previsaoInicio) && (
-                          <div className="mt-1 flex items-center gap-0.5 whitespace-nowrap text-[9px] font-bold uppercase text-blue-600">
-                            <Clock className="w-2.5 h-2.5" /> Agendado
-                          </div>
-                        )}
-                      </TableCell>
-                      <TableCell>
                         {os.id && syncStatusMap[os.id] ? (
                           <Badge className={`${syncStatusMap[os.id].classe} text-[8px] font-bold py-0 px-1.5`}>
                             {syncStatusMap[os.id].label}
@@ -2299,6 +2283,22 @@ const OrdensServicoLista = () => {
                             <AlertTriangle className="h-2.5 w-2.5" />
                             {atrasada ? "Atraso" : "Risco de SLA"}
                           </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge className={`${obterClasseBadgeGlobal(os.status, "preenchido")} inline-flex items-center whitespace-nowrap text-[9px] uppercase font-bold py-0.5 px-2`}>
+                          {statusAtivo && (
+                            <span
+                              className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse"
+                              aria-hidden="true"
+                            />
+                          )}
+                          {STATUS_GLOBAL_INFO[obterStatusGlobalOS(os.status)].label}
+                        </Badge>
+                        {(os.dataProgramada || os.previsaoInicio) && (
+                          <div className="mt-1 flex items-center gap-0.5 whitespace-nowrap text-[9px] font-bold uppercase text-blue-600">
+                            <Clock className="w-2.5 h-2.5" /> Agendado
+                          </div>
                         )}
                       </TableCell>
                       <TableCell className="text-right">
