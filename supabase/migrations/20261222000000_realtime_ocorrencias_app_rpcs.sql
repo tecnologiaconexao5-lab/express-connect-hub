@@ -3,8 +3,12 @@
 -- PROMPT 3 — Tempo real de "Problema na parada" / "Insucesso na devolução",
 -- auditoria, Realtime, RPCs do App e reordenação atômica de paradas.
 --
--- ⚠️ PENDENTE DE APROVAÇÃO — NÃO APLICAR automaticamente em produção.
+-- ✅ APLICADA EM PRODUÇÃO em 22/12/2026 (transação única, pg/DATABASE_URL).
 -- Arquivo idempotente (pode ser reexecutado com segurança).
+-- Revisão pré-aplicação: chave vazia/NULL nunca casa idempotency_keys;
+-- f_reordenar_paradas_app permite coleta+entrega com sequencia=1 (bloqueia
+-- duplicidade apenas em sequência > 1); bucket mantém imagens e adiciona áudio
+-- (.m4a/.aac/.mp3/.wav/.ogg/.amr/.opus/.webm/.3gpp).
 --
 -- Cobertura (comprovada no Passo 1 — READ ONLY):
 --   1. Supabase Realtime: publica `driver_incidents`, `operation_timeline_events`
@@ -83,15 +87,20 @@ BEGIN
       'audio/x-m4a',
       'audio/m4a',
       'audio/aac',
+      'audio/x-aac',
       'audio/mpeg',
       'audio/mp3',
       'audio/wav',
       'audio/x-wav',
+      'audio/wave',
       'audio/ogg',
+      'audio/x-ogg',
       'audio/amr',
+      'audio/amr-wb',
       'audio/opus',
       'audio/webm',
-      'audio/3gpp'
+      'audio/3gpp',
+      'audio/3gpp2'
     ]::text[]
     WHERE name = 'driver-evidence';
   END IF;
@@ -204,6 +213,7 @@ DECLARE
     v_tenant_id UUID;
     v_os_id TEXT;
     v_finalizada BOOLEAN;
+    v_idem_key TEXT;
 BEGIN
     v_authenticated_uid := auth.uid();
     IF v_authenticated_uid IS NULL THEN
@@ -241,18 +251,24 @@ BEGIN
     v_os_id := v_alocacao.ordem_servico_id;
     v_etapa_atual := COALESCE(v_alocacao.etapa_atual, '');
     v_ultima_idempotency := COALESCE(v_alocacao.ultima_idempotency, '');
-    v_idempotency_keys := COALESCE(v_alocacao.metadata->'app_motorista'->'idempotency_keys', '[]'::jsonb);
+    v_idem_key := NULLIF(btrim(COALESCE(p_idempotency_key, '')), '');
+    v_idempotency_keys := CASE
+      WHEN jsonb_typeof(v_alocacao.metadata->'app_motorista'->'idempotency_keys') = 'array'
+        THEN v_alocacao.metadata->'app_motorista'->'idempotency_keys'
+      ELSE '[]'::jsonb
+    END;
     v_finalizada := (v_alocacao.status = 'concluida')
       OR COALESCE((v_alocacao.metadata->'app_motorista'->>'servico_finalizado')::boolean, false);
 
     -- IDEMPOTÊNCIA (antes de cancelada/finalizada/transição): reenvio da mesma
     -- chave devolve success:true/idempotent/duplicada em vez de erro.
-    IF p_idempotency_key IS NOT NULL AND p_idempotency_key <> '' THEN
-        IF p_idempotency_key = v_ultima_idempotency
+    -- Chave vazia/NULL (ou só espaços) NUNCA casa com o histórico.
+    IF v_idem_key IS NOT NULL THEN
+        IF v_idem_key = v_ultima_idempotency
            OR EXISTS (
              SELECT 1
              FROM jsonb_array_elements_text(v_idempotency_keys) AS k(valor)
-             WHERE k.valor = p_idempotency_key
+             WHERE k.valor <> '' AND k.valor = v_idem_key
            )
         THEN
             RETURN jsonb_build_object(
@@ -340,40 +356,31 @@ BEGIN
     v_app_meta := jsonb_set(v_app_meta, '{ultima_acao}', to_jsonb(p_etapa));
     v_app_meta := jsonb_set(v_app_meta, '{atualizado_por_app}', 'true'::JSONB);
 
-    IF p_idempotency_key IS NOT NULL AND p_idempotency_key <> '' THEN
+    IF v_idem_key IS NOT NULL THEN
         -- histórico limitado (últimas 50 chaves) para idempotência de retries
         -- antigos da fila offline do App.
         IF NOT EXISTS (
           SELECT 1
-          FROM jsonb_array_elements_text(COALESCE(v_app_meta->'idempotency_keys', '[]'::jsonb)) AS k(valor)
-          WHERE k.valor = p_idempotency_key
+          FROM jsonb_array_elements_text(v_idempotency_keys) AS k(valor)
+          WHERE k.valor = v_idem_key
         ) THEN
-            v_app_meta := jsonb_set(
-                v_app_meta,
-                '{idempotency_keys}',
-                COALESCE(v_app_meta->'idempotency_keys', '[]'::jsonb) || to_jsonb(p_idempotency_key),
-                true
-            );
+            v_idempotency_keys := v_idempotency_keys || to_jsonb(v_idem_key);
         END IF;
 
-        IF jsonb_array_length(COALESCE(v_app_meta->'idempotency_keys', '[]'::jsonb)) > 50 THEN
-            v_app_meta := jsonb_set(
-                v_app_meta,
-                '{idempotency_keys}',
-                COALESCE((
-                  SELECT jsonb_agg(x.valor ORDER BY x.ord DESC)
-                  FROM (
-                    SELECT valor, ord
-                    FROM jsonb_array_elements_text(v_app_meta->'idempotency_keys') WITH ORDINALITY AS t(valor, ord)
-                    ORDER BY ord DESC
-                    LIMIT 50
-                  ) x
-                ), '[]'::jsonb),
-                true
-            );
+        IF jsonb_array_length(v_idempotency_keys) > 50 THEN
+            v_idempotency_keys := COALESCE((
+              SELECT jsonb_agg(x.valor ORDER BY x.ord DESC)
+              FROM (
+                SELECT valor, ord
+                FROM jsonb_array_elements_text(v_idempotency_keys) WITH ORDINALITY AS t(valor, ord)
+                ORDER BY ord DESC
+                LIMIT 50
+              ) x
+            ), '[]'::jsonb);
         END IF;
 
-        v_app_meta := jsonb_set(v_app_meta, '{ultima_idempotency}', to_jsonb(p_idempotency_key));
+        v_app_meta := jsonb_set(v_app_meta, '{idempotency_keys}', v_idempotency_keys, true);
+        v_app_meta := jsonb_set(v_app_meta, '{ultima_idempotency}', to_jsonb(v_idem_key));
     END IF;
 
     IF p_payload IS NOT NULL AND p_payload <> '{}'::JSONB THEN
@@ -571,12 +578,16 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'ITEM_INVALIDO');
   END IF;
 
+  -- Coleta e primeira entrega podem compartilhar sequencia = 1 (ex.:
+  -- ALOC-20261215-0004: coleta seq 1 + entrega seq 1). Só bloqueia duplicidade
+  -- em sequências > 1.
   IF EXISTS (
     SELECT 1
     FROM (
       SELECT (x ->> 'parada_id')::uuid AS parada_id, (x ->> 'sequencia')::int AS sequencia
       FROM jsonb_array_elements(v_itens) AS x
     ) s
+    WHERE s.sequencia > 1
     GROUP BY s.sequencia
     HAVING COUNT(*) > 1
   ) THEN
