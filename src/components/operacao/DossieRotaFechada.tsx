@@ -38,6 +38,7 @@ import { Badge } from "@/components/ui/badge";
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import { lerReordenacaoParada } from "@/lib/reordenacaoParada";
 import { resolverMidiaPod } from "@/services/comprovantes/podMediaService";
 import {
   buscarKmEvidenciasDaOS,
@@ -260,27 +261,6 @@ function lerBipagem(meta: Record<string, any> | null | undefined, volumesParada:
   const divergente =
     b.divergencia === true || falta > 0 || sobra > 0 || avaria || /diverg/i.test(String(b.status || ""));
   return { bipados, esperados, falta, sobra, avaria, divergente, observacao: b.observacao || b.motivo || null };
-}
-
-interface ReordenacaoView {
-  anterior: unknown;
-  nova: unknown;
-  motivo: string | null;
-  horario: string | null;
-}
-
-function lerReordenacao(meta: Record<string, any> | null | undefined): ReordenacaoView[] {
-  const r = meta?.reordenacao;
-  if (!r) return [];
-  const lista = Array.isArray(r) ? r : [r];
-  return lista
-    .map((x: any) => ({
-      anterior: x?.sequencia_anterior ?? x?.de ?? x?.antes ?? null,
-      nova: x?.sequencia_nova ?? x?.para ?? x?.depois ?? null,
-      motivo: x?.motivo ?? x?.justificativa ?? x?.observacao ?? null,
-      horario: x?.data_hora ?? x?.horario ?? null,
-    }))
-    .filter((x) => x.anterior != null || x.nova != null || x.motivo);
 }
 
 async function urlParaDataUrl(url: string): Promise<string | null> {
@@ -521,8 +501,12 @@ export default function DossieRotaFechada({
       .on("postgres_changes", { event: "*", schema: "public", table: "delivery_proofs", filter: `operation_id=eq.${alocacaoId}` }, agendar)
       .on("postgres_changes", { event: "*", schema: "public", table: "operacao_alertas", filter: `alocacao_id=eq.${alocacaoId}` }, agendar)
       .subscribe();
+    // Fallback leve de polling (20s): garante reordenação/status mesmo se o
+    // canal Realtime de rota_paradas estiver indisponível.
+    const polling = setInterval(() => void carregar(), 20000);
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      clearInterval(polling);
       supabase.removeChannel(channel);
     };
   }, [alocacaoId, embedded, open, carregar]);
@@ -691,7 +675,7 @@ export default function DossieRotaFechada({
         const metaParada = p.metadata || {};
         const pin = metaParada.pin_entrega != null ? String(metaParada.pin_entrega) : "";
         const bipagem = lerBipagem(metaParada, p.volumes);
-        const reordenacoes = lerReordenacao(metaParada);
+        const reordenacoes = lerReordenacaoParada(metaParada);
         linha(
           `${i + 1}. ${p.destinatario || "Parada"} — ${rotuloStatusParada(statusEfetivoParada(p, pod))}` +
             (pod?.nome_recebedor ? ` · Recebedor: ${pod.nome_recebedor}` : "") +
@@ -1034,7 +1018,7 @@ export default function DossieRotaFechada({
                     const metaParada = p.metadata || {};
                     const pin = metaParada.pin_entrega != null ? String(metaParada.pin_entrega) : "";
                     const bipagem = lerBipagem(metaParada, p.volumes);
-                    const reordenacoes = lerReordenacao(metaParada);
+                    const reordenacoes = lerReordenacaoParada(metaParada);
                     const fotosParada = montarFotosParada(pod, metaParada);
                     const linkMapa = linkGoogleMapsParada(p.latitude ?? pod?.latitude, p.longitude ?? pod?.longitude);
                     const temEvidencias = fotosParada.length > 0 || Boolean(pod?.assinatura_url);

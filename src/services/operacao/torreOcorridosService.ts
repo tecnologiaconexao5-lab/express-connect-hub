@@ -1,4 +1,11 @@
 import { supabase } from "@/lib/supabase";
+import { deduplicarOcorrencias } from "@/lib/ocorrenciasApp";
+
+export type FonteOcorrenciaTorre =
+  | "ocorrencias"
+  | "parada_ocorrencias"
+  | "driver_incidents"
+  | "operation_timeline_events";
 
 export interface OcorrenciaTorre {
   id: string;
@@ -23,6 +30,15 @@ export interface OcorrenciaTorre {
   os_numero?: string | null;
   cliente_nome?: string | null;
   prestador_nome?: string | null;
+  /** Mídias extraídas das colunas/jsonb (bucket privado driver-evidence). */
+  foto_url?: string | null;
+  photo_url?: string | null;
+  audio_url?: string | null;
+  foto_devolucao_url?: string | null;
+  assinatura_url?: string | null;
+  parada_id?: string | null;
+  stop_id?: string | null;
+  fonte?: FonteOcorrenciaTorre;
   ordens_servico?: {
     id: string | null;
     numero: string | null;
@@ -112,16 +128,23 @@ function normalizarEvidencias(valor: unknown): unknown[] {
 
 function normalizarOcorrencia(row: Record<string, unknown>): OcorrenciaTorre {
   const metadata = objeto(row.metadata);
-  const paradaSeq = texto(metadata.sequencia || metadata.parada);
+  const paradaSeq = texto(metadata.sequencia || metadata.parada || metadata.parada_sequencia);
+  const fotoUrl = texto(row.foto_url || metadata.foto_url || metadata.photo_url || row.photo_url);
+  const fotoDevolucao = texto(metadata.foto_devolucao_url || row.foto_devolucao_url);
+  const audioUrl = texto(row.audio_url || metadata.audio_url || metadata.audio || metadata.audio_path);
+  const assinatura = texto(metadata.assinatura_url || row.assinatura_url);
   return {
     id: texto(row.id),
     os_id: texto(row.os_id) || null,
-    alocacao_id: texto(row.alocacao_id) || null,
+    alocacao_id: texto(row.alocacao_id || row.operation_id || metadata.alocacao_id || metadata.operation_id) || null,
     prestador_id: texto(row.prestador_id) || null,
     prestador: texto(row.prestador) || null,
     cliente_id: texto(row.cliente_id) || null,
-    tipo: texto(row.tipo) || "ocorrencia",
-    descricao: texto(row.descricao) || texto(row.tipo) || "Ocorrência registrada",
+    tipo: texto(row.tipo || metadata.category || metadata.categoria || metadata.motivo) || "ocorrencia",
+    descricao:
+      texto(row.descricao || metadata.incident_description || metadata.motivo) ||
+      texto(row.tipo) ||
+      "Ocorrência registrada",
     status: texto(row.status) || "aberta",
     severidade: texto(row.severidade) || null,
     prioridade: texto(row.prioridade) || null,
@@ -129,16 +152,146 @@ function normalizarOcorrencia(row: Record<string, unknown>): OcorrenciaTorre {
     updated_at: texto(row.updated_at) || null,
     resolvida_em: texto(row.resolvida_em) || null,
     origem: texto(row.origem || row.source || metadata.origem || metadata.source) || "torre_controle",
-    parada: texto(row.parada) || (paradaSeq ? `Parada ${paradaSeq}` : null),
+    parada:
+      texto(row.parada) ||
+      (paradaSeq ? `Parada ${paradaSeq}` : "") ||
+      texto(metadata.destinatario) ||
+      null,
     evidencias: normalizarEvidencias(row.evidencias),
     metadata,
     codigo_alocacao: texto(metadata.codigo_alocacao || row.codigo_alocacao) || null,
     os_numero: texto(metadata.os_numero || metadata.numero_os || row.os_numero) || null,
     cliente_nome: texto(metadata.cliente_nome || row.cliente_nome) || null,
-    prestador_nome: texto(metadata.prestador_nome || row.prestador_nome) || null,
+    prestador_nome:
+      texto(metadata.prestador_nome || metadata.motorista_nome || row.prestador_nome) || null,
+    foto_url: fotoUrl || null,
+    photo_url: fotoUrl || null,
+    audio_url: audioUrl || null,
+    foto_devolucao_url: fotoDevolucao || null,
+    assinatura_url: assinatura || null,
+    parada_id: texto(row.parada_id || row.stop_id || metadata.parada_id || metadata.stop_id) || null,
+    stop_id: texto(row.stop_id || row.parada_id || metadata.stop_id || metadata.parada_id) || null,
+    fonte: "ocorrencias",
     ordens_servico: row.ordens_servico && typeof row.ordens_servico === "object"
       ? (row.ordens_servico as OcorrenciaTorre["ordens_servico"])
       : null,
+  };
+}
+
+function normalizarDriverIncident(row: Record<string, unknown>): OcorrenciaTorre {
+  const categoria = texto(row.category || row.tipo) || "ocorrencia";
+  const stopId = texto(row.stop_id) || null;
+  const operationId = texto(row.operation_id || row.alocacao_id) || null;
+  const metadata: Record<string, unknown> = {
+    origem: "app_motorista",
+    source: "driver_incidents",
+    categoria,
+    motivo: categoria,
+    category: categoria,
+    stop_id: stopId,
+    parada_id: stopId,
+    driver_id: texto(row.driver_id) || null,
+    operation_id: operationId,
+    alocacao_id: operationId,
+    foto_url: texto(row.photo_url) || null,
+    photo_url: texto(row.photo_url) || null,
+    audio_url: texto(row.audio_url) || null,
+    table: "driver_incidents",
+  };
+  return {
+    id: texto(row.id),
+    os_id: null,
+    alocacao_id: operationId,
+    prestador_id: null,
+    prestador: null,
+    cliente_id: null,
+    tipo: categoria,
+    descricao: texto(row.description) || categoria,
+    status: texto(row.status) || "aberto",
+    severidade: "alta",
+    prioridade: "alta",
+    created_at: texto(row.created_at) || new Date().toISOString(),
+    updated_at: texto(row.updated_at) || null,
+    resolvida_em: null,
+    origem: "app_motorista",
+    parada: null,
+    evidencias: normalizarEvidencias(row.photo_url),
+    metadata,
+    foto_url: texto(row.photo_url) || null,
+    photo_url: texto(row.photo_url) || null,
+    audio_url: texto(row.audio_url) || null,
+    foto_devolucao_url: null,
+    assinatura_url: null,
+    parada_id: stopId,
+    stop_id: stopId,
+    fonte: "driver_incidents",
+    ordens_servico: null,
+  };
+}
+
+function normalizarTimelineIncidente(row: Record<string, unknown>): OcorrenciaTorre {
+  const metadata = objeto(row.metadata);
+  const titulo = texto(row.title);
+  const categoria =
+    texto(metadata.category || metadata.categoria || metadata.motivo) ||
+    titulo.replace(/^Ocorrência Registrada:\s*/i, "").trim() ||
+    "ocorrencia";
+  const operationId = texto(row.operation_id) || null;
+  const paradaId = texto(metadata.parada_id || metadata.stop_id) || null;
+  const paradaSeq = texto(metadata.parada_sequencia);
+  const fotoDevolucao = texto(metadata.foto_devolucao_url);
+  const fotoUrl = texto(metadata.foto_url || metadata.photo_url || row.photo_url) || fotoDevolucao;
+  const audioUrl = texto(metadata.audio_url || row.audio_url);
+  const assinatura = texto(metadata.assinatura_url);
+  return {
+    id: texto(row.id),
+    os_id: texto(metadata.ordem_servico_id || metadata.os_id) || null,
+    alocacao_id: operationId,
+    prestador_id: null,
+    prestador: null,
+    cliente_id: null,
+    tipo: categoria,
+    descricao:
+      texto(row.description || metadata.incident_description || metadata.motivo) ||
+      texto(metadata.descricao) ||
+      categoria,
+    status: "aberto",
+    severidade: "alta",
+    prioridade: "alta",
+    created_at: texto(row.created_at || row.event_time) || new Date().toISOString(),
+    updated_at: null,
+    resolvida_em: null,
+    origem: texto(metadata.source) || "app_motorista",
+    parada: paradaSeq ? `Parada ${paradaSeq}` : texto(metadata.destinatario) || null,
+    evidencias: normalizarEvidencias(fotoUrl),
+    metadata: {
+      ...metadata,
+      origem: texto(metadata.source) || "app_motorista",
+      source: texto(metadata.source) || "app_motorista",
+      table: "operation_timeline_events",
+      timeline_event_id: texto(row.id),
+      alocacao_id: operationId,
+      operation_id: operationId,
+      parada_id: paradaId,
+      stop_id: paradaId,
+      categoria,
+      motivo: texto(metadata.motivo || categoria),
+      foto_url: fotoUrl || null,
+      photo_url: fotoUrl || null,
+      foto_devolucao_url: fotoDevolucao || null,
+      audio_url: audioUrl || null,
+      assinatura_url: assinatura || null,
+      criado_em: texto(metadata.criado_em || row.event_time || row.created_at) || null,
+    },
+    foto_url: fotoUrl || null,
+    photo_url: fotoUrl || null,
+    audio_url: audioUrl || null,
+    foto_devolucao_url: fotoDevolucao || null,
+    assinatura_url: assinatura || null,
+    parada_id: paradaId,
+    stop_id: paradaId,
+    fonte: "operation_timeline_events",
+    ordens_servico: null,
   };
 }
 
@@ -148,6 +301,8 @@ function normalizarParadaOcorrencia(row: Record<string, unknown>): OcorrenciaTor
   const descricao =
     texto(row.descricao || row.observacao || row.motivo || row.problema || row.tipo) ||
     "Ocorrência registrada na parada";
+  const fotoUrl = texto(row.foto_url || row.foto_path || metadata.foto_url || metadata.photo_url);
+  const audioUrl = texto(row.audio_url || metadata.audio_url || metadata.audio_path);
   return {
     id: texto(row.id) || `parada-${texto(row.created_at || row.registrado_em)}`,
     os_id: texto(row.os_id || row.ordem_servico_id) || null,
@@ -167,6 +322,14 @@ function normalizarParadaOcorrencia(row: Record<string, unknown>): OcorrenciaTor
     parada: paradaSeq ? `Parada ${paradaSeq}` : texto(row.parada || row.destinatario) || null,
     evidencias: normalizarEvidencias(row.evidencias || row.fotos || row.foto_url || row.foto_path),
     metadata: { ...metadata, table: "parada_ocorrencias" },
+    foto_url: fotoUrl || null,
+    photo_url: fotoUrl || null,
+    audio_url: audioUrl || null,
+    foto_devolucao_url: texto(metadata.foto_devolucao_url) || null,
+    assinatura_url: texto(metadata.assinatura_url) || null,
+    parada_id: texto(row.parada_id || metadata.parada_id) || null,
+    stop_id: texto(metadata.stop_id) || null,
+    fonte: "parada_ocorrencias",
   };
 }
 
@@ -223,21 +386,100 @@ export async function listarOcorrenciasOperacao(input: {
     // tabela opcional (App): ausência não interrompe a aba Ocorridos
   }
 
-  return lista.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  const alocValido = alocacaoId && UUID_RE.test(alocacaoId) ? alocacaoId : null;
+  let alocIdsParaFontesApp = alocValido ? [alocValido] : [];
+  if (alocIdsParaFontesApp.length === 0 && osId && UUID_RE.test(osId)) {
+    try {
+      const { data: alocs } = await supabase
+        .from("alocacoes_escala")
+        .select("id")
+        .eq("ordem_servico_id", osId)
+        .limit(10);
+      alocIdsParaFontesApp = ((alocs || []) as Record<string, unknown>[])
+        .map((r) => texto(r.id))
+        .filter((id) => UUID_RE.test(id));
+    } catch {
+      alocIdsParaFontesApp = [];
+    }
+  }
+
+  // driver_incidents — fonte canônica do App (photo_url/audio_url).
+  if (alocIdsParaFontesApp.length > 0) {
+    try {
+      const { data, error } = await supabase
+        .from("driver_incidents")
+        .select("*")
+        .in("operation_id", alocIdsParaFontesApp)
+        .order("created_at", { ascending: false })
+        .limit(limit);
+      if (!error && Array.isArray(data)) {
+        for (const row of data as Record<string, unknown>[]) {
+          const oc = normalizarDriverIncident(row);
+          if (!ocorrenciaSuspeitaOuOrfa(oc)) lista.push(oc);
+        }
+      }
+    } catch {
+      // leitura resiliente
+    }
+
+    // operation_timeline_events (incident_created) — cobre registros que o App
+    // gravou apenas na timeline (ex.: "Insucesso / Devolução" sem linha em
+    // driver_incidents/ocorrencias).
+    try {
+      const { data, error } = await supabase
+        .from("operation_timeline_events")
+        .select("*")
+        .eq("type", "incident_created")
+        .in("operation_id", alocIdsParaFontesApp)
+        .order("created_at", { ascending: false })
+        .limit(limit);
+      if (!error && Array.isArray(data)) {
+        for (const row of data as Record<string, unknown>[]) {
+          const oc = normalizarTimelineIncidente(row);
+          if (!ocorrenciaSuspeitaOuOrfa(oc)) lista.push(oc);
+        }
+      }
+    } catch {
+      // leitura resiliente
+    }
+  }
+
+  return deduplicarOcorrencias(lista).sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
 }
 
 export async function listarOcorrenciasTorreRecentes(limit: number = 30): Promise<OcorrenciaTorre[]> {
   try {
-    const { data, error } = await supabase
-      .from("ocorrencias")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(limit);
-    if (error || !Array.isArray(data)) return [];
+    const [ocRes, diRes, tlRes] = await Promise.all([
+      supabase.from("ocorrencias").select("*").order("created_at", { ascending: false }).limit(limit),
+      supabase
+        .from("driver_incidents")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(limit)
+        .then((r) => r, () => ({ data: [], error: null })),
+      supabase
+        .from("operation_timeline_events")
+        .select("*")
+        .eq("type", "incident_created")
+        .order("created_at", { ascending: false })
+        .limit(limit)
+        .then((r) => r, () => ({ data: [], error: null })),
+    ]);
 
-    const base = (data as Record<string, unknown>[])
-      .map(normalizarOcorrencia)
-      .filter((oc) => !ocorrenciaSuspeitaOuOrfa(oc));
+    const linhasOc = Array.isArray(ocRes.data) ? (ocRes.data as Record<string, unknown>[]) : [];
+    const linhasDi = Array.isArray(diRes.data) ? (diRes.data as Record<string, unknown>[]) : [];
+    const linhasTl = Array.isArray(tlRes.data) ? (tlRes.data as Record<string, unknown>[]) : [];
+
+    const combinadas = [
+      ...linhasOc.map(normalizarOcorrencia),
+      ...linhasDi.map(normalizarDriverIncident),
+      ...linhasTl.map(normalizarTimelineIncidente),
+    ];
+    const base = deduplicarOcorrencias(combinadas)
+      .filter((oc) => !ocorrenciaSuspeitaOuOrfa(oc))
+      .slice(0, limit);
     const osIds = [...new Set(base.map((o) => o.os_id).filter((id): id is string => !!id && UUID_RE.test(id)))];
     const alocIds = [...new Set(base.map((o) => o.alocacao_id).filter((id): id is string => !!id && UUID_RE.test(id)))];
 
@@ -394,17 +636,73 @@ export async function criarOcorrenciaTorre(
 
 export async function atualizarStatusOcorrenciaTorre(
   id: string,
-  status: string
+  status: string,
+  original?: OcorrenciaTorre | null,
 ): Promise<{ sucesso: boolean; erro?: string }> {
   if (!id) return { sucesso: false, erro: "Ocorrência inválida." };
   try {
-    const patch: Record<string, unknown> = { status, updated_at: new Date().toISOString() };
+    const agora = new Date().toISOString();
+    const patch: Record<string, unknown> = { status, updated_at: agora };
     if (["resolvida", "concluida", "fechada", "encerrada"].includes(status)) {
-      patch.resolvida_em = new Date().toISOString();
+      patch.resolvida_em = agora;
     }
-    const { error } = await supabase.from("ocorrencias").update(patch).eq("id", id);
+    const { data: atualizada, error } = await supabase
+      .from("ocorrencias")
+      .update(patch)
+      .eq("id", id)
+      .select("id")
+      .maybeSingle();
     if (error) return { sucesso: false, erro: error.message };
-    return { sucesso: true };
+    if (atualizada) return { sucesso: true };
+
+    // Fonte pode ser driver_incidents (mesma id) — atualiza sem apagar mídia/relato.
+    if (UUID_RE.test(id)) {
+      try {
+        const { data: diAtualizada, error: diErr } = await supabase
+          .from("driver_incidents")
+          .update({ status, updated_at: agora })
+          .eq("id", id)
+          .select("id")
+          .maybeSingle();
+        if (!diErr && diAtualizada) return { sucesso: true };
+      } catch {
+        // segue para fallback
+      }
+    }
+
+    // Incidente gravado apenas na timeline pelo App: registra a tratativa em
+    // `ocorrencias` preservando relato/mídia originais (nada é sobrescrito).
+    if (original) {
+      const metaOriginal = objeto(original.metadata);
+      const payload = {
+        os_id: original.os_id && UUID_RE.test(original.os_id) ? original.os_id : null,
+        alocacao_id: original.alocacao_id && UUID_RE.test(original.alocacao_id) ? original.alocacao_id : null,
+        prestador_id: original.prestador_id && UUID_RE.test(original.prestador_id) ? original.prestador_id : null,
+        cliente_id: original.cliente_id && UUID_RE.test(original.cliente_id) ? original.cliente_id : null,
+        tipo: original.tipo,
+        descricao: original.descricao,
+        status,
+        severidade: original.severidade || "alta",
+        prioridade: original.prioridade || "alta",
+        visivel_cliente: false,
+        evidencias: original.evidencias || [],
+        metadata: {
+          ...metaOriginal,
+          origem: original.origem || "app_motorista",
+          tratativa_em: agora,
+          tratativa_status: status,
+          timeline_event_id: metaOriginal.timeline_event_id || original.id,
+          relato_original_preservado: true,
+        },
+        created_at: original.created_at || agora,
+        updated_at: agora,
+      };
+      const { error: insErr } = await supabase.from("ocorrencias").insert(payload);
+      if (insErr) return { sucesso: false, erro: insErr.message };
+      return { sucesso: true };
+    }
+
+    return { sucesso: false, erro: "Ocorrência não encontrada" };
   } catch (err: unknown) {
     return { sucesso: false, erro: err instanceof Error ? err.message : "Erro desconhecido" };
   }

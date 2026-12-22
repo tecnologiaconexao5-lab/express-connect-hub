@@ -46,6 +46,13 @@ import {
 } from "@/services/operacao/geofenceAlertService";
 import { executarWatchdogsGeofence } from "@/services/operacao/geofenceNotificacaoService";
 import { listarOcorrenciasTorreRecentes, type OcorrenciaTorre } from "@/services/operacao/torreOcorridosService";
+import { toast } from "sonner";
+import {
+  chaveNotificacaoOcorrencia,
+  classificarCategoriaOcorrenciaApp,
+  filtrarNovasOcorrencias,
+  rotuloTipoOcorrencia,
+} from "@/lib/ocorrenciasApp";
 import AlertaSOSPanel from "@/components/torre-controle/AlertaSOSPanel";
 import AlertaCriticoOperacaoBanner from "@/components/torre-controle/AlertaCriticoOperacaoBanner";
 import { usePermissaoFinanceira } from "@/hooks/usePermissaoFinanceira";
@@ -274,6 +281,10 @@ const TorreControle = () => {
   const { podeVerMargem: verReceitaMargem } = usePermissaoFinanceira();
   const [osAtivas, setOsAtivas] = useState<OSRecord[]>([]);
   const [ocorrencias, setOcorrencias] = useState<OcorrenciaTorre[]>([]);
+  const [novasOcorrenciasBadge, setNovasOcorrenciasBadge] = useState(0);
+  const vistasOcorrenciasRef = useRef<Set<string>>(new Set());
+  const primeiraOcorrenciaCargaRef = useRef(true);
+  const abrirOcorrenciaRef = useRef<(oc: OcorrenciaTorre) => void>(() => {});
   const [timelineEvents, setTimelineEvents] = useState<TimelineEvent[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [comprovantesPendentes, setComprovantesPendentes] = useState<ComprovantePendente[]>([]);
@@ -352,6 +363,27 @@ const TorreControle = () => {
       .on("postgres_changes", { event: "*", schema: "public", table: "escalonamentos_humanos" }, () => fetchTimeline())
       .subscribe();
 
+    // App do motorista: driver_incidents (foto/áudio) e incidentes da timeline
+    // ("Insucesso / Devolução"). Canais isolados + fallback polling 30s.
+    const driverIncidentsChannel = supabase
+      .channel("torre-realtime-driver-incidents")
+      .on("postgres_changes", { event: "*", schema: "public", table: "driver_incidents" }, () => {
+        void fetchOcorrencias();
+        void fetchTimeline();
+      })
+      .subscribe();
+    const timelineIncidentsChannel = supabase
+      .channel("torre-realtime-timeline-incidents")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "operation_timeline_events", filter: "type=eq.incident_created" },
+        () => {
+          void fetchOcorrencias();
+          void fetchTimeline();
+        },
+      )
+      .subscribe();
+
     const trackingChannel = supabase
       .channel("torre-realtime-tracking")
       .on("postgres_changes", {
@@ -388,6 +420,8 @@ const TorreControle = () => {
       paradaOcorrenciasChannel,
       alocChannel,
       escChannel,
+      driverIncidentsChannel,
+      timelineIncidentsChannel,
       trackingChannel,
       localizacaoChannel,
     ];
@@ -398,6 +432,7 @@ const TorreControle = () => {
       fetchData();
       carregarPosicoesExistentes();
       carregarAlocacoesAtivas();
+      void fetchOcorrencias();
     }, 30000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -523,6 +558,47 @@ const TorreControle = () => {
     try {
       const data = await listarOcorrenciasTorreRecentes(20);
       setOcorrencias(data);
+      if (primeiraOcorrenciaCargaRef.current) {
+        for (const oc of data) vistasOcorrenciasRef.current.add(chaveNotificacaoOcorrencia(oc));
+        primeiraOcorrenciaCargaRef.current = false;
+        return;
+      }
+      const { novas } = filtrarNovasOcorrencias(data, vistasOcorrenciasRef.current);
+      if (novas.length > 0) {
+        setNovasOcorrenciasBadge((n) => n + novas.length);
+        for (const oc of novas.slice(0, 3)) {
+          const categoria = classificarCategoriaOcorrenciaApp({
+            tipo: oc.tipo,
+            motivo: oc.metadata?.motivo,
+            descricao: oc.descricao,
+            metadata: oc.metadata,
+          });
+          const titulo =
+            categoria === "insucesso_devolucao"
+              ? "Insucesso na devolução registrado pelo motorista"
+              : categoria === "problema_parada"
+                ? "Problema na parada registrado pelo motorista"
+                : "Nova ocorrência do motorista";
+          const descricao = [
+            oc.cliente_nome || "Cliente não informado",
+            oc.codigo_alocacao || oc.os_numero || "Sem OS/Alocação",
+            oc.parada || "",
+            oc.prestador_nome || "",
+            oc.motivo || rotuloTipoOcorrencia(oc.tipo),
+            new Date(oc.created_at).toLocaleString("pt-BR"),
+          ]
+            .filter(Boolean)
+            .join(" • ");
+          toast(titulo, {
+            description: `${oc.descricao || ""} — ${descricao}`,
+            duration: 15000,
+            action: {
+              label: "Ver agora",
+              onClick: () => abrirOcorrenciaRef.current(oc),
+            },
+          });
+        }
+      }
     } catch (e) {
       console.error("Erro ao buscar ocorrências:", e);
       setOcorrencias([]);
@@ -1370,6 +1446,7 @@ const TorreControle = () => {
     setSelectedActionOsId(osId);
     setSheetOpen(true);
   };
+  abrirOcorrenciaRef.current = (oc) => handleOcorrenciaClick(oc);
 
   const ocorrenciasCriticas = ocorrencias.filter(o => isOcorrenciaCritica(o.severidade)).length;
 
@@ -1401,6 +1478,23 @@ const TorreControle = () => {
           <Button variant="outline" size="sm" className="gap-2 shadow-sm" onClick={() => fetchData()}>
             <RefreshCw className="w-4 h-4" /> Atualizar
           </Button>
+          {novasOcorrenciasBadge > 0 && (
+            <Button
+              variant="default"
+              size="sm"
+              className="gap-2 shadow-sm relative bg-rose-600 hover:bg-rose-700 text-white"
+              onClick={() => {
+                setNovasOcorrenciasBadge(0);
+                if (ocorrencias[0]) handleOcorrenciaClick(ocorrencias[0]);
+              }}
+              title="Novas ocorrências recebidas do App do motorista"
+            >
+              <AlertTriangle className="w-4 h-4" /> Novas ocorrências
+              <span className="absolute -top-2 -right-2 min-w-5 h-5 px-1 flex items-center justify-center text-[10px] font-bold text-white bg-[#F97316] rounded-full shadow">
+                {novasOcorrenciasBadge > 99 ? "99+" : novasOcorrenciasBadge}
+              </span>
+            </Button>
+          )}
           <Button
             variant={mensagensNaoLidas > 0 ? "default" : "outline"}
             size="sm"

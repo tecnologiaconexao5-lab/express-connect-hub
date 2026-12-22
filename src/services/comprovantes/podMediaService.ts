@@ -108,6 +108,84 @@ export async function resolverMidiaPod(value: string | null | undefined): Promis
   }
 }
 
+/** Extensões de áudio aceitas para evidências do App (ocorrências/devolução). */
+export const AUDIO_MIDIA_EXTENSOES = [
+  "m4a",
+  "aac",
+  "mp3",
+  "wav",
+  "ogg",
+  "amr",
+  "opus",
+  "webm",
+] as const;
+
+export type AudioMidiaExtensao = (typeof AUDIO_MIDIA_EXTENSOES)[number];
+
+export function extensaoMidia(value: string | null | undefined): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const semQuery = raw.split("?")[0].split("#")[0];
+  const nome = semQuery.split("/").pop() || "";
+  const idx = nome.lastIndexOf(".");
+  if (idx < 0) return "";
+  return nome.slice(idx + 1).toLowerCase();
+}
+
+export function ehMidiaAudio(value: string | null | undefined): boolean {
+  return (AUDIO_MIDIA_EXTENSOES as readonly string[]).includes(extensaoMidia(value));
+}
+
+export interface MidiaEvidenciaResolvida {
+  /** URL pronta para uso (signed URL quando privada). */
+  url: string | null;
+  /** true quando a referência existe mas o objeto ainda não está disponível no Storage. */
+  pendente: boolean;
+  bucket?: string;
+  path?: string;
+  externa?: boolean;
+  raw?: string;
+}
+
+/**
+ * Resolve uma referência de evidência distinguindo:
+ *  - sucesso (signed URL ou URL pública/externa);
+ *  - mídia pendente (referência existe, porém o objeto ainda não foi enviado
+ *    pela OfflineUploadQueue do App — createSignedUrl falha).
+ */
+export async function resolverMidiaEvidencia(
+  value: string | null | undefined,
+): Promise<MidiaEvidenciaResolvida> {
+  const raw = String(value ?? "").trim();
+  if (!raw) return { url: null, pendente: false };
+
+  const ref = parseStorageRef(raw);
+  if (!ref) {
+    // Caminho local do aparelho (file://, content://, /data/...) — ainda não sincronizado.
+    return { url: null, pendente: true, raw };
+  }
+  if (ref.external) {
+    return { url: ref.raw, pendente: false, externa: true, raw: ref.raw };
+  }
+  if (!PRIVATE_BUCKETS.has(ref.bucket)) {
+    return { url: ref.raw, pendente: false, bucket: ref.bucket, path: ref.path, raw: ref.raw };
+  }
+
+  try {
+    const { data, error } = await supabase.storage
+      .from(ref.bucket)
+      .createSignedUrl(ref.path, POD_MEDIA_TTL_SECONDS);
+    if (error || !data?.signedUrl) {
+      console.warn("[podMediaService] Mídia pendente/assinatura falhou:", ref.bucket, ref.path, error?.message);
+      return { url: null, pendente: true, bucket: ref.bucket, path: ref.path, raw: ref.raw };
+    }
+    return { url: data.signedUrl, pendente: false, bucket: ref.bucket, path: ref.path, raw: ref.raw };
+  } catch (e) {
+    console.warn("[podMediaService] Exceção ao assinar evidência:", e);
+    return { url: null, pendente: true, bucket: ref.bucket, path: ref.path, raw: ref.raw };
+  }
+}
+
 type PodMediaRow = {
   foto_entrega_url?: string | null;
   foto_canhoto_url?: string | null;

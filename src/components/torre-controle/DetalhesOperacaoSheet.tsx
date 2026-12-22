@@ -62,6 +62,9 @@ import {
   listarOcorrenciasOperacao,
   type OcorrenciaTorre,
 } from "@/services/operacao/torreOcorridosService";
+import OcorrenciaMidiaPlayer from "@/components/operacao/OcorrenciaMidiaPlayer";
+import { extrairMidiasOcorrencia, midiaPendenteDeclarada } from "@/lib/ocorrenciasApp";
+import { descreverReordenacaoParada, lerReordenacaoParada } from "@/lib/reordenacaoParada";
 
 const fmtFin = (v: number | null | undefined) =>
   v != null ? v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "Não informado";
@@ -810,6 +813,17 @@ export function DetalhesOperacaoSheet({
         .channel(`detalhes-parada-ocorridas-${canalKey}`)
         .on("postgres_changes", { event: "*", schema: "public", table: "parada_ocorrencias" }, recarregarOcorridos)
         .subscribe(),
+      // Fonte canônica do App (foto/áudio) — canal isolado; requer publicação
+      // `supabase_realtime` (migration pendente) + fallback polling 30s.
+      supabase
+        .channel(`detalhes-driver-incidents-${canalKey}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "driver_incidents" }, recarregarOcorridos)
+        .subscribe(),
+      // Incidentes gravados apenas na timeline ("Insucesso / Devolução").
+      supabase
+        .channel(`detalhes-timeline-incidents-${canalKey}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "operation_timeline_events" }, recarregarOcorridos)
+        .subscribe(),
     ];
     const interval = setInterval(recarregar, 5000);
     const intervalOcorridos = setInterval(recarregarOcorridos, 30000);
@@ -1257,15 +1271,15 @@ export function DetalhesOperacaoSheet({
     }
   };
 
-  const resolverOcorrido = async (id: string) => {
+  const resolverOcorrido = async (id: string, original?: OcorrenciaTorre | null) => {
     setAtualizandoOcorrenciaId(id);
     try {
-      const res = await atualizarStatusOcorrenciaTorre(id, "resolvida");
+      const res = await atualizarStatusOcorrenciaTorre(id, "resolvida", original);
       if (!res.sucesso) {
         toast.error(res.erro || "Não foi possível resolver o ocorrido.");
         return;
       }
-      toast.success("Ocorrido resolvido.");
+      toast.success("Ocorrido resolvido (relato e mídia originais preservados).");
       await fetchOcorridosOperacao();
     } finally {
       setAtualizandoOcorrenciaId(null);
@@ -1613,6 +1627,14 @@ export function DetalhesOperacaoSheet({
                               {p.recebedor && <p className="text-[10px] text-muted-foreground">Destinatário: {p.recebedor}</p>}
                               {p.dataHoraChegada && <p className="text-[10px] text-muted-foreground">Chegada: {fmtData(p.dataHoraChegada)}</p>}
                               {p.statusLabel && <p className="text-[10px] text-muted-foreground">Status: {p.statusLabel}</p>}
+                              {lerReordenacaoParada(
+                                (p as unknown as { metadata?: Record<string, unknown> }).metadata,
+                              ).map((r, rIdx) => (
+                                <p key={`reord-${rIdx}`} className="text-[10px] text-amber-700 mt-0.5">
+                                  <span className="font-bold">Reordenação:</span> {descreverReordenacaoParada(r)}
+                                  {r.horario ? ` · ${fmtData(r.horario)}` : ""}
+                                </p>
+                              ))}
                             </CardContent>
                           </Card>
                         ))}
@@ -1863,6 +1885,7 @@ export function DetalhesOperacaoSheet({
                         const critica = ["critica", "crítica", "alta"].includes(
                           String(oc.severidade || "").toLowerCase(),
                         );
+                        const midiasOc = extrairMidiasOcorrencia(oc);
                         return (
                           <Card
                             key={oc.id}
@@ -1882,6 +1905,14 @@ export function DetalhesOperacaoSheet({
                                 </Badge>
                               </div>
                               <p className="text-xs text-slate-700 whitespace-pre-wrap">{oc.descricao}</p>
+                              {(midiasOc.fotos.length > 0 || midiasOc.audios.length > 0 || midiaPendenteDeclarada(oc.metadata)) && (
+                                <OcorrenciaMidiaPlayer
+                                  fotos={midiasOc.fotos}
+                                  audios={midiasOc.audios}
+                                  pendenteDeclarada={midiaPendenteDeclarada(oc.metadata)}
+                                  onRecarregar={() => fetchOcorridosOperacao()}
+                                />
+                              )}
                               <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
                                 <span>Aberta em {fmtData(oc.created_at)}</span>
                                 <Badge variant="outline" className={`text-[9px] ${resolvida ? "border-emerald-300 text-emerald-700" : "border-rose-300 text-rose-700"}`}>
@@ -1895,7 +1926,7 @@ export function DetalhesOperacaoSheet({
                                     variant="outline"
                                     className="h-7 gap-1 text-[10px] font-bold border-emerald-300 text-emerald-700 hover:bg-emerald-50"
                                     disabled={atualizandoOcorrenciaId === oc.id}
-                                    onClick={() => void resolverOcorrido(oc.id)}
+                                    onClick={() => void resolverOcorrido(oc.id, oc)}
                                   >
                                     {atualizandoOcorrenciaId === oc.id ? (
                                       <Loader2 className="w-3 h-3 animate-spin" />
