@@ -110,8 +110,12 @@ describe("PADRÃO [DESPACHO] — helper compartilhado (Torre de Controle)", () =
     expect(msg).toContain("Horário: A combinar");
     expect(msg).toContain("Procurar: A confirmar");
     expect(msg).toContain("Retirar: —");
-    expect(msg).toContain("Obs.: —");
-    expect(msg).toContain("OBS. GERAL: —");
+    expect(msg).toContain("Horário: A combinar");
+    expect(msg).toContain("Procurar: A confirmar");
+    expect(msg).not.toContain("Obs.: —");
+    expect(msg).not.toContain("Obs.:");
+    expect(msg).not.toContain("OBS. GERAL: —");
+    expect(msg).not.toContain("OBS. GERAL:");
   });
 
   it("não utiliza emojis no padrão [DESPACHO]", () => {

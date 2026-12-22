@@ -74,6 +74,12 @@ import {
   formatarTelefoneMotorista,
   montarDadosMotoristaCliente,
 } from "@/lib/dadosMotoristaCliente";
+import DiarioOsDrawer, { DiarioOsAlvoDeOrdem } from "@/components/operacao/DiarioOsDrawer";
+import { carregarResumoDiarioPorOs } from "@/services/operacao/diarioOsService";
+import {
+  STATUS_PERMITEM_ALOCACAO,
+  resolverStatusAposAlocacao,
+} from "@/lib/alocacaoPrestador";
 
 const STATUS_ENCERRADOS = ["finalizada", "cancelada"];
 type OSComDataCriacao = OrdemServico & { createdAt?: string };
@@ -159,6 +165,11 @@ const OrdensServicoLista = () => {
   const distanciasTentadasRef = useRef<Set<string>>(new Set());
   // Histórico rápido da OS (Dialog na coluna Ações).
   const [osHistorico, setOsHistorico] = useState<OrdemServico | null>(null);
+  // Diário da OS — Linha do Tempo compartilhada da equipe (Drawer lateral).
+  const [osDiario, setOsDiario] = useState<OrdemServico | null>(null);
+  const [diarioResumoPorOs, setDiarioResumoPorOs] = useState<
+    Record<string, { total: number; fixada: boolean }>
+  >({});
   const [searchParams, setSearchParams] = useSearchParams();
   
   // Filtros
@@ -340,6 +351,22 @@ const OrdensServicoLista = () => {
       ativo = false;
     };
   }, [ordens, distanciaEstimadaPorOS]);
+
+  // Diário da OS — contadores (notas manuais e indicador de fixada) por OS da página.
+  useEffect(() => {
+    const ids = ordens.map((o) => o.id).filter((id): id is string => Boolean(id));
+    if (ids.length === 0) {
+      setDiarioResumoPorOs({});
+      return;
+    }
+    let ativo = true;
+    void carregarResumoDiarioPorOs(ids).then((mapa) => {
+      if (ativo) setDiarioResumoPorOs(mapa);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [ordens]);
 
   useEffect(() => {
     if (searchParams.get("action") === "novo") {
@@ -805,13 +832,20 @@ const OrdensServicoLista = () => {
           ),
         );
         let nomesPrestador: Record<string, string> = {};
+        let telefonesPrestador: Record<string, string> = {};
         if (idsPrestador.length > 0) {
           const { data: prestadoresRows } = await supabase
             .from("prestadores")
-            .select("id, nome_completo")
+            .select("id, nome_completo, telefone, whatsapp")
             .in("id", idsPrestador);
           nomesPrestador = Object.fromEntries(
             (prestadoresRows || []).map((p) => [(p as { id: string }).id, String((p as { nome_completo?: string | null }).nome_completo || "")]),
+          );
+          telefonesPrestador = Object.fromEntries(
+            (prestadoresRows || []).map((p) => {
+              const row = p as { id: string; telefone?: string | null; whatsapp?: string | null };
+              return [row.id, String(row.telefone || row.whatsapp || "")];
+            }),
           );
         }
 
@@ -837,6 +871,7 @@ const OrdensServicoLista = () => {
             // Nome para exibição/edição; o uuid fica em prestadorId (gravação).
             prestador: prestadorUuid ? (nomesPrestador[prestadorUuid] || "") : (os.prestador || ""),
             prestadorId: prestadorUuid || undefined,
+            prestadorTelefone: prestadorUuid ? (telefonesPrestador[prestadorUuid] || "") : undefined,
             cliente: item.clientes?.nome_fantasia || item.clientes?.razao_social || os.cliente || "Cliente não informado",
             clienteId: clienteUuidLista || undefined,
             clienteCotacao: clienteVeioDeCotacao({
@@ -1082,11 +1117,8 @@ const OrdensServicoLista = () => {
 
     // Status após alocar: só altera status em fases iniciais; preserva status
     // mais avançados (entregue/finalizada/cancelada).
-    const STATUS_PERMITEM_ALOCACAO = ["rascunho", "em_analise", "pendente", "aberta", "agendada"];
     const statusAtual = String(osAlocando.status || "").toLowerCase().trim();
-    const statusNovo = STATUS_PERMITEM_ALOCACAO.includes(statusAtual)
-      ? statusPosAlocacao
-      : osAlocando.status;
+    const statusNovo = resolverStatusAposAlocacao(osAlocando.status, statusPosAlocacao);
 
     setSalvandoAlocacao(true);
     try {
@@ -1175,7 +1207,7 @@ const OrdensServicoLista = () => {
           updated_at: new Date().toISOString(),
         };
       }
-      if (STATUS_PERMITEM_ALOCACAO.includes(statusAtual)) {
+      if ((STATUS_PERMITEM_ALOCACAO as readonly string[]).includes(statusAtual)) {
         payloadUpdate.status = statusNovo;
       }
 
@@ -1187,10 +1219,12 @@ const OrdensServicoLista = () => {
       if (error) throw error;
 
       // Externo/Avulso: sem prestador_id cadastrado o trigger não cria o
-      // financeiro do prestador. Mantém a mesma regra (sem FK/duplicidade)
-      // garantindo financeiro_pagar + pagamentos_prestadores por os_id.
+      // financeiro do prestador. A RPC SECURITY DEFINER garante, na mesma
+      // transação e de forma idempotente por os_id, financeiro_pagar +
+      // pagamentos_prestadores (sem abrir INSERT direto na tabela).
       if (modoExterno && custoFinal && custoFinal > 0) {
         try {
+          const dataServico = osAlocando.dataProgramada || osAlocando.data || hojeISOSP();
           const dataBase = osAlocando.dataPrevisaoRepasse || osAlocando.data || hojeISOSP();
           let vencimento = dataBase;
           if (!osAlocando.dataPrevisaoRepasse && osAlocando.condicaoRepassePrestador !== "avista") {
@@ -1198,61 +1232,28 @@ const OrdensServicoLista = () => {
             d.setDate(d.getDate() + 30);
             vencimento = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
           }
-          const { data: pagarExistente } = await supabase
-            .from("financeiro_pagar")
-            .select("id")
-            .eq("os_id", osAlocando.id)
-            .limit(1)
-            .maybeSingle();
-          if (!pagarExistente) {
-            const { error: errPagar } = await supabase.from("financeiro_pagar").insert([{
-              os_id: osAlocando.id,
-              descricao: `Repasse ${osAlocando.numero || "OS"} (externo)`,
-              valor: custoFinal,
-              data_vencimento: vencimento,
-              data_previsao_pagamento: vencimento,
-              status: "pendente",
-              prestador: externoNome,
-              fornecedor_id: null,
-              fornecedor_nome: externoNome,
-              fornecedor_documento: externoAlocacao.documento.trim() || null,
-              observacoes: "Prestador externo/avulso — sem prestador_id cadastrado",
-            }]);
-            if (errPagar) console.warn("[AlocarPrestador] financeiro_pagar externo:", errPagar.message);
-          }
-          const { data: pagamentoExistente } = await supabase
-            .from("pagamentos_prestadores")
-            .select("id")
-            .eq("os_id", osAlocando.id)
-            .limit(1)
-            .maybeSingle();
-          if (!pagamentoExistente) {
-            const dataServico = osAlocando.dataProgramada || osAlocando.data || hojeISOSP();
-            const { error: errPag } = await supabase.from("pagamentos_prestadores").insert([{
-              prestador_id: null,
-              prestador_nome: externoNome,
-              prestador_documento: externoAlocacao.documento.trim() || "",
-              os_id: osAlocando.id,
-              os_numero: osAlocando.numero || null,
-              quantidade_os: 1,
-              valor_liquido: custoFinal,
-              valor_servicos: custoFinal,
-              status: "pendente",
-              status_conferencia: "em_aberto",
-              status_pagamento: "pendente",
-              origem_lancamento: "os_direta",
-              categoria_financeira: "Custo Logístico",
-              periodo_inicio: dataServico,
-              periodo_fim: dataServico,
-              competencia: dataServico,
-              data_prevista_pagamento: vencimento,
-              impacto_dre: true,
-              impacto_fluxo_caixa: true,
-            }]);
-            if (errPag) console.warn("[AlocarPrestador] pagamentos_prestadores externo:", errPag.message);
+          const { data: rpcData, error: rpcError } = await supabase.rpc(
+            "f_registrar_pagamento_prestador_avulso",
+            {
+              p_os_id: osAlocando.id,
+              p_prestador_nome: externoNome,
+              p_prestador_documento: externoAlocacao.documento.trim() || null,
+              p_valor_liquido: custoFinal,
+              p_data_servico: dataServico,
+              p_data_vencimento: vencimento,
+            },
+          );
+          if (rpcError) throw new Error(rpcError.message);
+          const retorno = (rpcData || {}) as { ok?: boolean; motivo?: string };
+          if (retorno.ok === false) {
+            throw new Error(retorno.motivo || "Falha ao registrar o financeiro do prestador externo.");
           }
         } catch (finErr) {
-          console.warn("[AlocarPrestador] Falha ao gerar financeiro do externo:", finErr);
+          const msg = finErr instanceof Error ? finErr.message : "Erro desconhecido";
+          console.warn("[AlocarPrestador] Falha ao gerar financeiro do externo:", msg);
+          toast.error("OS alocada, mas o financeiro do prestador externo não foi registrado.", {
+            description: `${msg} Use "Alocar" novamente para reprocessar.`,
+          });
         }
       }
 
@@ -2232,13 +2233,22 @@ const OrdensServicoLista = () => {
                                      </Badge>
                                    )}
                                  </span>
-                                 <span className="text-[10px] font-bold text-orange-600">
-                                   {externoAtivo
-                                     ? (portadorExterno?.placaMoto || os.veiculoPlaca || "—")
-                                     : (os.veiculoPlaca || "—")}
-                                 </span>
-                               </div>
-                             </div>
+                                  <span className="text-[10px] font-bold text-orange-600">
+                                    {externoAtivo
+                                      ? (portadorExterno?.placaMoto || os.veiculoPlaca || "—")
+                                      : (os.veiculoPlaca || "—")}
+                                    {(() => {
+                                      const telRaw = externoAtivo
+                                        ? (portadorExterno?.telefoneWhatsapp || "")
+                                        : (os.prestadorTelefone || "");
+                                      const tel = formatarTelefoneMotorista(telRaw) || telRaw;
+                                      return tel ? (
+                                        <span className="ml-1 font-medium text-slate-500">· {tel}</span>
+                                      ) : null;
+                                    })()}
+                                  </span>
+                                </div>
+                              </div>
                              <Button
                                type="button"
                                variant="outline"
@@ -2298,6 +2308,34 @@ const OrdensServicoLista = () => {
                             botões extras "sem prestador") os botões quebram para
                             uma 2ª linha em vez de serem comprimidos/cortados. */}
                         <div className="flex flex-wrap items-center justify-end gap-1 [&>button]:shrink-0">
+                          {(() => {
+                            const resumoDiario = os.id ? diarioResumoPorOs[os.id] : undefined;
+                            const totalNotas = resumoDiario?.total || 0;
+                            const temFixada = Boolean(resumoDiario?.fixada);
+                            return (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className={`relative h-8 gap-1 px-2 text-[11px] font-bold ${
+                                  temFixada
+                                    ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                    : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                                }`}
+                                title={`Diário da OS${totalNotas ? ` — ${totalNotas} nota(s) da equipe` : ""}${temFixada ? " · possui nota fixada" : ""}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOsDiario(os);
+                                }}
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                {totalNotas > 0 && <span>{totalNotas}</span>}
+                                {temFixada && (
+                                  <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-white" />
+                                )}
+                              </Button>
+                            );
+                          })()}
                           {semPrestador && (
                             <>
                               <Button
@@ -2477,6 +2515,20 @@ const OrdensServicoLista = () => {
         </DialogContent>
       </Dialog>
 
+      {/* Diário da OS — Drawer lateral compartilhado da equipe */}
+      <DiarioOsDrawer
+        open={!!osDiario}
+        onOpenChange={(open) => { if (!open) setOsDiario(null); }}
+        os={DiarioOsAlvoDeOrdem(osDiario)}
+        onAlterou={() => {
+          const idAtual = osDiario?.id;
+          if (!idAtual) return;
+          void carregarResumoDiarioPorOs([idAtual]).then((mapa) => {
+            setDiarioResumoPorOs((prev) => ({ ...prev, ...mapa }));
+          });
+        }}
+      />
+
       {/* Modal Alocar Prestador */}
       <Dialog open={!!osAlocando} onOpenChange={(open) => { if (!open) fecharAlocacao(); }}>
         <DialogContent className="w-[96vw] max-w-2xl max-h-[92vh] overflow-y-auto">
@@ -2506,8 +2558,8 @@ const OrdensServicoLista = () => {
                 </div>
                 <p className="text-muted-foreground">
                   {statusPosAlocacao === "em_rota"
-                    ? "Ao alocar, o status muda para Em Rota e o financeiro (receber, pagar e pagamentos) é gerado automaticamente."
-                    : "Ao alocar, o status muda para Alocado e o financeiro (receber, pagar e pagamentos) é gerado automaticamente."}
+                    ? "Ao alocar, o status muda para Em Rota e o financeiro do prestador (pagar e pagamentos) é gerado automaticamente."
+                    : "Ao alocar, o status muda para Alocado e o financeiro do prestador (pagar e pagamentos) é gerado automaticamente."}
                 </p>
               </div>
             )}
@@ -2692,9 +2744,7 @@ const OrdensServicoLista = () => {
                     />
                   </div>
                 </div>
-                <p className="text-[11px] text-muted-foreground">
-                  Persistido em <code>carga.portadorExterno</code> (origem manual_tms) sem vínculo de prestador cadastrado — não gera erro de FK.
-                </p>
+
               </div>
             )}
 

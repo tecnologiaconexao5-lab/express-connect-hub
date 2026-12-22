@@ -290,8 +290,8 @@ describe("Template 2 — Orientação de Execução (padrão [DESPACHO])", () =>
     );
   });
 
-  it("rodapé com OBS. GERAL, requisito de baixa e canal da Torre (sem emojis)", () => {
-    expect(msg).toContain("OBS. GERAL: —");
+  it("rodapé omite OBS. GERAL vazio e mantém requisito de baixa e canal da Torre (sem emojis)", () => {
+    expect(msg).not.toContain("OBS. GERAL:");
     expect(msg).toContain("REQUISITO DE BAIXA: Comprovante enviado no WhatsApp ao finalizar.");
     expect(msg).toContain("CANAL DA TORRE: Acionar imediatamente em caso de atraso, espera ou divergência.");
     expect(linhas[linhas.length - 1]).toBe(

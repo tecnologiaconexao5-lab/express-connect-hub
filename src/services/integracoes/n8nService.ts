@@ -5,6 +5,8 @@
  * Nenhuma chave é exposta no console em produção.
  */
 
+import { validarUrlWebhookBrowser } from "@/lib/webhookGuard";
+
 export interface N8NResult<T = unknown> {
   ok: boolean;
   data?: T;
@@ -47,7 +49,14 @@ export async function testN8nConnection(): Promise<N8NResult> {
   const webhookUrl = import.meta.env.VITE_N8N_WEBHOOK_URL;
 
   const urlToTest = apiUrl || webhookUrl;
-  
+  if (!urlToTest) {
+    return { ok: false, error: 'Nenhuma URL do n8n configurada' };
+  }
+  const guard = validarUrlWebhookBrowser(urlToTest, "N8N-Test");
+  if (!guard.permitido) {
+    return { ok: false, error: guard.motivo };
+  }
+
   try {
     console.log(`[N8N] Testando conexão: ${urlToTest}`);
     
@@ -89,6 +98,11 @@ export async function triggerN8nWorkflow(
 
   if (!webhookUrl) {
     return { ok: false, error: 'VITE_N8N_WEBHOOK_URL não configurada' };
+  }
+
+  const guard = validarUrlWebhookBrowser(webhookUrl, "N8N");
+  if (!guard.permitido) {
+    return { ok: false, error: guard.motivo };
   }
 
   try {
@@ -154,6 +168,10 @@ export async function triggerN8nWorkflowOS(osData: {
   // Se houver um webhook específico para OS, usa ele diretamente via triggerN8nWorkflow
   // Caso contrário, usa o genérico VITE_N8N_WEBHOOK_URL
   if (specificWebhook) {
+    const guard = validarUrlWebhookBrowser(specificWebhook, "N8N-OS");
+    if (!guard.permitido) {
+      return { ok: false, error: guard.motivo };
+    }
     try {
       console.log(`[N8N] Usando webhook específico para OS: ${specificWebhook}`);
       const res = await fetch(specificWebhook, {
@@ -166,8 +184,8 @@ export async function triggerN8nWorkflowOS(osData: {
         }),
       });
       return { ok: res.ok, status: res.status };
-    } catch (e: any) {
-      return { ok: false, error: e.message };
+    } catch (e: unknown) {
+      return { ok: false, error: e instanceof Error ? e.message : "Erro de conexão" };
     }
   }
 

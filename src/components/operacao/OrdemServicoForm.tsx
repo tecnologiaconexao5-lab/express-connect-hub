@@ -124,19 +124,10 @@ import type { PedagioInfo } from "@/services/maps/types";
 import { ColetaReversaFields, emptyReversaFields, type ReversaFields } from "./ColetaReversaFields";
 import { disparaEventoAutomacao } from "@/services/integracoes/automacaoCentralService";
 import { registrarLog } from "@/services/integracoes/integrationLogger";
-import { enviarWebhookWhatsAppOSCriada } from "@/services/integracoes/whatsAppOSService";
-import { enviarWhatsAppAutomatico } from "@/services/whatsappAutomation";
 import { gerarRascunhoCte } from "@/services/fiscal/cteService";
 import { gerarRascunhoMdfe } from "@/services/fiscal/mdfeService";
 import { gerarRascunhoNfse } from "@/services/fiscal/nfseService";
 import { buscarCodigoIbge } from "@/services/fiscal/ibgeService";
-import {
-  gerarMensagemOSCriada,
-  gerarMensagemOSAtualizada,
-  gerarMensagemPrestadorAcionado,
-  gerarMensagemOSFinalizada,
-  gerarMensagemOcorrenciaOS,
-} from "@/services/osWhatsAppTemplates";
 import {
   normalizarSequenciaParadasOS,
   inserirParadaAntesDoRetorno,
@@ -3604,7 +3595,10 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
       const telefoneCliente = data.whatsappDestinatario || coleta?.telefone || "";
       const telefonePrestador = "";
 
-      const automacaoResult = await disparaEventoAutomacao(
+      // Disparo único e não-bloqueante (consolida os antigos 4 webhooks
+      // duplicados do salvamento). URLs locais/privadas são bloqueadas pelo
+      // webhookGuard sem gerar ERR_CONNECTION_REFUSED no Console.
+      void disparaEventoAutomacao(
         "operacional",
         tipoEvento,
         {
@@ -3626,67 +3620,7 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
           telefoneCliente: telefoneCliente.replace(/\D/g, ""),
           telefonePrestador: telefonePrestador.replace(/\D/g, "")
         }
-      );
-
-      if (automacaoResult.sucesso) {
-        console.log(`[AutomacaoCentral] ${tipoEvento} disparada com sucesso`);
-      } else {
-        console.warn(`[AutomacaoCentral] ${tipoEvento} falhou: ${automacaoResult.erro}`);
-      }
-
-      if (isNovaOS && telefoneCliente) {
-        await enviarWebhookWhatsAppOSCriada(
-          telefoneCliente,
-          {
-            origem: coleta?.endereco || "",
-            destino: entrega?.endereco || "",
-            cliente: data.cliente,
-            numeroOS: data.numero
-          }
-        );
-      }
-
-      const msgContext = {
-        numero: data.numero,
-        cliente: data.cliente,
-        origem: coleta?.endereco || "",
-        destino: entrega?.endereco || "",
-        prestador: data.prestador,
-        status: data.status,
-        placa: data.veiculoPlaca,
-      };
-
-      const osInicial = osInicialRef.current;
-      const prestadorMudou = !!data.prestador && data.prestador !== osInicial.prestador;
-      const statusFinalizada = data.status === "finalizada" && osInicial.status !== "finalizada";
-      const statusOcorrencia = data.status === "ocorrencia" && osInicial.status !== "ocorrencia";
-      const telefoneDestino = telefoneCliente || "5511912133010";
-
-      enviarWhatsAppAutomatico({
-        telefone: telefoneDestino,
-        mensagem: isNovaOS ? gerarMensagemOSCriada(msgContext) : gerarMensagemOSAtualizada(msgContext),
-      });
-
-      if (prestadorMudou) {
-        enviarWhatsAppAutomatico({
-          telefone: telefoneDestino,
-          mensagem: gerarMensagemPrestadorAcionado(msgContext),
-        });
-      }
-
-      if (statusFinalizada) {
-        enviarWhatsAppAutomatico({
-          telefone: telefoneDestino,
-          mensagem: gerarMensagemOSFinalizada(msgContext),
-        });
-      }
-
-      if (statusOcorrencia) {
-        enviarWhatsAppAutomatico({
-          telefone: telefoneDestino,
-          mensagem: gerarMensagemOcorrenciaOS(msgContext),
-        });
-      }
+      ).catch(() => {});
 
       onSalvar();
     } catch (e: any) {

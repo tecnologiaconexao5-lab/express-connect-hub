@@ -62,6 +62,8 @@ export default function EnvioProtocoloWhatsAppDialog({
     status: "enviado" | "erro";
     motivo?: string;
     protocoloUrl?: string | null;
+    instancia?: string | null;
+    statusHttp?: number | null;
   } | null>(null);
 
   const carregar = useCallback(async () => {
@@ -115,7 +117,12 @@ export default function EnvioProtocoloWhatsAppDialog({
         onEnviado?.();
         void carregar();
       } else {
-        setResultado({ status: "erro", motivo: res.motivo || "Falha no envio do protocolo." });
+        setResultado({
+          status: "erro",
+          motivo: res.motivo || "Falha no envio do protocolo.",
+          instancia: res.instancia ?? null,
+          statusHttp: res.statusHttp ?? null,
+        });
         toast.error(res.motivo || "Falha no envio do protocolo.");
       }
     } catch (e) {
@@ -247,6 +254,14 @@ export default function EnvioProtocoloWhatsAppDialog({
                     <AlertTriangle className="w-3.5 h-3.5" /> Falha no envio
                   </p>
                   <p className="mt-0.5">{resultado.motivo || "Tente novamente."}</p>
+                  {(resultado.instancia || resultado.statusHttp) && (
+                    <p className="mt-1 text-[11px] text-red-700/80">
+                      {[
+                        resultado.instancia ? `Instância: ${resultado.instancia}` : "",
+                        resultado.statusHttp ? `HTTP ${resultado.statusHttp}` : "",
+                      ].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
                 </div>
               )}
               {resultado?.status === "enviado" && (

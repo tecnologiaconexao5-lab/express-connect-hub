@@ -1,3 +1,5 @@
+import { validarUrlWebhookBrowser } from "@/lib/webhookGuard";
+
 export interface WhatsAppOSPayload {
   setor: "operacional";
   evento: "OS_CRIADA";
@@ -23,11 +25,13 @@ export async function enviarWebhookWhatsAppOSCriada(
   const webhookUrl = import.meta.env.VITE_N8N_WEBHOOK_OS_WHATSAPP_URL;
 
   if (!webhookUrl) {
-    console.log("[WHATSAPP OS] Webhook URL não configurado no .env (VITE_N8N_WEBHOOK_OS_WHATSAPP_URL)");
     return { sucesso: false, erro: "Webhook não configurado" };
   }
 
-  console.log("[WHATSAPP OS] Webhook URL:", webhookUrl);
+  const guard = validarUrlWebhookBrowser(webhookUrl, "WhatsAppOS");
+  if (!guard.permitido) {
+    return { sucesso: false, erro: guard.motivo };
+  }
 
   const telefoneFormatado = telefoneCliente.replace(/\D/g, "");
 

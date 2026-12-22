@@ -327,6 +327,8 @@ export interface OrdemServico {
   agendadaCotacao?: boolean;
   agendamentoCotacao?: string;
   prestador: string;
+  /** Telefone/WhatsApp do prestador (carregado na lista para exibição/cópia). */
+  prestadorTelefone?: string;
   veiculoAlocado: string;
   tipoOperacao: string;
   modalidade: string;

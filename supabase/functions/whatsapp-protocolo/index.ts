@@ -60,8 +60,26 @@ const PRIORIDADE_ORIGEM: Record<string, number> = {
   recrutamento_whatsapp_config: 4,
 };
 
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: corsHeaders });
+}
+
+function falha(
+  motivo: string,
+  statusHttp: number,
+  detalhe?: string | null,
+  instancia?: string | null,
+): Response {
+  return json({
+    ok: false,
+    status: "falhou",
+    motivo,
+    instancia: instancia ?? null,
+    status_http: statusHttp,
+    detalhe: detalhe ?? motivo,
+  }, statusHttp);
 }
 
 function limpar(valor: unknown): string {
@@ -274,26 +292,51 @@ function base64DeDataUrl(valor: string): string {
   return bruto.replace(/\s+/g, "");
 }
 
-async function obterPdfBase64(body: Body): Promise<{ ok: boolean; base64?: string; erro?: string }> {
+function tamanhoBytesBase64(b64: string): number {
+  const padding = (b64.match(/=+$/) || [""])[0].length;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
+
+function erroPdfGrande(bytes: number): string {
+  const mb = (bytes / (1024 * 1024)).toFixed(1).replace(".", ",");
+  return `PDF muito grande (${mb} MB; limite de 10 MB). Baixe o PDF e envie manualmente pelo WhatsApp Web ou reduza as fotos do protocolo.`;
+}
+
+async function obterPdfBase64(
+  body: Body,
+): Promise<{ ok: boolean; base64?: string; erro?: string; statusHttp?: number }> {
   const b64Body = limpar(body.pdf_base64);
   if (b64Body) {
     const b64 = base64DeDataUrl(b64Body);
-    if (!b64.startsWith("JVBER")) return { ok: false, erro: "Conteúdo recebido não é um PDF válido." };
+    const bytes = tamanhoBytesBase64(b64);
+    if (bytes > MAX_PDF_BYTES) {
+      return { ok: false, erro: erroPdfGrande(bytes), statusHttp: 413 };
+    }
+    if (!b64.startsWith("JVBER")) return { ok: false, erro: "Conteúdo recebido não é um PDF válido.", statusHttp: 400 };
     return { ok: true, base64: b64 };
   }
   const pdfUrl = limpar(body.pdf_url);
-  if (!pdfUrl) return { ok: false, erro: "Informe pdf_url ou pdf_base64." };
+  if (!pdfUrl) return { ok: false, erro: "Informe pdf_url ou pdf_base64.", statusHttp: 400 };
   try {
     const resp = await fetch(pdfUrl, { signal: AbortSignal.timeout(20000) });
-    if (!resp.ok) return { ok: false, erro: `Falha ao baixar o PDF (HTTP ${resp.status}).` };
+    if (!resp.ok) {
+      return { ok: false, erro: `Falha ao baixar o PDF (HTTP ${resp.status}).`, statusHttp: 400 };
+    }
     const buf = await resp.arrayBuffer();
     const bytes = new Uint8Array(buf);
+    if (bytes.length > MAX_PDF_BYTES) {
+      return { ok: false, erro: erroPdfGrande(bytes.length), statusHttp: 413 };
+    }
     if (bytes.length < 4 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
-      return { ok: false, erro: "Arquivo baixado não é um PDF válido." };
+      return { ok: false, erro: "Arquivo baixado não é um PDF válido.", statusHttp: 400 };
     }
     return { ok: true, base64: arrayBufferParaBase64(buf) };
   } catch (err) {
-    return { ok: false, erro: err instanceof Error ? err.message : "Falha ao baixar o PDF." };
+    return {
+      ok: false,
+      erro: err instanceof Error ? err.message : "Falha ao baixar o PDF.",
+      statusHttp: 400,
+    };
   }
 }
 
@@ -305,20 +348,21 @@ async function enviarMediaEvolution(
   caption: string,
 ): Promise<{ ok: boolean; messageId?: string; erro?: string; status?: number }> {
   const endpoint = `${cfg.url}/message/sendMedia/${encodeURIComponent(cfg.instance)}`;
+  // No máximo 2 tentativas e 15s por tentativa (evita estourar o timeout da função).
   const tentativas: Array<Record<string, unknown>> = [
     { number: numero, mediatype: "document", mimetype: "application/pdf", caption, media: base64, fileName: filename },
     { number: numero, media: base64, fileName: filename, mediatype: "document", mimetype: "application/pdf", caption },
-    { number: numero, media: `data:application/pdf;base64,${base64}`, fileName: filename, mimetype: "application/pdf", caption },
   ];
 
   let ultimoErro = "";
+  let ultimoStatus: number | undefined;
   for (const payload of tentativas) {
     try {
       const resp = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: cfg.apiKey },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.timeout(15000),
       });
       const raw = await resp.text();
       let parsed: Record<string, unknown> = {};
@@ -333,6 +377,7 @@ async function enviarMediaEvolution(
         return { ok: true, messageId, status: resp.status };
       }
       ultimoErro = limpar(parsed["message"]) || `HTTP ${resp.status}`;
+      ultimoStatus = resp.status;
       if (resp.status !== 400 && resp.status !== 422) {
         return { ok: false, erro: ultimoErro, status: resp.status };
       }
@@ -340,12 +385,63 @@ async function enviarMediaEvolution(
       ultimoErro = err instanceof Error ? err.message : "Erro de conexão com a Evolution API";
     }
   }
-  return { ok: false, erro: ultimoErro || "Falha no envio pela Evolution API" };
+  return { ok: false, erro: ultimoErro || "Falha no envio pela Evolution API", status: ultimoStatus };
+}
+
+const ESTADOS_EVOLUTION_DESCONECTADOS = new Set([
+  "close",
+  "closed",
+  "disconnected",
+  "desconectado",
+  "offline",
+  "logout",
+]);
+
+async function evolutionConfirmaDesconectado(
+  cfg: EvolutionConfig,
+): Promise<{ confirmado: boolean; estado: string | null; detalhe?: string }> {
+  const url = `${cfg.url}/instance/connectionState/${encodeURIComponent(cfg.instance)}`;
+  try {
+    const resp = await fetch(url, {
+      method: "GET",
+      headers: { apikey: cfg.apiKey },
+      signal: AbortSignal.timeout(8000),
+    });
+    const raw = await resp.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = raw ? JSON.parse(raw) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!resp.ok) {
+      return { confirmado: false, estado: null, detalhe: `connectionState HTTP ${resp.status}` };
+    }
+    const instance = parsed["instance"] as Record<string, unknown> | undefined;
+    const estadoBruto =
+      instance?.["state"] ??
+      parsed["state"] ??
+      parsed["connectionState"] ??
+      parsed["status"];
+    const estado = limpar(estadoBruto).toLowerCase() || null;
+    return {
+      confirmado: !!estado && ESTADOS_EVOLUTION_DESCONECTADOS.has(estado),
+      estado,
+    };
+  } catch (err) {
+    return {
+      confirmado: false,
+      estado: null,
+      detalhe: err instanceof Error ? err.message : "Falha ao consultar connectionState",
+    };
+  }
 }
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (req.method !== "POST") return json({ ok: false, status: "falhou", motivo: "Método não permitido" }, 405);
+  if (req.method !== "POST") {
+    return falha("Método não permitido", 405, "Use POST.");
+  }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -354,34 +450,37 @@ serve(async (req) => {
   // Somente usuário autenticado com perfil STAFF do TMS pode enviar protocolos.
   const auth = await validarStaff(supabase, req);
   if (!auth.ok) {
-    return json({ ok: false, status: "falhou", motivo: auth.erro || "Acesso negado." }, auth.httpStatus || 401);
+    return falha(auth.erro || "Acesso negado.", auth.httpStatus || 401);
   }
 
   let body: Body;
   try {
     body = (await req.json()) as Body;
   } catch {
-    return json({ ok: false, status: "falhou", motivo: "JSON inválido" }, 400);
+    return falha("JSON inválido", 400, "Corpo da requisição não é um JSON válido.");
   }
 
   const numero = normalizarTelefoneWhatsApp(body.telefone);
   if (!telValido(numero)) {
-    return json({ ok: false, status: "falhou", motivo: "Telefone de WhatsApp inválido ou ausente." }, 422);
+    return falha("Telefone de WhatsApp inválido ou ausente.", 422);
   }
 
   const pdf = await obterPdfBase64(body);
   if (!pdf.ok || !pdf.base64) {
-    return json({ ok: false, status: "falhou", motivo: pdf.erro || "PDF de protocolo ausente." }, 400);
+    return falha(
+      pdf.erro || "PDF de protocolo ausente.",
+      pdf.statusHttp || 400,
+      pdf.erro || "PDF de protocolo ausente.",
+    );
   }
 
   const candidatos = await coletarCandidatos(supabase);
   const cfg = escolherCfg(candidatos);
   if (!cfg) {
-    return json({
-      ok: false,
-      status: "falhou",
-      motivo: "Evolution API não configurada (secrets EVOLUTION_* ausentes e nenhuma instância com URL/API Key).",
-    }, 503);
+    return falha(
+      "Evolution API não configurada (secrets EVOLUTION_* ausentes e nenhuma instância com URL/API Key).",
+      503,
+    );
   }
 
   const filename = limpar(body.filename) || "Protocolo_Entrega.pdf";
@@ -389,18 +488,38 @@ serve(async (req) => {
   const envio = await enviarMediaEvolution(cfg, numero, pdf.base64, filename, caption);
 
   if (!envio.ok) {
-    try {
-      await supabase
-        .from("whatsapp_instancias")
-        .update({ status: "desconectado", atualizado_em: new Date().toISOString() })
-        .eq("nome", cfg.instance);
-    } catch (_e) { /* best-effort */ }
+    const motivo = envio.erro || "Falha no envio do protocolo.";
+    let instanciaMarcada = false;
+    let estadoInstancia: string | null = null;
+    // Não derrubar o status por timeout/5xx genérico: só marca "desconectado"
+    // quando a própria Evolution confirma estado fechado/desconectado.
+    const conexao = await evolutionConfirmaDesconectado(cfg);
+    estadoInstancia = conexao.estado;
+    if (conexao.confirmado) {
+      try {
+        await supabase
+          .from("whatsapp_instancias")
+          .update({ status: "desconectado", atualizado_em: new Date().toISOString() })
+          .eq("nome", cfg.instance);
+        instanciaMarcada = true;
+      } catch (_e) { /* best-effort */ }
+    }
+    const detalhe = [
+      motivo,
+      envio.status != null ? `Evolution HTTP ${envio.status}` : "",
+      conexao.estado ? `connectionState=${conexao.estado}` : conexao.detalhe || "",
+    ].filter(Boolean).join(" | ");
     return json({
       ok: false,
       status: "falhou",
-      motivo: envio.erro || "Falha no envio do protocolo.",
+      motivo,
       instancia: cfg.instance,
+      status_http: 502,
+      detalhe,
       origem: cfg.origem,
+      evolution_status: envio.status ?? null,
+      estado_instancia: estadoInstancia,
+      instancia_marcada_desconectada: instanciaMarcada,
     }, 502);
   }
 

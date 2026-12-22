@@ -1,3 +1,5 @@
+import { validarUrlWebhookBrowser } from "@/lib/webhookGuard";
+
 export interface EnviarWhatsAppParams {
   telefone?: string;
   mensagem: string;
@@ -20,10 +22,12 @@ export async function enviarWhatsAppAutomatico({
   const webhookUrl = getWebhookUrl();
 
   if (!webhookUrl) {
-    console.warn(
-      "[WhatsAppAutomation] URL do webhook não configurada (VITE_N8N_WEBHOOK_URL)"
-    );
     return { sucesso: false, erro: "Webhook URL não configurada" };
+  }
+
+  const guard = validarUrlWebhookBrowser(webhookUrl, "WhatsAppAutomation");
+  if (!guard.permitido) {
+    return { sucesso: false, erro: guard.motivo };
   }
 
   const telefoneFormatado = (telefone || TELEFONE_FALLBACK).replace(/\D/g, "");

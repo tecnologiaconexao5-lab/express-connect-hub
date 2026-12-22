@@ -166,7 +166,7 @@ const queryClient = new QueryClient();
 
 const App = () => {
   useEffect(() => {
-    eventProcessorWorker.iniciar(10000);
+    eventProcessorWorker.iniciar(30000);
     return () => eventProcessorWorker.parar();
   }, []);
 

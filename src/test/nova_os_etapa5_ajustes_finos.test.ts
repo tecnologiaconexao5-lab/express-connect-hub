@@ -19,7 +19,7 @@ const mapperSrc = readSrc("src/lib/dbMappers.ts");
 describe("1) Prestador exibido pelo NOME (nunca UUID)", () => {
   it("1.1 lista resolve os uuid via tabela prestadores e mantém o id para gravação", () => {
     expect(listaSrc).toContain('.from("prestadores")');
-    expect(listaSrc).toContain('.select("id, nome_completo")');
+    expect(listaSrc).toContain('.select("id, nome_completo, telefone, whatsapp")');
     expect(listaSrc).toContain("prestador: prestadorUuid ? (nomesPrestador[prestadorUuid] || \"\") : (os.prestador || \"\")");
     expect(listaSrc).toContain("prestadorId: prestadorUuid || undefined");
   });

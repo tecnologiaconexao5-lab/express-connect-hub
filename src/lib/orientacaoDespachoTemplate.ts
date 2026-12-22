@@ -405,7 +405,7 @@ const resolverObservacaoPonto = (ponto: PontoOrientacaoDespacho): string =>
     ponto?.observacoes,
     ponto?.instrucoes,
     ponto?.referencia,
-  ) || "—";
+  );
 
 const montarConsultaMaps = (ponto: PontoOrientacaoDespacho): string => {
   const partes = [
@@ -440,7 +440,7 @@ export function gerarOrientacaoDespacho(data: DadosOrientacaoDespacho): string {
       d.instrucoesOperacionaisOS,
       d.observacoes,
       d.observacao,
-    ) || "—";
+    );
 
   const linhas: string[] = [
     `[DESPACHO] ${numeroOS}`,
@@ -474,13 +474,15 @@ export function gerarOrientacaoDespacho(data: DadosOrientacaoDespacho): string {
     linhas.push(`Horário: ${horario}`);
     linhas.push(`Procurar: ${procurar}`);
     linhas.push(`${verbo}: ${itens}`);
-    linhas.push(`Obs.: ${observacaoPonto}`);
+    if (observacaoPonto) linhas.push(`Obs.: ${observacaoPonto}`);
     linhas.push(`Rota: ${rota}`);
     linhas.push("");
   });
 
-  linhas.push(`OBS. GERAL: ${observacaoGeral}`);
-  linhas.push("");
+  if (observacaoGeral) {
+    linhas.push(`OBS. GERAL: ${observacaoGeral}`);
+    linhas.push("");
+  }
   linhas.push("REQUISITO DE BAIXA: Comprovante enviado no WhatsApp ao finalizar.");
   linhas.push("CANAL DA TORRE: Acionar imediatamente em caso de atraso, espera ou divergência.");
 

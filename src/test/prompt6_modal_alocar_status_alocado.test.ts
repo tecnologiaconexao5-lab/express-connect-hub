@@ -35,8 +35,8 @@ describe("1) Modal Alocar Prestador — abas Cadastrado | Externo / Avulso", () 
     expect(LISTA).toContain("Rota:");
     expect(LISTA).toContain("Veículo:");
     expect(LISTA).toContain("Repasse previsto:");
-    expect(LISTA).toContain("Ao alocar, o status muda para Alocado e o financeiro (receber, pagar e pagamentos) é gerado automaticamente.");
-    expect(LISTA).toContain("Ao alocar, o status muda para Em Rota e o financeiro (receber, pagar e pagamentos) é gerado automaticamente.");
+    expect(LISTA).toContain("Ao alocar, o status muda para Alocado e o financeiro do prestador (pagar e pagamentos) é gerado automaticamente.");
+    expect(LISTA).toContain("Ao alocar, o status muda para Em Rota e o financeiro do prestador (pagar e pagamentos) é gerado automaticamente.");
     expect(LISTA).not.toContain("O status da OS é preservado");
   });
 
@@ -83,22 +83,21 @@ describe("1) Modal Alocar Prestador — abas Cadastrado | Externo / Avulso", () 
     expect(LISTA).toContain("Status após alocar");
     expect(LISTA).toContain('setStatusPosAlocacao("alocado")');
     expect(LISTA).toContain('setStatusPosAlocacao("em_rota")');
-    expect(LISTA).toContain('const STATUS_PERMITEM_ALOCACAO = ["rascunho", "em_analise", "pendente", "aberta", "agendada"]');
-    expect(LISTA).toContain("if (STATUS_PERMITEM_ALOCACAO.includes(statusAtual))");
+    expect(LISTA).toContain("resolverStatusAposAlocacao(osAlocando.status, statusPosAlocacao)");
+    expect(LISTA).toContain("if ((STATUS_PERMITEM_ALOCACAO as readonly string[]).includes(statusAtual))");
     expect(LISTA).toContain("payloadUpdate.status = statusNovo;");
   });
 
   it("1.5 financeiro para ambos os modos (Cadastrado via trigger; Externo sem FK/duplicidade)", () => {
     // Cadastrado: mesmo UUID em prestador/prestador_id dispara trigger M80.
     expect(LISTA).toContain("prestador_id: prestadorAlocacao");
-    // Externo: sem prestador_id; financeiro manual idempotente por os_id.
-    expect(LISTA).toContain('from("financeiro_pagar")');
-    expect(LISTA).toContain('from("pagamentos_prestadores")');
-    expect(LISTA).toContain("if (!pagarExistente)");
-    expect(LISTA).toContain("if (!pagamentoExistente)");
-    expect(LISTA).toContain("Prestador externo/avulso — sem prestador_id cadastrado");
-    expect(LISTA).toContain("prestador_id: null,");
-    expect(LISTA).toContain("fornecedor_id: null,");
+    // Externo: sem prestador_id; financeiro atômico/idempotente via RPC SECURITY DEFINER.
+    expect(LISTA).toContain('"f_registrar_pagamento_prestador_avulso"');
+    expect(LISTA).toContain("p_os_id: osAlocando.id");
+    expect(LISTA).toContain("p_prestador_nome: externoNome");
+    expect(LISTA).toContain("p_valor_liquido: custoFinal");
+    expect(LISTA).not.toContain('.from("financeiro_pagar").insert');
+    expect(LISTA).not.toContain('.from("pagamentos_prestadores").insert');
     // Histórico/log da OS atualizado junto da alocação
     expect(LISTA).toContain("Prestador externo/avulso alocado");
     expect(LISTA).toContain("Prestador alocado");

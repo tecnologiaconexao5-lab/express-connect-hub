@@ -10,13 +10,15 @@ interface WorkerStatus {
   erros: number;
 }
 
-let workerInterval: ReturnType<typeof setInterval> | null = null;
+let workerTimer: ReturnType<typeof setTimeout> | null = null;
 let estado: WorkerEstado = "parado";
 let ultimoCiclo: string | null = null;
 let processados = 0;
 let erros = 0;
 let processandoAgora = false;
 let errosConsecutivos = 0;
+let intervaloBaseMs = 30000;
+let intervaloAtualMs = 30000;
 const listeners: Array<(status: WorkerStatus) => void> = [];
 
 let ultimoScanDocumentos: string | null = null;
@@ -27,20 +29,36 @@ function notificar() {
   for (const fn of listeners) fn(status);
 }
 
+function agendarProximo(delayMs: number) {
+  if (workerTimer) {
+    clearTimeout(workerTimer);
+    workerTimer = null;
+  }
+  if (estado !== "rodando") return;
+  workerTimer = setTimeout(() => {
+    void cicloProcessamento();
+  }, Math.max(1000, delayMs));
+}
+
+function marcarScanDocumentos() {
+  ultimoScanDocumentos = new Date().toISOString();
+}
+
 export const eventProcessorWorker = {
-  iniciar(intervaloMs = 10000) {
-    if (workerInterval) return;
+  iniciar(intervaloMs = 30000) {
+    if (workerTimer) return;
+    intervaloBaseMs = Math.max(1000, Number.isFinite(intervaloMs) ? intervaloMs : 30000);
+    intervaloAtualMs = intervaloBaseMs;
     estado = "rodando";
     errosConsecutivos = 0;
-    workerInterval = setInterval(cicloProcessamento, intervaloMs);
     notificar();
-    cicloProcessamento();
+    void cicloProcessamento();
   },
 
   parar() {
-    if (workerInterval) {
-      clearInterval(workerInterval);
-      workerInterval = null;
+    if (workerTimer) {
+      clearTimeout(workerTimer);
+      workerTimer = null;
     }
     estado = "parado";
     notificar();
@@ -71,17 +89,28 @@ export function onEventProcessorStatusChange(fn: (status: WorkerStatus) => void)
 async function cicloProcessamento() {
   if (processandoAgora) return;
   processandoAgora = true;
+  let teveEventos = false;
 
   try {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+
+    const { data: sessao } = await supabase.auth.getSession();
+    if (!sessao?.session) {
+      return;
+    }
+
     const { data: eventos } = await supabase
       .from("eventos_oficiais")
-      .select("*")
+      .select("id, event_type, entity_id, payload, metadata")
       .is("processed_at", null)
       .eq("status", "active")
       .order("created_at", { ascending: true })
       .limit(20);
 
-    if (eventos && eventos.length > 0) {
+    teveEventos = !!(eventos && eventos.length > 0);
+    if (teveEventos) {
       for (const evento of eventos as EventoOficial[]) {
         try {
           await processarEvento(evento);
@@ -107,6 +136,13 @@ async function cicloProcessamento() {
     ultimoCiclo = new Date().toISOString();
     processandoAgora = false;
     notificar();
+    // Backoff quando não há eventos pendentes: 30s -> 60s; volta ao base se houver eventos.
+    if (teveEventos) {
+      intervaloAtualMs = intervaloBaseMs;
+    } else {
+      intervaloAtualMs = Math.min(60000, Math.max(intervaloBaseMs, intervaloAtualMs * 2));
+    }
+    agendarProximo(intervaloAtualMs);
   }
 }
 
@@ -325,7 +361,7 @@ async function processarEvento(evento: EventoOficial): Promise<void> {
     .update({
       processed_at: new Date().toISOString(),
       metadata: {
-        ...((evento.metadata as Record<string, any>) || {}),
+        ...((evento.metadata as Record<string, unknown>) || {}),
         processed_by: "eventProcessorWorker",
         processed_at: new Date().toISOString(),
       },
@@ -351,14 +387,20 @@ async function executarScanDocumentos(): Promise<void> {
       .limit(1)
       .maybeSingle();
 
-    if (!automacao) return;
+    if (!automacao) {
+      marcarScanDocumentos();
+      return;
+    }
 
     const { data: candidatos } = await supabase
       .from("recrutamento_candidatos")
       .select("id, nome, documentos")
       .not("documentos", "is", null);
 
-    if (!candidatos || candidatos.length === 0) return;
+    if (!candidatos || candidatos.length === 0) {
+      marcarScanDocumentos();
+      return;
+    }
 
     const hoje = new Date();
     hoje.setHours(0, 0, 0, 0);
@@ -422,7 +464,7 @@ async function executarScanDocumentos(): Promise<void> {
       }
     }
 
-    ultimoScanDocumentos = new Date().toISOString();
+    marcarScanDocumentos();
   } catch (err) {
     console.error("[EventProcessor] Erro no scan de documentos:", err);
   }

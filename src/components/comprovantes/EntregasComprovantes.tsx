@@ -44,6 +44,15 @@ import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import { eventTypeToLabel } from "@/components/torre-controle/eventAdapter";
 import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
 import { gerarOrientacaoDespacho } from "@/lib/orientacaoDespachoTemplate";
+import DiarioOsDrawer from "@/components/operacao/DiarioOsDrawer";
+import {
+  filtrarEventosDiario,
+  formatarDataHoraDiarioBR,
+  listarDiarioOS,
+  obterNotasFixadasDiario,
+  type EventoDiarioOS,
+} from "@/services/operacao/diarioOsService";
+import { useRealtimeTabelas } from "@/hooks/useRealtimeTabelas";
 
 interface EntregasComprovantesProps {
   osId: string;
@@ -97,6 +106,39 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   const [pontoManual, setPontoManual] = useState<PontoComprovanteOS | null>(null);
   const [dialogEnvioOpen, setDialogEnvioOpen] = useState(false);
   const [previewPdf, setPreviewPdf] = useState<{ url: string; filename: string } | null>(null);
+  const [diarioEventos, setDiarioEventos] = useState<EventoDiarioOS[]>([]);
+  const [diarioOpen, setDiarioOpen] = useState(false);
+
+  const carregarDiario = useCallback(async () => {
+    if (!osId) {
+      setDiarioEventos([]);
+      return;
+    }
+    try {
+      const lista = await listarDiarioOS(osId);
+      setDiarioEventos(lista);
+    } catch {
+      // leitura resiliente do diário
+    }
+  }, [osId]);
+
+  useEffect(() => {
+    void carregarDiario();
+  }, [carregarDiario]);
+
+  useRealtimeTabelas({
+    canal: `entregas-diario-os-${osId || "none"}`,
+    tabelas: osId
+      ? [
+          { table: "os_historico", filter: `os_id=eq.${osId}` },
+          { table: "eventos_oficiais", filter: `entity_id=eq.${osId}` },
+          { table: "ordens_servico", filter: `id=eq.${osId}` },
+        ]
+      : [],
+    onChange: () => carregarDiario(),
+    intervaloPollingMs: 20000,
+    enabled: Boolean(osId),
+  });
 
   const carregar = useCallback(async () => {
     if (!osId) {
@@ -651,6 +693,63 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         </TabsContent>
 
         <TabsContent value="timeline" className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1">
+          {/* Diário da OS — notas internas da equipe (mesmo serviço/feed do Drawer) */}
+          {(() => {
+            const fixadas = obterNotasFixadasDiario(diarioEventos);
+            const manuais = filtrarEventosDiario(diarioEventos, "equipe");
+            return (
+              <div className="mb-4 rounded-2xl border border-orange-100 bg-orange-50/40 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-orange-800">
+                    <MessageCircle className="w-3.5 h-3.5" /> Diário da Equipe
+                    {manuais.length > 0 && (
+                      <Badge variant="outline" className="text-[9px] border-orange-200 text-orange-700">
+                        {manuais.length} nota{manuais.length > 1 ? "s" : ""}
+                      </Badge>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1 border-orange-300 bg-white text-[10px] font-bold text-orange-800 hover:bg-orange-100"
+                    onClick={() => setDiarioOpen(true)}
+                  >
+                    <MessageCircle className="h-3 w-3" /> Abrir registro rápido / notas fixadas
+                  </Button>
+                </div>
+                {fixadas.length > 0 && (
+                  <div className="space-y-1.5">
+                    {fixadas.map((n) => (
+                      <div key={`tl-fix-${n.id}`} className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5">
+                        <p className="text-[10px] font-bold text-amber-900">
+                          📌 {n.categoria || "Atualização"} · {n.autor || "Equipe"} · {formatarDataHoraDiarioBR(n.createdAt)}
+                        </p>
+                        <p className="text-[11px] text-slate-700 whitespace-pre-wrap">{n.texto}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {manuais.length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    Nenhuma nota manual da equipe registrada. Use o Diário para passar informações do turno.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {manuais.slice(0, 5).map((n) => (
+                      <div key={`tl-nota-${n.id}`} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                        <p className="text-[10px] font-bold text-slate-600">
+                          {n.categoria || "Atualização"} · {n.autor || "Equipe"} · {formatarDataHoraDiarioBR(n.createdAt)}
+                        </p>
+                        <p className="text-[11px] text-slate-700 whitespace-pre-wrap">{n.texto}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {!resumo || resumo.timeline.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 p-8 text-center">
               <Clock className="w-8 h-8 text-slate-300 mx-auto mb-2" />
@@ -707,6 +806,20 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         numeroOs={resumo?.numero || numeroOs}
         clienteId={resumo?.clienteId || null}
         onEnviado={() => void carregar()}
+      />
+
+      <DiarioOsDrawer
+        open={diarioOpen}
+        onOpenChange={setDiarioOpen}
+        os={{
+          id: osId,
+          numero: resumo?.numero || numeroOs || null,
+          cliente: resumo?.cliente || null,
+          status: resumo?.status || null,
+          prestador: resumo?.prestadorNome || null,
+          placa: resumo?.placa || null,
+        }}
+        onAlterou={() => void carregarDiario()}
       />
 
       <Dialog

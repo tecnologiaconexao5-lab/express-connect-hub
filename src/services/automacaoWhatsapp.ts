@@ -4,6 +4,8 @@
  * Não bloqueia o salvamento de OS ou Orçamento em caso de falha
  */
 
+import { validarUrlWebhookBrowser } from "@/lib/webhookGuard";
+
 export type TipoWebhook = "nova_os" | "orcamento" | "followup" | "status_update";
 
 export interface WebhookPayload {
@@ -49,11 +51,13 @@ const getTelefoneFormatado = (telefone?: string): string => {
  */
 export const enviarWebhookN8n = async (payload: WebhookPayload): Promise<boolean> => {
   if (!WEBHOOK_N8N_URL) {
-    console.warn("[WEBHOOK N8N] URL não configurada no .env (VITE_N8N_WEBHOOK_WHATSAPP_URL)");
     return false;
   }
 
-  console.log("[WEBHOOK N8N] Payload enviado:", JSON.stringify(payload, null, 2));
+  const guard = validarUrlWebhookBrowser(WEBHOOK_N8N_URL, "AutomacaoWhatsapp");
+  if (!guard.permitido) {
+    return false;
+  }
 
   try {
     const controller = new AbortController();

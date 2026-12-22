@@ -205,6 +205,69 @@ export interface ResultadoEnvioProtocolo {
   filename?: string;
   totalFotos: number;
   messageId?: string | null;
+  instancia?: string | null;
+  statusHttp?: number | null;
+  detalhe?: string | null;
+}
+
+export interface ErroEdgeEstruturado {
+  motivo: string;
+  instancia: string | null;
+  statusHttp: number | null;
+  detalhe: string | null;
+}
+
+function textoErro(valor: unknown): string {
+  return valor == null ? "" : String(valor).trim();
+}
+
+/**
+ * Extrai a resposta real da Edge Function em erros HTTP (FunctionsHttpError).
+ * O supabase.functions.invoke só expõe `error.message` genérico; o corpo JSON
+ * da Edge (motivo/instancia/status_http/detalhe) fica em `error.context`.
+ */
+export async function extrairErroEdge(error: unknown): Promise<ErroEdgeEstruturado> {
+  const erro = (error || {}) as {
+    message?: unknown;
+    status?: unknown;
+    context?: Response | null;
+  };
+  const ctx = erro.context || null;
+  let corpo: Record<string, unknown> = {};
+  let textoBruto = "";
+  if (ctx) {
+    try {
+      const cloneJson = ctx.clone();
+      const parsed = await cloneJson.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        corpo = parsed as Record<string, unknown>;
+      }
+    } catch {
+      try {
+        textoBruto = await ctx.clone().text();
+      } catch {
+        textoBruto = "";
+      }
+    }
+  }
+  const statusDoErro = typeof erro.status === "number" && Number.isFinite(erro.status)
+    ? erro.status
+    : null;
+  const statusDoCorpo = Number(corpo.status_http);
+  const statusHttp = statusDoErro ?? (Number.isFinite(statusDoCorpo) && statusDoCorpo > 0 ? statusDoCorpo : ctx?.status ?? null);
+  const motivo =
+    textoErro(corpo.motivo) ||
+    textoErro(corpo.erro) ||
+    textoErro(corpo.message) ||
+    textoErro(textoBruto) ||
+    textoErro(erro.message) ||
+    "Falha no envio do protocolo.";
+  return {
+    motivo,
+    instancia: textoErro(corpo.instancia) || null,
+    statusHttp,
+    detalhe: textoErro(corpo.detalhe) || textoErro(textoBruto) || null,
+  };
 }
 
 export interface EnviarProtocoloInput {
@@ -290,15 +353,36 @@ export async function enviarProtocoloWhatsApp(
     try {
       const { data, error } = await supabase.functions.invoke("whatsapp-protocolo", { body });
       if (error) {
-        resposta = { ok: false, motivo: error.message };
+        const info = await extrairErroEdge(error);
+        resposta = {
+          ok: false,
+          status: "falhou",
+          motivo: info.motivo,
+          erro: info.motivo,
+          instancia: info.instancia,
+          status_http: info.statusHttp,
+          detalhe: info.detalhe,
+        };
       } else {
         resposta = (data || {}) as RespostaEnvioWhatsApp;
       }
     } catch (err) {
-      resposta = { ok: false, motivo: err instanceof Error ? err.message : "Falha ao invocar a Edge whatsapp-protocolo." };
+      const info = await extrairErroEdge(err);
+      resposta = {
+        ok: false,
+        status: "falhou",
+        motivo: info.motivo,
+        erro: info.motivo,
+        instancia: info.instancia,
+        status_http: info.statusHttp,
+        detalhe: info.detalhe,
+      };
     }
 
     const interpretado = interpretarRespostaEnvioWhatsApp(resposta);
+    const instancia = resposta?.instancia ?? null;
+    const statusHttp = resposta?.status_http ?? null;
+    const detalhe = resposta?.detalhe ?? null;
     // URL só é registrada se o upload em paralelo concluiu com sucesso.
     protocoloUrl = await uploadPromise;
     await registrarEnvioProtocolo({
@@ -314,6 +398,9 @@ export async function enviarProtocoloWhatsApp(
         filename,
         total_fotos: totalFotos,
         message_id: interpretado.messageId || null,
+        instancia,
+        status_http: statusHttp,
+        detalhe,
       },
     });
 
@@ -325,6 +412,9 @@ export async function enviarProtocoloWhatsApp(
       filename,
       totalFotos,
       messageId: interpretado.messageId || null,
+      instancia,
+      statusHttp,
+      detalhe,
     };
   } catch (e) {
     const motivo = e instanceof Error ? e.message : "Falha no envio do protocolo.";

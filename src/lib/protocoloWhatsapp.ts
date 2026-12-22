@@ -236,6 +236,9 @@ export interface RespostaEnvioWhatsApp {
   motivo?: string;
   message_id?: string | null;
   erro?: string;
+  instancia?: string | null;
+  status_http?: number | null;
+  detalhe?: string | null;
 }
 
 /** Só considera "enviado" quando a Edge confirma ok=true E status="enviado". */

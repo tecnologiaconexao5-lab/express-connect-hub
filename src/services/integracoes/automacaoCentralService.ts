@@ -1,3 +1,5 @@
+import { validarUrlWebhookBrowser } from "@/lib/webhookGuard";
+
 export type SetorAutomacao = "operacional" | "prestadores" | "comercial" | "financeiro" | "gestao";
 
 export type TipoEventoOperacional =
@@ -136,8 +138,12 @@ export async function disparaEventoAutomacao(
   const webhookUrl = getWebhookUrl();
 
   if (!webhookUrl) {
-    console.warn("[AutomacaoCentral] Webhook não configurado no .env (VITE_N8N_WEBHOOK_OS). Pulando automação.");
     return { sucesso: false, erro: "Webhook não configurado" };
+  }
+
+  const guard = validarUrlWebhookBrowser(webhookUrl, "AutomacaoCentral");
+  if (!guard.permitido) {
+    return { sucesso: false, erro: guard.motivo, webhookUrl };
   }
 
   const payload: AutomacaoPayload = {
