@@ -1050,6 +1050,8 @@ export interface EvidenciaPontoComprovante {
   /** Origem da evidência: POD do App ou anexo manual do TMS. */
   origem?: "app" | "manual";
   legenda?: string;
+  /** Tipo/etapa escolhido na modal de evidência manual (jsonb fotos[].tipo_foto). */
+  tipo_foto?: string | null;
   path?: string | null;
   id?: string | null;
 }
@@ -1509,11 +1511,18 @@ export async function buscarComprovanteOS(
         (manual.fotos || []).forEach((foto, idxFoto) => {
           if (!foto.url) return;
           if (ponto.evidencia.some((ev) => ev.url === foto.url)) return;
-          const legenda = (foto.legenda || "").trim() || `Foto manual ${idxFoto + 1}`;
+          const tipoFoto = String(foto.tipo_foto || "").trim();
+          const legendaBruta = String(foto.legenda || "").trim();
+          const legenda = legendaBruta || tipoFoto || `Foto manual ${idxFoto + 1}`;
+          const label =
+            tipoFoto && legendaBruta && tipoFoto.toLowerCase() !== legendaBruta.toLowerCase()
+              ? `${tipoFoto} · ${legendaBruta}`
+              : tipoFoto || legenda;
           ponto.evidencia.push({
             url: foto.url,
-            label: legenda,
+            label,
             legenda,
+            tipo_foto: tipoFoto || null,
             origem: "manual",
             path: foto.path || null,
             id: foto.id || null,

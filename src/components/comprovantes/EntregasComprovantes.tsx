@@ -235,9 +235,15 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
       (ponto.evidencia || []).forEach((ev, idx) => {
         if (!ev.url) return;
         const ext = ev.url.split("?")[0].split(".").pop()?.toLowerCase() || "jpg";
+        const rotuloFoto = String(ev.tipo_foto || ev.label || "foto")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-zA-Z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 30);
         fotos.push({
           url: ev.url,
-          filename: `${numeroOSLimpo(rotuloArquivo || "OS") || "OS"}-ponto-${String(ponto.sequencia).padStart(2, "0")}-foto-${idx + 1}.${ext}`,
+          filename: `${numeroOSLimpo(rotuloArquivo || "OS") || "OS"}-ponto-${String(ponto.sequencia).padStart(2, "0")}-foto-${idx + 1}${rotuloFoto ? `-${rotuloFoto}` : ""}.${ext}`,
         });
       });
     }

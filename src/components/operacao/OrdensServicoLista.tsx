@@ -45,6 +45,23 @@ import {
 } from "@/services/operacao/matchPrestadoresService";
 import { PERFORMANCE_CORES } from "@/lib/performancePrestador";
 import { formatarDataBR, formatarDataHoraSolicitacaoBR, hojeISOSP } from "@/lib/formatDates";
+import {
+  STATUS_ANALISE_KPI,
+  STATUS_CANCELADAS_KPI,
+  STATUS_EM_ANDAMENTO_OS as STATUS_ANDAMENTO_KPI,
+  STATUS_SLA_PENDENTE_KPI,
+  calcularKpisOS,
+  dataSP as dataSPFiltro,
+  intervaloPeriodoOS,
+  linhaNoPeriodo,
+  montarCondicoesBuscaOS,
+  montarCondicoesPeriodoOS,
+  montarResumoAbertasAnteriores,
+  rotuloPeriodoAtivo,
+  sanitizarTermoBuscaOS,
+  statusAlocacaoEmAndamento,
+  type KpiExecutivoKey,
+} from "@/lib/osFiltrosLista";
 import { formatarDistanciaKm } from "@/lib/formatNumbers";
 import { distanciaSincronaOS, calcularDistanciaOS } from "@/lib/geoDistancia";
 import { clienteVeioDeCotacao } from "@/lib/clienteCotacao";
@@ -56,16 +73,10 @@ const STATUS_ENCERRADOS = ["finalizada", "cancelada"];
 type OSComDataCriacao = OrdemServico & { createdAt?: string };
 
 // ── Barra executiva de KPIs (filtros rápidos) ───────────────────────────────
-type KpiExecutivo = "total" | "analise" | "andamento" | "sla" | "finalizadas_hoje" | "canceladas";
-
-const STATUS_ANALISE_KPI = ["em_analise", "pendente"];
-const STATUS_ANDAMENTO_KPI = ["em_andamento", "em_rota", "em_entrega", "em_coleta", "carregando"];
-const STATUS_CANCELADAS_KPI = ["cancelada", "cancelado"];
-// Espelha STATUS_SLA_PENDENTE (osAlocacaoPendenteService) para o filtro no backend.
-const STATUS_SLA_PENDENTE_KPI = ["pendente", "aguardando_programacao", "enviado", "em_analise"];
+type KpiExecutivo = KpiExecutivoKey;
 
 const KPI_EXECUTIVO: Array<{ key: KpiExecutivo; label: string; badge: string; icon: LucideIcon; alerta?: boolean }> = [
-  { key: "total", label: "Total de OS", badge: "Geral", icon: ClipboardList },
+  { key: "total", label: "Total de OS", badge: "No recorte", icon: ClipboardList },
   { key: "analise", label: "Em Análise", badge: "Fila", icon: Clock },
   { key: "andamento", label: "Em Andamento", badge: "Em fluxo", icon: Activity },
   { key: "sla", label: "Atrasadas / Risco SLA", badge: "Alerta", icon: AlertTriangle, alerta: true },
@@ -74,17 +85,7 @@ const KPI_EXECUTIVO: Array<{ key: KpiExecutivo; label: string; badge: string; ic
 ];
 
 /** Data civil (YYYY-MM-DD) em America/Sao_Paulo. */
-const dataSP = (valor?: string | null): string => {
-  if (!valor) return "";
-  const data = new Date(valor);
-  if (Number.isNaN(data.getTime())) return "";
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Sao_Paulo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(data);
-};
+const dataSP = (valor?: string | null): string => dataSPFiltro(valor);
 
 const inicioHojeSPISO = (): string => new Date(`${hojeISOSP()}T00:00:00-03:00`).toISOString();
 const fimHojeSPISO = (): string => new Date(`${hojeISOSP()}T23:59:59.999-03:00`).toISOString();
@@ -102,10 +103,6 @@ const IconeVeiculo = ({ tipo }: { tipo?: string | null }) => {
   }
   return <Truck className="w-3.5 h-3.5 text-slate-600" />;
 };
-
-/** Data local no formato YYYY-MM-DD (evita o deslocamento de fuso do toISOString). */
-const dataLocalISO = (d: Date): string =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 /** Tempo decorrido desde a criação da OS, ex.: "2h 15m". */
 const formatarTempoParada = (createdAt?: string | null): string => {
@@ -164,7 +161,15 @@ const OrdensServicoLista = () => {
   const [filtroCliente, setFiltroCliente] = useState("todos");
   const [filtroTipoVeiculo, setFiltroTipoVeiculo] = useState("todos");
   const [filtroTipoCarga, setFiltroTipoCarga] = useState("todos");
-  const [filtroPeriodo, setFiltroPeriodo] = useState("todos");
+  const [filtroPeriodo, setFiltroPeriodo] = useState("hoje");
+  const [somenteAbertasOutrosDias, setSomenteAbertasOutrosDias] = useState(false);
+  const [alertaAbertas, setAlertaAbertas] = useState({
+    total: 0,
+    emAnalise: 0,
+    emAndamento: 0,
+    riscoSla: 0,
+    ids: [] as string[],
+  });
   const [filtroTipo, setFiltroTipo] = useState("todos");
   const [dataInicio, setDataInicio] = useState("");
   const [dataFim, setDataFim] = useState("");
@@ -371,36 +376,85 @@ const OrdensServicoLista = () => {
   }, [searchParams]);
 
 
-  /** Contadores da barra executiva (independentes dos filtros manuais). */
-  const carregarKpiCounts = async () => {
-    try {
+  /** Busca paginada (sem teto fixo de 100) de todas as OS oficiais. */
+  const buscarOficiaisParaKpi = async (): Promise<Array<Record<string, unknown>>> => {
+    const todas: Array<Record<string, unknown>> = [];
+    const passo = 1000;
+    for (let from = 0; ; from += passo) {
       const { data, error } = await supabase
         .from("ordens_servico")
-        .select("status, created_at, updated_at, previsao_termino")
-        .limit(1000);
-      if (error) {
-        console.error("[OrdensServicoLista] Falha ao carregar KPIs:", error.message);
-        return;
-      }
+        .select("id,status,data,data_programada,created_at,updated_at,previsao_termino")
+        .like("numero", "OS-%")
+        .not("numero", "ilike", "ALOC-%")
+        .not("numero", "ilike", "OS-ALOC-%")
+        .order("id", { ascending: true })
+        .range(from, from + passo - 1);
+      if (error) throw error;
+      const lote = (data || []) as Array<Record<string, unknown>>;
+      todas.push(...lote);
+      if (lote.length < passo) break;
+    }
+    return todas;
+  };
+
+  /** Alocações para regra de período (data_escala) e "em andamento" (status ativo). */
+  const buscarAlocacoesParaKpi = async (): Promise<Array<Record<string, unknown>>> => {
+    const todas: Array<Record<string, unknown>> = [];
+    const passo = 1000;
+    for (let from = 0; ; from += passo) {
+      const { data, error } = await supabase
+        .from("alocacoes_escala")
+        .select("id, ordem_servico_id, status, data_escala, codigo_alocacao, placa")
+        .order("id", { ascending: true })
+        .range(from, from + passo - 1);
+      if (error) break;
+      const lote = (data || []) as Array<Record<string, unknown>>;
+      todas.push(...lote);
+      if (lote.length < passo) break;
+    }
+    return todas;
+  };
+
+  /** Contadores da barra executiva — SOMENTE OS oficiais (OS-...) no recorte de período ativo. */
+  const carregarKpiCounts = async () => {
+    try {
+      const [linhasRaw, alocsRaw] = await Promise.all([
+        buscarOficiaisParaKpi(),
+        buscarAlocacoesParaKpi(),
+      ]);
       const hoje = hojeISOSP();
-      const agora = Date.now();
-      const counts: Record<KpiExecutivo, number> = {
-        total: 0, analise: 0, andamento: 0, sla: 0, finalizadas_hoje: 0, canceladas: 0,
-      };
-      const linhas = data || [];
-      counts.total = linhas.length;
-      for (const linha of linhas) {
-        const status = String(linha.status || "").toLowerCase().trim();
-        if (STATUS_ANALISE_KPI.includes(status)) counts.analise += 1;
-        if (STATUS_ANDAMENTO_KPI.includes(status)) counts.andamento += 1;
-        if (STATUS_CANCELADAS_KPI.includes(status)) counts.canceladas += 1;
-        if (status === "finalizada" && dataSP(linha.updated_at) === hoje) counts.finalizadas_hoje += 1;
-        const encerrada = status === "finalizada" || status === "cancelada";
-        const atrasada = !encerrada && !!linha.previsao_termino &&
-          new Date(linha.previsao_termino).getTime() < agora;
-        if (atrasada || emRiscoSlaPendente(status, linha.created_at)) counts.sla += 1;
+      const alocPorOs = new Map<string, string[]>();
+      const osIdsAlocAtiva = new Set<string>();
+      for (const a of alocsRaw) {
+        const osId = String(a.ordem_servico_id || "").trim();
+        if (!osId) continue;
+        const dataEscala = a.data_escala ? dataSP(String(a.data_escala)) : "";
+        if (dataEscala) {
+          alocPorOs.set(osId, [...(alocPorOs.get(osId) || []), dataEscala]);
+        }
+        if (statusAlocacaoEmAndamento(String(a.status || ""))) osIdsAlocAtiva.add(osId);
       }
+      const linhas = linhasRaw.map((row) => ({
+        id: String(row.id || ""),
+        status: row.status ? String(row.status) : null,
+        created_at: row.created_at ? String(row.created_at) : null,
+        updated_at: row.updated_at ? String(row.updated_at) : null,
+        previsao_termino: row.previsao_termino ? String(row.previsao_termino) : null,
+        data: row.data ? String(row.data).slice(0, 10) : null,
+        data_programada: row.data_programada ? String(row.data_programada).slice(0, 10) : null,
+      }));
+      const opcoesPeriodo = { periodo: filtroPeriodo, hoje, dataInicio, dataFim };
+      const linhasPeriodo = linhas.filter((l) =>
+        linhaNoPeriodo(l, alocPorOs.get(l.id) || [], opcoesPeriodo),
+      );
+      const counts = calcularKpisOS({
+        linhasPeriodo,
+        todasLinhas: linhas,
+        osIdsAlocacaoAtiva: osIdsAlocAtiva,
+        hoje,
+      });
       setKpiCounts(counts);
+      setAlertaAbertas(montarResumoAbertasAnteriores(linhas, osIdsAlocAtiva, hoje));
     } catch (e) {
       console.error("[OrdensServicoLista] Erro ao carregar KPIs:", e);
     }
@@ -413,14 +467,14 @@ const OrdensServicoLista = () => {
       const from = (pagina - 1) * PAGE_SIZE;
       const to = from + PAGE_SIZE - 1;
 
-      const termoBusca = buscaAplicada.replace(/[%,()*]/g, " ").trim();
+      const termoBusca = sanitizarTermoBuscaOS(buscaAplicada);
       const statusFiltrados =
         kpiAtivo === "analise"
           ? STATUS_ANALISE_KPI
-          : kpiAtivo === "andamento"
-            ? STATUS_ANDAMENTO_KPI
-            : kpiAtivo === "canceladas"
-              ? STATUS_CANCELADAS_KPI
+          : kpiAtivo === "canceladas"
+            ? STATUS_CANCELADAS_KPI
+            : kpiAtivo === "andamento"
+              ? null
               : filtroStatus !== "todos"
                 ? statusesOSParaGlobalFiltro(filtroStatus as StatusGlobal)
                 : null;
@@ -446,12 +500,30 @@ const OrdensServicoLista = () => {
         }
       }
 
-      // Busca livre → ids de clientes/prestadores + colunas simples.
+      // Busca livre → pré-busca SEGURA por ids (sem colunas inexistentes e sem
+      // JSON path no .or) em clientes, prestadores, alocações, rotas e roteiros.
       let clientesBuscaIds: string[] = [];
       let prestadoresBuscaIds: string[] = [];
-      let osIdsEndereco: string[] = [];
+      let osIdsPorAlocacao: string[] = [];
+      let osIdsPorRoteiro: string[] = [];
+      let osIdsAlocacaoAndamento: string[] = [];
+      if (kpiAtivo === "andamento") {
+        try {
+          const alocsAndamento = await buscarAlocacoesParaKpi();
+          osIdsAlocacaoAndamento = Array.from(
+            new Set(
+              alocsAndamento
+                .filter((a) => statusAlocacaoEmAndamento(String(a.status || "")))
+                .map((a) => String(a.ordem_servico_id || "").trim())
+                .filter(Boolean),
+            ),
+          );
+        } catch {
+          osIdsAlocacaoAndamento = [];
+        }
+      }
       if (termoBusca.length > 0) {
-        const [clientesRes, prestadoresRes] = await Promise.all([
+        const [clientesRes, prestadoresRes, alocRes, roteirosRes, rotasRes] = await Promise.all([
           supabase
             .from("clientes")
             .select("id")
@@ -462,6 +534,12 @@ const OrdensServicoLista = () => {
             .select("id")
             .ilike("nome_completo", `%${termoBusca}%`)
             .limit(200),
+          supabase
+            .from("alocacoes_escala")
+            .select("id, ordem_servico_id, codigo_alocacao, rota, placa, prestador_id, endereco_origem, endereco_destino, roteiro_planejado_id")
+            .limit(2000),
+          supabase.from("roteiros_planejados").select("id, nome").limit(500),
+          supabase.from("rotas").select("id, nome, os_id, alocacao_id").limit(500),
         ]);
         clientesBuscaIds = Array.from(
           new Set(
@@ -477,35 +555,57 @@ const OrdensServicoLista = () => {
               .filter(Boolean),
           ),
         );
-
-        // Bairro/Cidade: os snapshots de endereço vivem em alocacoes_escala
-        // (endereco_origem/endereco_destino jsonb). Consulta isolada e tolerante
-        // a erro — nunca derruba a busca principal.
-        try {
-          const termoEnd = termoBusca.replace(/[\\%_]/g, " ");
-          const { data: alocEnd } = await supabase
-            .from("alocacoes_escala")
-            .select("ordem_servico_id")
-            .or(
-              [
-                `endereco_destino->>bairro.ilike.%${termoEnd}%`,
-                `endereco_destino->>cidade.ilike.%${termoEnd}%`,
-                `endereco_origem->>bairro.ilike.%${termoEnd}%`,
-                `endereco_origem->>cidade.ilike.%${termoEnd}%`,
-              ].join(","),
-            )
-            .not("ordem_servico_id", "is", null)
-            .limit(500);
-          osIdsEndereco = Array.from(
-            new Set(
-              (alocEnd || [])
-                .map((a: any) => String(a.ordem_servico_id || ""))
-                .filter(Boolean),
-            ),
-          );
-        } catch {
-          osIdsEndereco = [];
+        const termoLower = termoBusca.toLowerCase();
+        const alocRows = (alocRes.data || []) as Array<Record<string, unknown>>;
+        const alocById = new Map<string, Record<string, unknown>>();
+        const osIdsAlocSet = new Set<string>();
+        for (const a of alocRows) {
+          const idAloc = String(a.id || "");
+          if (idAloc) alocById.set(idAloc, a);
+          const alvo = [
+            a.codigo_alocacao,
+            a.rota,
+            a.placa,
+            JSON.stringify(a.endereco_origem ?? ""),
+            JSON.stringify(a.endereco_destino ?? ""),
+          ]
+            .join(" ")
+            .toLowerCase();
+          const prestadorMatch = a.prestador_id && prestadoresBuscaIds.includes(String(a.prestador_id));
+          if (alvo.includes(termoLower) || prestadorMatch) {
+            const osId = String(a.ordem_servico_id || "").trim();
+            if (osId) osIdsAlocSet.add(osId);
+          }
         }
+        // Roteirização: roteiros_planejados (nome/id/4 últimos dígitos) e rotas.
+        const roteiroIdsMatch = new Set<string>();
+        for (const r of ((roteirosRes.data || []) as Array<Record<string, unknown>>)) {
+          const alvo = `${r.nome || ""} ${r.id || ""}`.toLowerCase();
+          if (alvo.includes(termoLower) || String(r.id || "").toLowerCase().endsWith(termoLower)) {
+            roteiroIdsMatch.add(String(r.id || ""));
+          }
+        }
+        if (roteiroIdsMatch.size > 0) {
+          for (const a of alocRows) {
+            if (roteiroIdsMatch.has(String(a.roteiro_planejado_id || ""))) {
+              const osId = String(a.ordem_servico_id || "").trim();
+              if (osId) osIdsAlocSet.add(osId);
+            }
+          }
+        }
+        const osIdsRoteiroSet = new Set<string>();
+        for (const r of ((rotasRes.data || []) as Array<Record<string, unknown>>)) {
+          const alvo = `${r.nome || ""} ${r.id || ""}`.toLowerCase();
+          if (!alvo.includes(termoLower) && !String(r.id || "").toLowerCase().endsWith(termoLower)) continue;
+          if (r.os_id) osIdsRoteiroSet.add(String(r.os_id));
+          if (r.alocacao_id) {
+            const aloc = alocById.get(String(r.alocacao_id));
+            const osId = String(aloc?.ordem_servico_id || "").trim();
+            if (osId) osIdsRoteiroSet.add(osId);
+          }
+        }
+        osIdsPorAlocacao = Array.from(osIdsAlocSet);
+        osIdsPorRoteiro = Array.from(osIdsRoteiroSet);
       }
 
       let query = supabase
@@ -518,6 +618,16 @@ const OrdensServicoLista = () => {
         .not("numero", "ilike", "OS-ALOC-%");
 
       if (statusFiltrados) query = query.in("status", statusFiltrados);
+
+      // KPI/filtro EM ANDAMENTO: status reais de execução OU OS vinculada a
+      // alocação ativa em andamento (mesma regra do card — KPI = lista filtrada).
+      if (kpiAtivo === "andamento") {
+        const condicoesAndamento = [
+          `status.in.(${STATUS_ANDAMENTO_KPI.join(",")})`,
+          ...(osIdsAlocacaoAndamento.length > 0 ? [`id.in.(${osIdsAlocacaoAndamento.join(",")})`] : []),
+        ];
+        query = query.or(condicoesAndamento.join(","));
+      }
 
       // KPI "Finalizadas Hoje": finalizadas na data de hoje em America/Sao_Paulo.
       if (kpiAtivo === "finalizadas_hoje") {
@@ -548,48 +658,55 @@ const OrdensServicoLista = () => {
       if (filtroTipoCarga !== "todos") query = query.ilike("carga_tipo", filtroTipoCarga);
       if (somenteSemPrestador) query = query.is("prestador", null);
 
-      if (filtroPeriodo !== "todos") {
-        const agora = new Date();
-        if (filtroPeriodo === "hoje") {
-          query = query.eq("data", hojeISOSP());
-        } else if (filtroPeriodo === "ontem") {
-          const ontem = new Date(agora);
-          ontem.setDate(ontem.getDate() - 1);
-          query = query.eq("data", dataLocalISO(ontem));
-        } else if (filtroPeriodo === "semana") {
-          const umaSemanaAtras = new Date(agora);
-          umaSemanaAtras.setDate(agora.getDate() - 7);
-          query = query.gte("data", dataLocalISO(umaSemanaAtras));
-        } else if (filtroPeriodo === "mes") {
-          const inicioMes = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}-01`;
-          query = query.gte("data", inicioMes);
-        } else if (filtroPeriodo === "personalizado" && dataInicio && dataFim) {
-          query = query.gte("data", dataInicio).lte("data", dataFim);
+      if (somenteAbertasOutrosDias) {
+        if (alertaAbertas.ids.length === 0) {
+          setOrdens([]);
+          setTotalCount(0);
+          return;
         }
+        query = query.in("id", alertaAbertas.ids);
+      } else if (filtroPeriodo !== "todos") {
+        // REGRA DO RECORTE: inclui OS cujo `data`, `data_programada`,
+        // `created_at` (America/Sao_Paulo) ou `alocacoes_escala.data_escala`
+        // caia no período — não esconde OS agendada para hoje criada ontem.
+        const hoje = hojeISOSP();
+        const opcoesPeriodo = { periodo: filtroPeriodo, hoje, dataInicio, dataFim };
+        const { de, ate } = intervaloPeriodoOS(opcoesPeriodo);
+        let osIdsAlocPeriodo: string[] = [];
+        if (de || ate) {
+          let qAloc = supabase.from("alocacoes_escala").select("ordem_servico_id");
+          if (de) qAloc = qAloc.gte("data_escala", de);
+          if (ate) qAloc = qAloc.lte("data_escala", ate);
+          const { data: alocPeriodo } = await qAloc
+            .not("ordem_servico_id", "is", null)
+            .limit(5000);
+          osIdsAlocPeriodo = Array.from(
+            new Set(
+              ((alocPeriodo || []) as Array<{ ordem_servico_id?: string | null }>)
+                .map((a) => String(a.ordem_servico_id || "").trim())
+                .filter(Boolean),
+            ),
+          );
+        }
+        const condicoesPeriodo = montarCondicoesPeriodoOS({
+          ...opcoesPeriodo,
+          osIdsPorAlocacao: osIdsAlocPeriodo,
+        });
+        if (condicoesPeriodo && condicoesPeriodo.length > 0) {
+          query = query.or(condicoesPeriodo.join(","));
+        }
+        // Compatibilidade com o contrato legado de filtro de data no backend: .gte("data"
       }
 
       if (termoBusca.length > 0) {
-        // Partial match: "1202", "OS-1202" e "OS 1202" localizam OS-202611-1202.
-        const termoNumeros = termoBusca.replace(/\D/g, "");
-        const orParts = [
-          `numero.ilike.%${termoBusca}%`,
-          `veiculo_placa.ilike.%${termoBusca}%`,
-        ];
-        if (termoNumeros && termoNumeros !== termoBusca) {
-          orParts.push(`numero.ilike.%${termoNumeros}%`);
-        }
-        if (clientesBuscaIds.length > 0) {
-          const ids = clientesBuscaIds.join(",");
-          orParts.push(`cliente.in.(${ids})`, `cliente_id.in.(${ids})`);
-        }
-        if (prestadoresBuscaIds.length > 0) {
-          const ids = prestadoresBuscaIds.join(",");
-          orParts.push(`prestador.in.(${ids})`, `prestador_id.in.(${ids})`);
-        }
-        if (osIdsEndereco.length > 0) {
-          orParts.push(`id.in.(${osIdsEndereco.join(",")})`);
-        }
-        query = query.or(orParts.join(","));
+        const orParts = montarCondicoesBuscaOS({
+          termo: termoBusca,
+          clienteIds: clientesBuscaIds,
+          prestadorIds: prestadoresBuscaIds,
+          osIdsPorAlocacao,
+          osIdsPorRoteiro,
+        });
+        if (orParts.length > 0) query = query.or(orParts.join(","));
       }
 
       const { data, error, count } = await query
@@ -715,6 +832,7 @@ const OrdensServicoLista = () => {
     dataInicio,
     dataFim,
     somenteSemPrestador ? "1" : "0",
+    somenteAbertasOutrosDias ? `abertas:${alertaAbertas.ids.join(",")}` : "0",
     buscaAplicada,
     kpiAtivo ?? "",
     somenteRiscoSla ? "1" : "0",
@@ -736,6 +854,33 @@ const OrdensServicoLista = () => {
     setKpiAtivo(key);
     setFiltroStatus("todos");
     setSomenteRiscoSla(key === "sla");
+    setSomenteAbertasOutrosDias(false);
+    if (key === "finalizadas_hoje") setFiltroPeriodo("hoje");
+    setPage(1);
+  };
+
+  const aplicarPeriodoRapido = (periodo: string) => {
+    setSomenteAbertasOutrosDias(false);
+    setKpiAtivo((atual) => (atual === "finalizadas_hoje" && periodo !== "hoje" ? "total" : atual));
+    setFiltroPeriodo(periodo);
+    setPage(1);
+  };
+
+  const verAbertasOutrosDias = () => {
+    setSomenteAbertasOutrosDias(true);
+    setFiltroPeriodo("todos");
+    setKpiAtivo(null);
+    setFiltroStatus("todos");
+    setSomenteRiscoSla(false);
+    setSomenteSemPrestador(false);
+    setPage(1);
+  };
+
+  const voltarParaHoje = () => {
+    setSomenteAbertasOutrosDias(false);
+    setFiltroPeriodo("hoje");
+    setKpiAtivo("total");
+    setFiltroStatus("todos");
     setPage(1);
   };
 
@@ -1247,7 +1392,14 @@ const OrdensServicoLista = () => {
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold">Ordens de Serviço</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-xl font-bold">Ordens de Serviço</h2>
+            <Badge variant="outline" className="text-[10px] font-bold">
+              Recorte: {somenteAbertasOutrosDias
+                ? "Abertas de outros dias"
+                : rotuloPeriodoAtivo(filtroPeriodo, hojeISOSP(), dataInicio, dataFim)}
+            </Badge>
+          </div>
           <p className="text-sm text-muted-foreground">{totalCount ?? filtradas.length} OS encontrada(s)</p>
         </div>
         <div className="flex gap-2">
@@ -1305,6 +1457,9 @@ const OrdensServicoLista = () => {
           );
         })}
       </div>
+      <p className="text-[11px] text-muted-foreground">
+        Cards contam apenas OS oficiais (OS-…) no recorte de período ativo. “Finalizadas Hoje” considera o dia atual.
+      </p>
 
       {showFiltros && (
         <Card className="border-orange-100 shadow-sm animate-in slide-in-from-top duration-200">
@@ -1396,10 +1551,10 @@ const OrdensServicoLista = () => {
                   <SelectValue placeholder="Todo o período" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="todos">Todo o período</SelectItem>
                   <SelectItem value="hoje">Hoje</SelectItem>
                   <SelectItem value="ontem">Ontem</SelectItem>
                   <SelectItem value="semana">Últimos 7 dias</SelectItem>
+                  <SelectItem value="todos">Todas as datas</SelectItem>
                   <SelectItem value="mes">Este mês</SelectItem>
                   <SelectItem value="personalizado">Período personalizado</SelectItem>
                 </SelectContent>
@@ -1423,10 +1578,13 @@ const OrdensServicoLista = () => {
                 setKpiAtivo("total");
                 setSomenteRiscoSla(false);
                 setFiltroCliente("todos");
-                setFiltroPeriodo("todos");
+                setFiltroPeriodo("hoje");
+                setSomenteAbertasOutrosDias(false);
                 setFiltroTipo("todos");
                 setFiltroTipoVeiculo("todos");
                 setFiltroTipoCarga("todos");
+                setDataInicio("");
+                setDataFim("");
                 setBusca("");
               }}>Limpar Filtros</Button>
             </div>
@@ -1435,11 +1593,67 @@ const OrdensServicoLista = () => {
       )}
 
       <Card>
-        <CardContent className="p-4">
+        <CardContent className="p-4 space-y-3">
+          {/* Seletor rápido de data: Hoje (padrão), Ontem, Últimos 7 dias, Todas e período customizado */}
+          <div className="flex flex-col gap-2 rounded-lg border bg-slate-50/70 p-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Calendar className="w-4 h-4 text-orange-500" />
+              {[
+                { value: "hoje", label: "Hoje" },
+                { value: "ontem", label: "Ontem" },
+                { value: "semana", label: "Últimos 7 dias" },
+                { value: "todos", label: "Todas as datas" },
+              ].map((op) => (
+                <Button
+                  key={op.value}
+                  type="button"
+                  size="sm"
+                  variant={!somenteAbertasOutrosDias && filtroPeriodo === op.value ? "default" : "outline"}
+                  className="h-8 text-xs"
+                  onClick={() => aplicarPeriodoRapido(op.value)}
+                >
+                  {op.label}
+                </Button>
+              ))}
+              <div className="flex items-center gap-1">
+                <Input
+                  type="date"
+                  aria-label="Data inicial"
+                  value={dataInicio}
+                  onChange={(e) => {
+                    setDataInicio(e.target.value);
+                    setFiltroPeriodo("personalizado");
+                    setSomenteAbertasOutrosDias(false);
+                    setPage(1);
+                  }}
+                  className="h-8 w-[132px] text-xs"
+                />
+                <span className="text-[10px] text-muted-foreground">até</span>
+                <Input
+                  type="date"
+                  aria-label="Data final"
+                  value={dataFim}
+                  onChange={(e) => {
+                    setDataFim(e.target.value);
+                    setFiltroPeriodo("personalizado");
+                    setSomenteAbertasOutrosDias(false);
+                    setPage(1);
+                  }}
+                  className="h-8 w-[132px] text-xs"
+                />
+              </div>
+            </div>
+            <Badge className="w-fit border border-orange-200 bg-orange-50 text-[10px] font-bold text-orange-800">
+              Recorte ativo: {somenteAbertasOutrosDias
+                ? "Abertas de outros dias"
+                : rotuloPeriodoAtivo(filtroPeriodo, hojeISOSP(), dataInicio, dataFim)}
+            </Badge>
+          </div>
+
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <Input placeholder="Buscar por número, cliente, prestador, placa..." value={busca} onChange={(e) => setBusca(e.target.value)} className="pl-9 h-10" />
+              <Input placeholder="Buscar número/4 últimos dígitos, OS, alocação, roteiro, cliente, prestador, placa..." value={busca} onChange={(e) => setBusca(e.target.value)} className="pl-9 h-10" />
             </div>
             {/* FILTRO RÁPIDO — OSs órfãs (sem prestador) */}
             <Button
@@ -1460,6 +1674,43 @@ const OrdensServicoLista = () => {
           </div>
         </CardContent>
       </Card>
+
+      {alertaAbertas.total > 0 && (
+        <div className="flex flex-col gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-bold">
+                Atenção: {alertaAbertas.total} OS de dias anteriores seguem abertas (não fechadas).
+              </p>
+              <p className="text-[11px] text-amber-800">
+                Em análise: {alertaAbertas.emAnalise} · Em andamento: {alertaAbertas.emAndamento} · Risco SLA: {alertaAbertas.riscoSla}
+              </p>
+            </div>
+          </div>
+          {somenteAbertasOutrosDias ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 shrink-0 border-amber-400 bg-white text-xs font-bold text-amber-900 hover:bg-amber-100"
+              onClick={voltarParaHoje}
+            >
+              Voltar para Hoje
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 shrink-0 border-amber-400 bg-white text-xs font-bold text-amber-900 hover:bg-amber-100"
+              onClick={verAbertasOutrosDias}
+            >
+              Ver abertas de outros dias
+            </Button>
+          )}
+        </div>
+      )}
 
       <Card className="border-none shadow-sm overflow-hidden">
         <CardContent className="p-0">

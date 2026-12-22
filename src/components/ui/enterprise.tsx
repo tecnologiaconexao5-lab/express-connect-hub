@@ -255,6 +255,7 @@ export function FormFooterBar({
   onAvancar,
   canAvancar = true,
   avancarLabel = "Avançar",
+  acaoIntermediaria,
   readOnly = false,
   className,
 }: {
@@ -270,6 +271,8 @@ export function FormFooterBar({
   onAvancar?: () => void;
   canAvancar?: boolean;
   avancarLabel?: string;
+  /** Ação opcional posicionada exatamente entre "Salvar rascunho" e "Avançar". */
+  acaoIntermediaria?: React.ReactNode;
   readOnly?: boolean;
   className?: string;
 }) {
@@ -291,6 +294,7 @@ export function FormFooterBar({
             <FileText className="mr-2 h-4 w-4" /> {rascunhoLabel}
           </Button>
         )}
+        {acaoIntermediaria}
         {onAvancar && (
           <Button variant="secondary" onClick={onAvancar} disabled={!canAvancar || isSaving} className="min-w-[120px]">
             {avancarLabel} <ChevronRight className="ml-2 h-4 w-4" />

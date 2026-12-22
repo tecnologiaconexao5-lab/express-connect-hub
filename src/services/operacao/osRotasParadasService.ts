@@ -175,6 +175,28 @@ export function paradaComEndereco(e?: Partial<OSEndereco> | null): boolean {
   );
 }
 
+/**
+ * Insere uma nova parada respeitando a regra existente: RETORNO permanece
+ * sempre como a última parada (a nova entra antes dele quando houver retorno).
+ */
+export function inserirParadaAntesDoRetorno(enderecos: OSEndereco[], novaParada: OSEndereco): {
+  paradas: OSEndereco[];
+  posicaoInsercao: number;
+} {
+  const atual = enderecos || [];
+  const idxRetorno = atual.findIndex((e) => e.tipo === "retorno");
+  const posicaoInsercao = idxRetorno >= 0 ? idxRetorno : atual.length;
+  const comNova = [
+    ...atual.slice(0, posicaoInsercao),
+    novaParada,
+    ...atual.slice(posicaoInsercao),
+  ];
+  return {
+    paradas: normalizarSequenciaParadasOS(comNova),
+    posicaoInsercao,
+  };
+}
+
 export function normalizarSequenciaParadasOS(enderecos: OSEndereco[]): OSEndereco[] {
   return (enderecos || []).map((e, idx) => ({
     ...e,

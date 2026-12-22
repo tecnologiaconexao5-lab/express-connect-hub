@@ -138,6 +138,7 @@ import {
 } from "@/services/osWhatsAppTemplates";
 import {
   normalizarSequenciaParadasOS,
+  inserirParadaAntesDoRetorno,
   moverParadaPasso,
   moverParadaNaLista,
   duplicarParadaNaLista,
@@ -1819,10 +1820,20 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
 
   const adicionarParadaOS = (tipo: OSEndereco["tipo"] = "entrega") => {
     const atual = data.enderecos || [];
-    const nova = [...atual, tipo === "entrega" ? emptyEnd("entrega") : emptyEnd(tipo)];
-    const normalizada = normalizarSequenciaParadasOS(nova);
+    const tipoEfetivo = tipo === "entrega" ? "entrega" : tipo;
+    const novaParada = emptyEnd(tipoEfetivo);
+    // Regra existente: RETORNO sempre permanece como última parada.
+    const { paradas: normalizada, posicaoInsercao } = inserirParadaAntesDoRetorno(atual, novaParada);
     update("enderecos", normalizada);
-    setParadasRecolhidas((prev) => ({ ...prev, [normalizada.length - 1]: false }));
+    setParadasRecolhidas((prev) => ({ ...prev, [posicaoInsercao]: false }));
+    // Expande e rola suavemente até a nova parada, sem sticky sobre os cards.
+    window.setTimeout(() => {
+      window.requestAnimationFrame(() => {
+        document
+          .getElementById(`parada-os-${posicaoInsercao}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    }, 80);
   };
 
   const removerParadaOS = (idx: number) => {
@@ -4918,6 +4929,7 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                     return (
                     <Card
                       key={end.id || `parada-${idx}`}
+                      id={`parada-os-${idx}`}
                       className={`border shadow-sm rounded-xl overflow-hidden group transition-all ${dragOverParadaIdx === idx && dragParadaIdx !== null && dragParadaIdx !== idx ? "border-primary ring-2 ring-primary/30" : "border-slate-200"} ${dragParadaIdx === idx ? "opacity-60" : ""}`}
                       onDragOver={(e) => aoArrastarSobreParada(idx, e)}
                       onDrop={(e) => soltarParada(idx, e)}
@@ -7406,6 +7418,19 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
           onAvancar={handleAvancarEtapa}
           canAvancar={temProximaEtapa}
           avancarLabel="Avançar"
+          acaoIntermediaria={
+            abaAtiva === "enderecos" && !readOnly ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => adicionarParadaOS("entrega")}
+                className="border-orange-300 bg-orange-50 text-[#EA580C] hover:bg-orange-100 font-bold"
+                title="Adicionar uma nova parada ao itinerário (antes do retorno, se houver)"
+              >
+                + Adicionar Parada
+              </Button>
+            ) : undefined
+          }
           readOnly={readOnly}
         />
         </EnterpriseWorkspaceFooter>

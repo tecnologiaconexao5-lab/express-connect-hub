@@ -195,10 +195,13 @@ describe("3) WhatsApp da cotação — ícones literais e texto limpo", () => {
 });
 
 describe("4) Busca parcial de OS ('1202' → OS-202611-1202)", () => {
-  it("4.1 extrai os dígitos e aplica ilike no número completo", () => {
-    expect(lista).toContain("const termoNumeros = termoBusca.replace(/\\D/g, \"\")");
-    expect(lista).toContain("numero.ilike.%${termoNumeros}%");
-    expect(lista).toContain("numero.ilike.%${termoBusca}%");
+  it("4.1 extrai os dígitos e aplica ilike no número completo (helpers seguros pós-Prompt 4)", () => {
+    const filtrosLib = readSrc("src/lib/osFiltrosLista.ts");
+    expect(lista).toContain("montarCondicoesBuscaOS({");
+    expect(lista).toContain("sanitizarTermoBuscaOS(buscaAplicada)");
+    expect(filtrosLib).toContain("const digitos = termo.replace(/\\D/g, \"\")");
+    expect(filtrosLib).toContain("`numero.ilike.%${digitos}%`");
+    expect(filtrosLib).toContain("`numero.ilike.%${termo}%`");
   });
 
   it("4.2 busca é aplicada na QUERY, antes do range/paginação", () => {

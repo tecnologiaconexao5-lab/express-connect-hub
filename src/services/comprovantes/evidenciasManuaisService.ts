@@ -9,6 +9,8 @@ export interface FotoEvidenciaManual {
   url: string;
   path: string | null;
   legenda: string;
+  /** Tipo/etapa da foto (Chegada, Entrega, Fachada / Número, etc.) — jsonb sem DDL. */
+  tipo_foto?: string | null;
   nome?: string | null;
   uploaded_at?: string | null;
   uploaded_by?: string | null;
@@ -137,6 +139,12 @@ function mapaFoto(raw: unknown, idx: number): FotoEvidenciaManual | null {
     url,
     path: typeof r.path === "string" ? r.path : null,
     legenda: typeof r.legenda === "string" ? r.legenda : typeof r.label === "string" ? r.label : "",
+    tipo_foto:
+      typeof r.tipo_foto === "string"
+        ? r.tipo_foto
+        : typeof r.tipoFoto === "string"
+          ? r.tipoFoto
+          : null,
     nome: typeof r.nome === "string" ? r.nome : null,
     uploaded_at: typeof r.uploaded_at === "string" ? r.uploaded_at : null,
     uploaded_by: typeof r.uploaded_by === "string" ? r.uploaded_by : null,
@@ -238,6 +246,7 @@ export async function uploadFotoManualOS(params: {
   sequencia: number;
   file: File;
   legenda?: string;
+  tipoFoto?: string | null;
   uploadedBy?: string | null;
 }): Promise<ResultadoUploadFotoManual> {
   const { osId, sequencia, file } = params;
@@ -265,6 +274,7 @@ export async function uploadFotoManualOS(params: {
         url,
         path,
         legenda: params.legenda || file.name?.replace(/\.[^.]+$/, "") || "",
+        tipo_foto: String(params.tipoFoto ?? "").trim() || null,
         nome: otimizado.name || file.name,
         uploaded_at: new Date().toISOString(),
         uploaded_by: params.uploadedBy || null,

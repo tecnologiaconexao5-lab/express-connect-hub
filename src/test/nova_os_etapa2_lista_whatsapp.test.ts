@@ -38,19 +38,23 @@ const DESTINO = {
 };
 
 describe("A) Filtro de período — timezone (aplicado na query antes da paginação)", () => {
-  it("A.1 existe normalização para YYYY-MM-DD sem passar pelo toISOString", () => {
-    expect(listaSrc).toContain("const dataLocalISO = (d: Date): string =>");
-    expect(listaSrc).toContain("getFullYear()");
+  it("A.1 período usa regra segura em America/Sao_Paulo (helpers puros do Prompt 4)", () => {
+    const filtrosLib = readSrc("src/lib/osFiltrosLista.ts");
+    expect(listaSrc).toContain("intervaloPeriodoOS");
+    expect(listaSrc).toContain("montarCondicoesPeriodoOS");
+    expect(listaSrc).toContain("linhaNoPeriodo");
     expect(listaSrc).toContain('hojeISOSP');
+    expect(filtrosLib).toContain("const hoje = opts.hoje;");
+    expect(filtrosLib).toContain("dataSP(linha.data)");
+    expect(filtrosLib).toContain("dataSP(linha.data_programada)");
+    expect(filtrosLib).toContain("dataSP(linha.created_at)");
     expect(listaSrc).not.toContain("toISOString().slice(0, 10)");
   });
 
-  it("A.2 filtro Hoje aplica `.eq(\"data\", …)` na query (nunca filtra no cliente)", () => {
-    expect(listaSrc).toContain('query = query.eq("data", hojeISOSP());');
-    expect(listaSrc).toContain('query = query.eq("data", dataLocalISO(ontem));');
-    expect(listaSrc).toContain('query = query.gte("data", dataInicio).lte("data", dataFim);');
+  it("A.2 filtro de período aplicado na query (OR data/data_programada/created_at/alocação) antes do range", () => {
+    expect(listaSrc).toContain('query = query.or(condicoesPeriodo.join(","));');
     expect(listaSrc).toContain('.range(from, to)');
-    expect(listaSrc.indexOf('query = query.eq("data", hojeISOSP());')).toBeLessThan(
+    expect(listaSrc.indexOf('query = query.or(condicoesPeriodo.join(","));')).toBeLessThan(
       listaSrc.indexOf('.range(from, to)'),
     );
     expect(listaSrc).not.toContain("const dataOSStr = normalizarDataOS(os.data);");
