@@ -99,7 +99,7 @@ describe("B) Lista de OS — UI/UX (data, prestador, status, histórico)", () =>
   });
 });
 
-describe("C) Template 2 — WhatsApp padrão Conexão Express", () => {
+describe("C) Template 2 — WhatsApp padrão [DESPACHO] (Torre de Controle)", () => {
   const msg = gerarMensagemOrientacaoExecucao({
     numero: "OS-202610-998877",
     veiculoTipo: "VUC",
@@ -110,32 +110,40 @@ describe("C) Template 2 — WhatsApp padrão Conexão Express", () => {
     enderecos: [ORIGEM, DESTINO],
   });
 
-  it("C.1 cabeçalho com asteriscos e saudação ao Parceiro", () => {
-    expect(msg.split("\n")[0]).toBe("🟠 *CONEXÃO ⚡ EXPRESS* 🟣");
-    expect(msg).toContain("Olá, Parceiro! Você foi selecionado para executar esta OS.");
-    expect(msg).not.toContain("Olá, Motorista!");
+  it("C.1 cabeçalho [DESPACHO] e resumo operacional", () => {
+    expect(msg.split("\n")[0]).toBe("[DESPACHO] OS-202610-998877");
+    expect(msg).toContain("MOD: VUC | CARGA: — | DIST: 18,3 (~51 min)");
+    expect(msg).toContain("FRETE: R$ 250,00 | PGTO: A faturar | STATUS: —");
   });
 
-  it("C.2 rota com asteriscos e km formatado", () => {
-    expect(msg).toContain("*Vila Madalena (SAO) ━➤ Bela Vista (SAO)* | *18,3 km*");
+  it("C.2 paradas com endereço completo, número e CEP", () => {
+    expect(msg).toContain("PARADA 01 — COLETA");
+    expect(msg).toContain("Local: Rua das Flores, 1234 — —");
+    expect(msg).toContain("Bairro/UF: Vila Madalena, São Paulo/SP · 01310-100");
+    expect(msg).toContain("PARADA 02 — ENTREGA");
+    expect(msg).toContain("Local: Av. Paulista, 1000 — —");
+    expect(msg).toContain("Bairro/UF: Bela Vista, São Paulo/SP · 01310-100");
   });
 
-  it("C.3 pontos RET/ENT com emoji, asteriscos e bullet", () => {
-    expect(msg).toContain("🟣 *【 1 】 RET* • Rua das Flores, 1234 - Vila Madalena, São Paulo/SP - 01310-100");
-    expect(msg).toContain("🟠 *【 2 】 ENT* • Av. Paulista, 1000 - Bela Vista, São Paulo/SP - 01310-100");
+  it("C.3 links do Google Maps incluem número, bairro, cidade, UF e CEP", () => {
+    expect(msg).toContain(
+      "Rota: https://maps.google.com/?q=Rua%20das%20Flores%201234%20Vila%20Madalena%20S%C3%A3o%20Paulo%20SP%2001310-100",
+    );
+    expect(msg).toContain(
+      "Rota: https://maps.google.com/?q=Av.%20Paulista%201000%20Bela%20Vista%20S%C3%A3o%20Paulo%20SP%2001310-100",
+    );
   });
 
-  it("C.4 alerta padronizado antes das observações", () => {
-    expect(msg).toContain("⚠️ *ATENÇÃO:* Entrar pela doca 2");
-    expect(msg).toContain("⚠️ *ATENÇÃO:* Ligar ao chegar");
-    expect(msg).toContain("⚠️ *ATENÇÃO:* Não subir no dock antes das 8h");
+  it("C.4 observações da parada e observação geral da OS", () => {
+    expect(msg).toContain("Obs.: Entrar pela doca 2");
+    expect(msg).toContain("Obs.: Ligar ao chegar");
+    expect(msg).toContain("OBS. GERAL: Não subir no dock antes das 8h");
   });
 
-  it("C.5 ícone dinâmico do veículo (Moto/Carro/VUC)", () => {
+  it("C.5 ícone dinâmico do veículo (Moto/Carro/VUC) preservado", () => {
     expect(iconeVeiculo({ veiculoTipo: "Moto" })).toBe("🏍️");
     expect(iconeVeiculo({ veiculoTipo: "Carro de Passeio" })).toBe("🚗");
     expect(iconeVeiculo({ veiculoTipo: "VUC" })).toBe("🚚");
     expect(iconeVeiculo({ veiculoTipo: "Truck" })).toBe("🚚");
-    expect(msg).toContain("🚚 *VEÍCULO:* VUC");
   });
 });

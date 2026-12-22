@@ -7,6 +7,7 @@ import {
 import { normalizarEvento, type EventoNormalizado } from "@/components/torre-controle/eventAdapter";
 import { resolverMidiaPod, resolverMidiasPod, resolverMidiasPods } from "@/services/comprovantes/podMediaService";
 import { listarEvidenciasManuaisOS } from "@/services/comprovantes/evidenciasManuaisService";
+import { resolverCondicaoPagamento } from "@/lib/condicaoPagamentoPrestador";
 
 /* ============================================================
  * MISSÃO A23 — FASE A — Central Profissional de Comprovantes
@@ -1065,11 +1066,27 @@ export interface PontoComprovanteOS {
   destinatario: string | null;
   logradouro: string;
   numero: string;
+  complemento?: string;
   bairro: string;
   cidade: string;
   uf: string;
   cep: string;
   enderecoCompleto: string;
+  /** Campos operacionais da parada — usados no padrão [DESPACHO]. */
+  contato?: string | null;
+  responsavel?: string | null;
+  remetente?: string | null;
+  setor?: string | null;
+  portaria?: string | null;
+  telefone?: string | null;
+  material?: string | null;
+  volumes?: number | string | null;
+  janelaInicio?: string | null;
+  janelaFim?: string | null;
+  referencia?: string | null;
+  instrucoes?: string | null;
+  observacaoPonto?: string | null;
+  recebedorPrevisto?: string | null;
   statusConcluido: boolean;
   statusLabel: string;
   numeroNota?: string | null;
@@ -1115,6 +1132,14 @@ export interface ComprovanteOSResumo {
   veiculoTipo: string | null;
   tipoServico?: string | null;
   status: string;
+  /** Dados operacionais/financeiros da OS para o padrão [DESPACHO]. */
+  carga?: string | null;
+  distanciaKm?: number | null;
+  tempoEstimado?: string | null;
+  valorPrestador?: number | null;
+  pagamento?: string | null;
+  observacoesGerais?: string | null;
+  volumes?: number | null;
   pontos: PontoComprovanteOS[];
   totalConcluidas: number;
   totalPendentes: number;
@@ -1218,6 +1243,11 @@ function pontoDeEnderecoJson(
   rotulo: string,
   sequencia: number,
 ): PontoComprovanteOS {
+  const volumesRaw = e.volumes;
+  const volumes =
+    typeof volumesRaw === "number"
+      ? volumesRaw
+      : texto(volumesRaw) || null;
   return {
     sequencia,
     tipo,
@@ -1226,11 +1256,36 @@ function pontoDeEnderecoJson(
     destinatario: texto(e.destinatario) || texto(e.contato) || texto(e.nomeLocal) || texto(e.nome_local) || null,
     logradouro: texto(e.logradouro),
     numero: texto(e.numero),
+    complemento: texto(e.complemento),
     bairro: texto(e.bairro),
     cidade: texto(e.cidade),
     uf: texto(e.uf) || texto(e.estado),
     cep: texto(e.cep),
     enderecoCompleto: montarEnderecoCompleto(e),
+    contato:
+      texto(e.contatoNome) ||
+      texto(e.contato_nome) ||
+      texto(e.contato) ||
+      null,
+    responsavel: texto(e.responsavel) || null,
+    remetente: texto(e.remetente) || null,
+    setor: texto(e.setor) || null,
+    portaria: texto(e.portaria) || null,
+    telefone:
+      texto(e.contatoTelefone) ||
+      texto(e.contato_telefone) ||
+      texto(e.telefoneContato) ||
+      texto(e.telefone_contato) ||
+      texto(e.telefone) ||
+      null,
+    material: texto(e.material) || texto(e.itens) || null,
+    volumes,
+    janelaInicio: texto(e.janelaInicio) || texto(e.janela_inicio) || null,
+    janelaFim: texto(e.janelaFim) || texto(e.janela_fim) || null,
+    referencia: texto(e.referencia) || null,
+    instrucoes: texto(e.instrucoes) || null,
+    observacaoPonto: texto(e.observacaoPonto) || texto(e.observacao_ponto) || null,
+    recebedorPrevisto: texto(e.recebedorPrevisto) || texto(e.recebedor_previsto) || null,
     statusConcluido: false,
     statusLabel: "Pendente",
     recebedor: null,
@@ -1268,7 +1323,9 @@ export async function buscarComprovanteOS(
     const [{ data: os }, entregas] = await Promise.all([
       supabase
         .from("ordens_servico")
-        .select("id, numero, cliente, cliente_id, enderecos, status, veiculo_alocado, tipo_veiculo, placa_alocada, tipo_operacao")
+        .select(
+          "id, numero, cliente, cliente_id, enderecos, status, veiculo_alocado, tipo_veiculo, placa_alocada, tipo_operacao, carga, carga_tipo, distancia_km, distancia_rota, tempo_estimado, custo_prestador, condicao_repasse_prestador, periodo_repasse, data_previsao_repasse, observacoes_gerais, observacao_torre, instrucoes_operacionais_os, volumes, status_faturamento",
+        )
         .eq("id", osId)
         .maybeSingle(),
       buscarEntregasDaOS(osId),
@@ -1291,6 +1348,66 @@ export async function buscarComprovanteOS(
     const placa = texto(os?.placa_alocada) || primeiraEntrega?.veiculo_placa || null;
     const veiculoTipo = texto(os?.tipo_veiculo) || texto(os?.veiculo_alocado) || primeiraEntrega?.veiculo_tipo || null;
     const status = texto(os?.status) || primeiraEntrega?.status_operacao || "—";
+
+    // ---- Dados operacionais/financeiros da OS (padrão [DESPACHO]) ----
+    const cargaObj =
+      os?.carga && typeof os.carga === "object" && !Array.isArray(os.carga)
+        ? (os.carga as Record<string, unknown>)
+        : null;
+    const cargaTexto =
+      texto(cargaObj?.tipo) ||
+      texto(os?.carga_tipo) ||
+      (typeof os?.carga === "string" ? texto(os.carga) : "");
+    const distanciaRotaObj =
+      os?.distancia_rota && typeof os.distancia_rota === "object" && !Array.isArray(os.distancia_rota)
+        ? (os.distancia_rota as Record<string, unknown>)
+        : null;
+    const distanciaKmNum =
+      [os?.distancia_km, distanciaRotaObj?.distancia_km, cargaObj?.distancia_km]
+        .map((v) => Number(v))
+        .find((n) => Number.isFinite(n) && n > 0) ?? null;
+    const duracaoMinNum = Number(distanciaRotaObj?.duracao_min);
+    const tempoEstimado =
+      texto(os?.tempo_estimado) ||
+      texto(distanciaRotaObj?.duracao_texto) ||
+      (Number.isFinite(duracaoMinNum) && duracaoMinNum > 0 ? `${Math.round(duracaoMinNum)} min` : "");
+    const valorPrestadorNum =
+      [os?.custo_prestador, cargaObj?.custoPrestador, cargaObj?.custo_prestador]
+        .map((v) => Number(v))
+        .find((n) => Number.isFinite(n)) ?? null;
+    const condPagamentoRaw =
+      texto(cargaObj?.condicaoPagamentoPrestador) || texto(cargaObj?.condicao_pagamento_prestador);
+    const previsaoRaw =
+      texto(cargaObj?.previsaoPagamentoPrestador) || texto(cargaObj?.previsao_pagamento_prestador);
+    const temDadosPagamento = Boolean(
+      condPagamentoRaw ||
+      texto(os?.condicao_repasse_prestador) ||
+      texto(os?.periodo_repasse) ||
+      previsaoRaw ||
+      texto(os?.data_previsao_repasse),
+    );
+    const pagamentoInfo = resolverCondicaoPagamento({
+      condicaoPagamentoPrestador: condPagamentoRaw || undefined,
+      cargaCondicao: condPagamentoRaw || undefined,
+      condicaoRepassePrestador: texto(os?.condicao_repasse_prestador) || undefined,
+      periodoRepasse: texto(os?.periodo_repasse) || undefined,
+      previsaoPagamentoPrestador: previsaoRaw || undefined,
+      cargaPrevisao: previsaoRaw || undefined,
+      dataPrevisaoRepasse: texto(os?.data_previsao_repasse) || undefined,
+    });
+    const pagamento = temDadosPagamento
+      ? pagamentoInfo.label
+      : texto(os?.status_faturamento) || null;
+    const observacoesGerais =
+      texto(os?.observacoes_gerais) ||
+      texto(os?.observacao_torre) ||
+      texto(os?.instrucoes_operacionais_os) ||
+      null;
+    const volumesOsRaw = os?.volumes ?? cargaObj?.volumes;
+    const volumesOs =
+      Number.isFinite(Number(volumesOsRaw)) && Number(volumesOsRaw) > 0
+        ? Number(volumesOsRaw)
+        : null;
 
     // ---- Itinerário (enderecos JSONB) ----
     const rawEnderecos = os?.enderecos;
@@ -1561,6 +1678,13 @@ export async function buscarComprovanteOS(
       veiculoTipo,
       tipoServico: texto(os?.tipo_operacao) || null,
       status,
+      carga: cargaTexto || null,
+      distanciaKm: distanciaKmNum,
+      tempoEstimado: tempoEstimado || null,
+      valorPrestador: valorPrestadorNum,
+      pagamento,
+      observacoesGerais,
+      volumes: volumesOs,
       pontos,
       totalConcluidas,
       totalPendentes: pontos.length - totalConcluidas,

@@ -34,8 +34,8 @@ const DESTINO = {
   material: "1 envelope lacrado",
 };
 
-describe("WhatsApp — contato e material reais da operação", () => {
-  it("1 — PROCURAR/TELEFONE/MATERIAL usam os campos da parada", () => {
+describe("WhatsApp — contato e material reais da operação ([DESPACHO])", () => {
+  it("1 — Procurar/Retirar/Entregar usam os campos da parada", () => {
     const msg = gerarMensagemOrientacaoExecucao({
       numero: "OS-202610-112233",
       veiculoTipo: "Moto",
@@ -43,21 +43,20 @@ describe("WhatsApp — contato e material reais da operação", () => {
       enderecos: [ORIGEM, DESTINO],
     });
 
-    expect(msg).toContain("Olá, Parceiro! Você foi selecionado para executar esta OS.");
-    expect(msg).toContain("👤 *PROCURAR:* João Porteiro");
-    expect(msg).toContain("📞 *TELEFONE:* (11) 98888-7777");
-    expect(msg).toContain("📦 *RETIRAR:* 2 caixas de documentos");
-    expect(msg).toContain("👤 *PROCURAR:* Maria Recepção");
-    expect(msg).toContain("📞 *TELEFONE:* (11) 97777-6666");
-    expect(msg).toContain("📦 *ENTREGAR:* 1 envelope lacrado");
+    expect(msg).toContain("[DESPACHO] OS-202610-112233");
+    expect(msg).toContain("Procurar: João Porteiro — (11) 98888-7777");
+    expect(msg).toContain("Retirar: 2 caixas de documentos");
+    expect(msg).toContain("Procurar: Maria Recepção — (11) 97777-6666");
+    expect(msg).toContain("Entregar: 1 envelope lacrado");
   });
 
-  it("2 — saudação é fixa em 'Olá, Parceiro!' mesmo sem nome", () => {
+  it("2 — cabeçalho [DESPACHO] mesmo sem nome do motorista", () => {
     const msg = gerarMensagemOrientacaoExecucao({
       numero: "OS-1",
       enderecos: [ORIGEM, DESTINO],
     });
-    expect(msg).toContain("Olá, Parceiro! Você foi selecionado para executar esta OS.");
+    expect(msg).toContain("[DESPACHO] OS-1");
+    expect(msg).not.toContain("Olá, Parceiro!");
   });
 
   it("3 — material vazio mantém fallback para volumes", () => {
@@ -69,8 +68,8 @@ describe("WhatsApp — contato e material reais da operação", () => {
         { ...DESTINO, material: "" },
       ],
     });
-    expect(msg).toContain("📦 *RETIRAR:* 3");
-    expect(msg).toContain("📦 *ENTREGAR:* 3");
+    expect(msg).toContain("Retirar: 3");
+    expect(msg).toContain("Entregar: 3");
   });
 });
 

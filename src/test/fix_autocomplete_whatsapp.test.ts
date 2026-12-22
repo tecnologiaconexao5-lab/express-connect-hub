@@ -212,9 +212,9 @@ describe("Template WhatsApp — MESMO gerador no /os-mobile (snake_case)", () =>
 });
 
 // ============================================================================
-// TEMPLATE 2 — Orientação de Execução (OS completa) + Cliente (rastreio)
+// TEMPLATE 2 — Orientação de Execução (padrão [DESPACHO]) + Cliente (rastreio)
 // ============================================================================
-describe("Template 2 — Orientação de Execução (OS completa)", () => {
+describe("Template 2 — Orientação de Execução (padrão [DESPACHO])", () => {
   const ORIGEM = {
     sequencia: 0,
     tipo: "coleta",
@@ -258,34 +258,46 @@ describe("Template 2 — Orientação de Execução (OS completa)", () => {
   });
   const linhas = msg.split("\n");
 
-  it("cabeçalho, OS e saudação ao parceiro", () => {
-    expect(linhas[0]).toBe("🟠 *CONEXÃO ⚡ EXPRESS* 🟣");
-    expect(msg).toContain("📋 *ORIENTAÇÃO DE EXECUÇÃO* — OS nº OS-202610-998877");
-    expect(msg).toContain("Olá, Parceiro! Você foi selecionado para executar esta OS.");
+  it("cabeçalho [DESPACHO] + resumo operacional", () => {
+    expect(linhas[0]).toBe("[DESPACHO] OS-202610-998877");
+    expect(msg).toContain("MOD: Moto | CARGA: — | DIST: 12,5 (~35 min)");
+    expect(msg).toContain("FRETE: R$ 77,50 | PGTO: A faturar | STATUS: —");
   });
 
-  it("bloco financeiro (veículo/valor/pagamento)", () => {
-    expect(msg).toContain("🏍️ *VEÍCULO:* Moto");
-    expect(msg).toContain("💰 *VALOR:* R$ 77,50");
-    expect(msg).toContain("💳 *PAGAMENTO:* A faturar");
+  it("paradas COLETA/ENTREGA com endereço COMPLETO (número + CEP)", () => {
+    expect(msg).toContain("PARADA 01 — COLETA");
+    expect(msg).toContain("Local: Rua das Flores, 1234 — —");
+    expect(msg).toContain("Bairro/UF: Vila Madalena, São Paulo/SP · 01310-100");
+    expect(msg).toContain("Horário: 09:00–10:00");
+    expect(msg).toContain("Procurar: João Portaria — (11) 90000-0000");
+    expect(msg).toContain("Retirar: 3");
+    expect(msg).toContain("Obs.: Entrar pela doca 2");
+    expect(msg).toContain("PARADA 02 — ENTREGA");
+    expect(msg).toContain("Local: Av. Paulista, 1000 — —");
+    expect(msg).toContain("Bairro/UF: Bela Vista, São Paulo/SP · 01310-100");
+    expect(msg).toContain("Horário: 14:00–15:00");
+    expect(msg).toContain("Procurar: Maria Recepção — (11) 91111-1111");
+    expect(msg).toContain("Entregar: 3");
+    expect(msg).toContain("Obs.: Ligar ao chegar");
   });
 
-  it("rota + blocos RET e ENT com endereço COMPLETO (com número)", () => {
-    expect(msg).toContain("*Vila Madalena (SAO) ━➤ Bela Vista (SAO)* | *12,5 km*");
-    expect(msg).toContain("🟣 *【 1 】 RET* • Rua das Flores, 1234 - Vila Madalena, São Paulo/SP - 01310-100");
-    expect(msg).toContain("🟠 *【 2 】 ENT* • Av. Paulista, 1000 - Bela Vista, São Paulo/SP - 01310-100");
-    expect(msg).toContain("👤 *PROCURAR:* João Portaria");
-    expect(msg).toContain("📞 *TELEFONE:* (11) 90000-0000");
-    expect(msg).toContain("📦 *RETIRAR:* 3");
-    expect(msg).toContain("⚠️ *ATENÇÃO:* Entrar pela doca 2");
-    expect(msg).toContain("📦 *ENTREGAR:* 3");
+  it("link do Google Maps inclui logradouro, número, bairro, cidade, UF e CEP", () => {
+    expect(msg).toContain(
+      "Rota: https://maps.google.com/?q=Rua%20das%20Flores%201234%20Vila%20Madalena%20S%C3%A3o%20Paulo%20SP%2001310-100",
+    );
+    expect(msg).toContain(
+      "Rota: https://maps.google.com/?q=Av.%20Paulista%201000%20Bela%20Vista%20S%C3%A3o%20Paulo%20SP%2001310-100",
+    );
   });
 
-  it("blocos de comprovação e conduta profissional + assinatura final", () => {
-    expect(msg).toContain("📸 *COMPROVAÇÃO*");
-    expect(msg).toContain("Enviar o comprovante de entrega pelo WhatsApp após a conclusão.");
-    expect(msg).toContain("🤝 *CONDUTA PROFISSIONAL*");
-    expect(linhas[linhas.length - 1]).toBe("🟠 *CONEXÃO ⚡ EXPRESS* 🟣");
+  it("rodapé com OBS. GERAL, requisito de baixa e canal da Torre (sem emojis)", () => {
+    expect(msg).toContain("OBS. GERAL: —");
+    expect(msg).toContain("REQUISITO DE BAIXA: Comprovante enviado no WhatsApp ao finalizar.");
+    expect(msg).toContain("CANAL DA TORRE: Acionar imediatamente em caso de atraso, espera ou divergência.");
+    expect(linhas[linhas.length - 1]).toBe(
+      "CANAL DA TORRE: Acionar imediatamente em caso de atraso, espera ou divergência.",
+    );
+    expect(msg).not.toMatch(/[🟠🟣🚚🏍️🚗📋💰💳📦⚠️👤📞🗺️⏰📸🤝]/u);
   });
 
   it("é DIFERENTE do Template 1 (Resumo da Rota)", () => {

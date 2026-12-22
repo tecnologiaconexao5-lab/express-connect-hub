@@ -11,6 +11,10 @@
 
 // ---------- Tipos (aceita payload desktop e /os-mobile) ----------
 import { bairroComSigla } from "@/lib/resumoRotaOS";
+import {
+  gerarOrientacaoDespacho,
+  type DadosOrientacaoDespacho,
+} from "@/lib/orientacaoDespachoTemplate";
 
 export interface PontoEnderecoMensagem {
   sequencia?: number;
@@ -290,23 +294,6 @@ const primeiroNaoVazio = (...valores: unknown[]): string => {
   return "—";
 };
 
-/** Endereço completo (com número) — usado na orientação privada ao motoboy. */
-const enderecoCompleto = (e: PontoEnderecoMensagem): string => {
-  const linha1 = [
-    String(e?.logradouro || "").trim(),
-    String(e?.numero || "").trim(),
-    String(e?.complemento || "").trim(),
-  ]
-    .filter(Boolean)
-    .join(", ");
-  const linha2 = [String(e?.bairro || "").trim(), [e?.cidade, e?.estado].filter(Boolean).join("/")]
-    .filter(Boolean)
-    .join(", ");
-  const partes = [linha1 || String(e?.endereco || "").trim(), linha2, cepFormatado(e)]
-    .filter((p) => p && p !== "—");
-  return partes.join(" - ") || "—";
-};
-
 const contatoPonto = (e: PontoEnderecoMensagem): string =>
   primeiroNaoVazio(
     e?.nomeContato,
@@ -327,9 +314,6 @@ const telefonePonto = (e: PontoEnderecoMensagem): string =>
     e?.contato_telefone,
     e?.telefone,
   );
-
-const materialPonto = (e: PontoEnderecoMensagem, data: DadosMensagemMotoboy): string =>
-  primeiroNaoVazio(e?.material, e?.volumes, data?.volumes);
 
 const instrucoesPonto = (e: PontoEnderecoMensagem): string =>
   primeiroNaoVazio(
@@ -380,68 +364,8 @@ export const gerarMensagemWhatsAppMotoboy = (data: DadosMensagemMotoboy): string
 // ============================================================
 // TEMPLATE 2 — ORIENTAÇÃO DE EXECUÇÃO (OS completa, privada ao motoboy)
 // ============================================================
-export const gerarMensagemOrientacaoExecucao = (data: DadosMensagemMotoboy): string => {
-  const origem = pontoOrigem(data);
-  const destino = pontoDestino(data);
-  const numeroOS = primeiroNaoVazio(data?.numeroOS, data?.osNumero, data?.numero);
-  const pontos = pontosOrdenados(data);
-  const listaPontos = pontos.length > 0 ? pontos : [origem, destino];
-
-  // Ponto no padrão Conexão Express: `🟣 *【 1 】 RET* • Endereço...`
-  const blocoPonto = (
-    emoji: string,
-    rotulo: string,
-    ponto: PontoEnderecoMensagem,
-    verbo: string,
-  ): string[] => [
-    "━━━━━━━━━━━━━━━━━",
-    `${emoji} *【 ${rotulo}* • ${enderecoCompleto(ponto)}`,
-    `🗺️ ${linkMaps(ponto)}`,
-    `⏰ *JANELA:* ${janelaOuPrevisao(ponto, data)}`,
-    `👤 *PROCURAR:* ${contatoPonto(ponto)}`,
-    `📞 *TELEFONE:* ${telefonePonto(ponto)}`,
-    `📦 *${verbo}:* ${materialPonto(ponto, data)}`,
-    `⚠️ *ATENÇÃO:* ${instrucoesPonto(ponto)}`,
-    "",
-  ];
-
-  // Suporta múltiplas paradas: 1ª = RET e demais = ENT.
-  const blocosPontos = listaPontos
-    .map((ponto, idx) => {
-      const retirada = idx === 0 || ehColeta(ponto);
-      return blocoPonto(
-        retirada ? "🟣" : "🟠",
-        `${idx + 1} 】 ${retirada ? "RET" : "ENT"}`,
-        ponto,
-        retirada ? "RETIRAR" : "ENTREGAR",
-      );
-    })
-    .flat();
-
-  const tempo = tempoEstimadoTexto(data);
-  const previsaoPagamento = previsaoPagamentoTexto(data);
-  return [
-    "🟠 *CONEXÃO ⚡ EXPRESS* 🟣",
-    `📋 *ORIENTAÇÃO DE EXECUÇÃO* — OS nº ${numeroOS}`,
-    `${iconeVeiculo(data)} *VEÍCULO:* ${primeiroNaoVazio(data?.veiculoTipo, data?.veiculo, data?.tipoVeiculo)} | 💰 *VALOR:* R$ ${fmtValor(data?.custoPrestador)} | 💳 *PAGAMENTO:* ${pagamentoTexto(data)}${previsaoPagamento ? ` | 📅 *PREVISÃO:* ${previsaoPagamento}` : ""}`,
-    "",
-    "Olá, Parceiro! Você foi selecionado para executar esta OS.",
-    "",
-    `*${bairroRota(origem)} ━➤ ${bairroRota(destino)}* | *${distanciaKm(data)} km*${tempo ? ` | ⏱️ *${tempo}*` : ""}`,
-    "",
-    ...blocosPontos,
-    "━━━━━━━━━━━━━━━━━",
-    "📸 *COMPROVAÇÃO*",
-    "Enviar o comprovante de entrega pelo WhatsApp após a conclusão.",
-    "",
-    "🤝 *CONDUTA PROFISSIONAL*",
-    "Seja sempre educado e cordial, utilize trajes adequados à operação e mantenha uma postura profissional. Em caso de dúvida, dificuldade, atraso ou ocorrência, entre em contato com a Conexão Express imediatamente.",
-    "",
-    `⚠️ *ATENÇÃO:* ${atencao(data)}`,
-    "",
-    "🟠 *CONEXÃO ⚡ EXPRESS* 🟣",
-  ].join("\n");
-};
+export const gerarMensagemOrientacaoExecucao = (data: DadosMensagemMotoboy): string =>
+  gerarOrientacaoDespacho(data as unknown as DadosOrientacaoDespacho);
 
 // ============================================================
 // WHATSAPP DO CLIENTE / DESTINATÁRIO — link de rastreio

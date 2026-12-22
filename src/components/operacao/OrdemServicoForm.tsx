@@ -85,10 +85,11 @@ import { calcularPrecoRapido } from "@/services/precificacao/precificacaoEngineS
 import { buscarTabelaValoresCliente, buscarTabelaPrestador } from "@/services/precificacao/buscarTabelasService";
 import { dispararComunicacaoOperacao } from "@/services/communicationHubService";
 import { gerarMensagemWhatsAppOS, generatePDFCliente, generatePDFPrestador } from "@/lib/pdfGenerator";
+import { gerarMensagemWhatsAppClienteRastreio } from "@/lib/osWhatsAppMessage";
 import {
-  gerarMensagemOrientacaoExecucao,
-  gerarMensagemWhatsAppClienteRastreio,
-} from "@/lib/osWhatsAppMessage";
+  gerarOrientacaoDespacho,
+  type DadosOrientacaoDespacho,
+} from "@/lib/orientacaoDespachoTemplate";
 import { enviarMensagem as WhatsAppEnviar } from "@/services/integracoes/whatsappService";
 import { gerarLinkRastreio } from "@/services/rastreamento/trackingService";
 import {
@@ -2400,11 +2401,28 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
     toast.success("Resumo da rota copiado!");
   };
 
-  // TEMPLATE 2 — ORIENTAÇÃO DE EXECUÇÃO (OS completa).
-  const mensagemOrientacaoExecucao = (): string =>
-    gerarMensagemOrientacaoExecucao(
-      data as unknown as Parameters<typeof gerarMensagemOrientacaoExecucao>[0],
-    );
+  // TEMPLATE 2 — ORIENTAÇÃO DE EXECUÇÃO (OS completa) — padrão [DESPACHO].
+  const mensagemOrientacaoExecucao = (): string => {
+    const km =
+      distanciaSincronaOS(data) ??
+      (Number(data.distanciaKm) > 0 ? Number(data.distanciaKm) : null);
+    const tempo = parseTempoEstimadoMin(data.tempoEstimado) ?? estimarTempoMinutos(km);
+    const pagamento = resolverCondicaoPagamento({
+      condicaoPagamentoPrestador: data.condicaoPagamentoPrestador,
+      cargaCondicao: data.carga?.condicaoPagamentoPrestador,
+      condicaoRepassePrestador: data.condicaoRepassePrestador,
+      periodoRepasse: data.periodoRepasse,
+      previsaoPagamentoPrestador: data.previsaoPagamentoPrestador,
+      cargaPrevisao: data.carga?.previsaoPagamentoPrestador,
+      dataPrevisaoRepasse: data.dataPrevisaoRepasse,
+    });
+    return gerarOrientacaoDespacho({
+      ...(data as unknown as Record<string, unknown>),
+      distanciaKm: km ?? undefined,
+      tempoEstimadoMin: tempo,
+      pagamento: pagamento.label,
+    } as unknown as DadosOrientacaoDespacho);
+  };
 
   const copiarOrientacaoExecucao = () => {
     const msg = mensagemOrientacaoExecucao();

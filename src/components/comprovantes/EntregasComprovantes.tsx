@@ -6,9 +6,10 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
@@ -42,6 +43,7 @@ import {
 import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import { eventTypeToLabel } from "@/components/torre-controle/eventAdapter";
 import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
+import { gerarOrientacaoDespacho } from "@/lib/orientacaoDespachoTemplate";
 
 interface EntregasComprovantesProps {
   osId: string;
@@ -89,6 +91,9 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   const [galeriaUrl, setGaleriaUrl] = useState<string | null>(null);
   const [dossiePodId, setDossiePodId] = useState<string | null>(null);
   const [copiadoPontos, setCopiadoPontos] = useState(false);
+  const [textoDespacho, setTextoDespacho] = useState("");
+  const [despachoEditado, setDespachoEditado] = useState(false);
+  const [copiadoDespacho, setCopiadoDespacho] = useState(false);
   const [pontoManual, setPontoManual] = useState<PontoComprovanteOS | null>(null);
   const [dialogEnvioOpen, setDialogEnvioOpen] = useState(false);
   const [previewPdf, setPreviewPdf] = useState<{ url: string; filename: string } | null>(null);
@@ -172,6 +177,83 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
     }
     return lista;
   }, [resumo, entregas]);
+
+  // PADRÃO [DESPACHO] (Torre de Controle) — texto base gerado a partir da OS/paradas.
+  const mensagemDespachoPadrao = useMemo(() => {
+    if (!resumo) return "";
+    return gerarOrientacaoDespacho({
+      numero: resumo.numero,
+      veiculoTipo: resumo.veiculoTipo,
+      carga: resumo.carga,
+      distanciaKm: resumo.distanciaKm,
+      tempoEstimado: resumo.tempoEstimado,
+      custoPrestador: resumo.valorPrestador,
+      pagamento: resumo.pagamento,
+      status: resumo.status,
+      volumes: resumo.volumes,
+      observacoesGerais: resumo.observacoesGerais,
+      enderecos: resumo.pontos.map((p) => ({
+        sequencia: p.sequencia,
+        tipo: p.tipo,
+        rotulo: p.rotulo,
+        nomeLocal: p.nomeLocal,
+        logradouro: p.logradouro,
+        numero: p.numero,
+        complemento: p.complemento,
+        endereco: p.enderecoCompleto,
+        bairro: p.bairro,
+        cidade: p.cidade,
+        uf: p.uf,
+        estado: p.uf,
+        cep: p.cep,
+        contato: p.contato,
+        responsavel: p.responsavel,
+        remetente: p.remetente,
+        destinatario: p.destinatario,
+        setor: p.setor,
+        portaria: p.portaria,
+        telefone: p.telefone,
+        material: p.material,
+        volumes: p.volumes,
+        janelaInicio: p.janelaInicio,
+        janelaFim: p.janelaFim,
+        referencia: p.referencia,
+        instrucoes: p.instrucoes,
+        observacaoPonto: p.observacaoPonto,
+        observacao: p.observacao,
+        recebedorPrevisto: p.recebedorPrevisto,
+      })),
+    });
+  }, [resumo]);
+
+  useEffect(() => {
+    if (!despachoEditado) setTextoDespacho(mensagemDespachoPadrao);
+  }, [mensagemDespachoPadrao, despachoEditado]);
+
+  useEffect(() => {
+    if (!resumo) {
+      setDespachoEditado(false);
+      setTextoDespacho("");
+    }
+  }, [resumo]);
+
+  const copiarDespacho = useCallback(async () => {
+    const textoAtual = textoDespacho || mensagemDespachoPadrao;
+    if (!textoAtual) return;
+    try {
+      await navigator.clipboard.writeText(textoAtual);
+      setCopiadoDespacho(true);
+      toast.success("Mensagem [DESPACHO] copiada!");
+      setTimeout(() => setCopiadoDespacho(false), 2000);
+    } catch {
+      toast.error("Não foi possível copiar a mensagem.");
+    }
+  }, [textoDespacho, mensagemDespachoPadrao]);
+
+  const regerarDespacho = useCallback(() => {
+    setDespachoEditado(false);
+    setTextoDespacho(mensagemDespachoPadrao);
+  }, [mensagemDespachoPadrao]);
 
   const handleBaixarPDF = useCallback(async () => {
     if (!resumo || !osId) return;
@@ -466,6 +548,59 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         </TabsList>
 
         <TabsContent value="comprovantes" className="mt-3 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
+          {/* PADRÃO [DESPACHO] — campo copiável/editável (Torre de Controle) */}
+          {resumo && (
+            <Card className="border shadow-sm overflow-hidden">
+              <CardHeader className="border-b bg-slate-50/60 px-4 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-[#F97316]" />
+                    <div>
+                      <CardTitle className="text-xs font-black text-slate-700 uppercase tracking-widest">
+                        [DESPACHO] — Torre de Controle (WhatsApp)
+                      </CardTitle>
+                      <CardDescription className="text-[11px] text-slate-500">
+                        Campo editável: ajuste se necessário e copie para enviar ao motorista.
+                      </CardDescription>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-[11px] font-semibold"
+                      onClick={regerarDespacho}
+                      title="Regerar o texto a partir dos dados atuais da OS"
+                    >
+                      Regerar
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 text-[11px] font-semibold gap-1 bg-[#2E1065] text-white hover:bg-[#24104f]"
+                      onClick={() => void copiarDespacho()}
+                    >
+                      {copiadoDespacho ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiadoDespacho ? "Copiado!" : "Copiar [DESPACHO]"}
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-3">
+                <Textarea
+                  value={textoDespacho}
+                  onChange={(e) => {
+                    setTextoDespacho(e.target.value);
+                    setDespachoEditado(true);
+                  }}
+                  aria-label="Mensagem de despacho da OS"
+                  className="min-h-[280px] bg-white font-mono text-xs leading-relaxed"
+                />
+              </CardContent>
+            </Card>
+          )}
+
           {/* PONTOS DA ROTA — Coleta + Entrega 1..N (grid 2 colunas no desktop) */}
           {resumo && resumo.pontos.length > 0 && (
             <div className="space-y-3">
