@@ -68,6 +68,12 @@ import { clienteVeioDeCotacao } from "@/lib/clienteCotacao";
 import { obterAgendamentoClienteOS } from "@/lib/cotacaoOS";
 import { resumoRotaOSDetalhado, rotuloPontoRotaDetalhado } from "@/lib/resumoRotaOS";
 import { buscarTabelaPrestador } from "@/services/precificacao/buscarTabelasService";
+import {
+  formatarDocumentoMotorista,
+  formatarPlacaVeiculo,
+  formatarTelefoneMotorista,
+  montarDadosMotoristaCliente,
+} from "@/lib/dadosMotoristaCliente";
 
 const STATUS_ENCERRADOS = ["finalizada", "cancelada"];
 type OSComDataCriacao = OrdemServico & { createdAt?: string };
@@ -215,6 +221,16 @@ const OrdensServicoLista = () => {
   const [prestadorAlocacaoNome, setPrestadorAlocacaoNome] = useState("");
   const [motoristaAlocacao, setMotoristaAlocacao] = useState("");
   const [repasseAlocacao, setRepasseAlocacao] = useState("");
+  const [abaAlocacao, setAbaAlocacao] = useState<"cadastrado" | "externo">("cadastrado");
+  const [statusPosAlocacao, setStatusPosAlocacao] = useState<"alocado" | "em_rota">("alocado");
+  const [externoAlocacao, setExternoAlocacao] = useState({
+    nome: "",
+    placa: "",
+    documento: "",
+    telefone: "",
+    modeloCor: "",
+    origem: "",
+  });
   const [calculandoRepasse, setCalculandoRepasse] = useState(false);
   const [salvandoAlocacao, setSalvandoAlocacao] = useState(false);
   const [sugestoesAlocacao, setSugestoesAlocacao] = useState<SugestaoMatch[]>([]);
@@ -656,7 +672,34 @@ const OrdensServicoLista = () => {
       if (filtroTipo !== "todos") query = query.eq("tipo_operacao", filtroTipo);
       if (filtroTipoVeiculo !== "todos") query = query.ilike("veiculo_tipo", filtroTipoVeiculo);
       if (filtroTipoCarga !== "todos") query = query.ilike("carga_tipo", filtroTipoCarga);
-      if (somenteSemPrestador) query = query.is("prestador", null);
+      if (somenteSemPrestador) {
+        // "Só sem prestador": exclui prestador cadastrado (uuid/text), portador
+        // externo/avulso ativo e OS já com status alocado.
+        let osIdsComPortadorExterno: string[] = [];
+        try {
+          const { data: osExt } = await supabase
+            .from("ordens_servico")
+            .select("id, carga")
+            .not("carga", "is", null)
+            .limit(5000);
+          osIdsComPortadorExterno = ((osExt || []) as Array<Record<string, unknown>>)
+            .filter((row) => {
+              const carga = row.carga as Record<string, unknown> | null;
+              const portador = carga?.portadorExterno as Record<string, unknown> | undefined;
+              return portador?.ativo === true;
+            })
+            .map((row) => String(row.id || ""))
+            .filter(Boolean);
+        } catch {
+          osIdsComPortadorExterno = [];
+        }
+        query = query.is("prestador", null);
+        query = query.is("prestador_id", null);
+        query = query.or("status.is.null,status.neq.alocado");
+        if (osIdsComPortadorExterno.length > 0) {
+          query = query.not("id", "in", `(${osIdsComPortadorExterno.join(",")})`);
+        }
+      }
 
       if (somenteAbertasOutrosDias) {
         if (alertaAbertas.ids.length === 0) {
@@ -890,9 +933,19 @@ const OrdensServicoLista = () => {
     fetchOrdens();
   };
 
-  /** OS órfã: sem prestador vinculado e ainda não encerrada. */
-  const osSemPrestador = (os: OrdemServico) =>
-    !(os.prestador || "").trim() && !STATUS_ENCERRADOS.includes(String(os.status));
+  /** OS órfã: sem prestador (cadastrado OU externo/avulso ativo) e não encerrada. */
+  const osSemPrestador = (os: OrdemServico) => {
+    if (STATUS_ENCERRADOS.includes(String(os.status))) return false;
+    const externoAtivo = Boolean(os.carga?.portadorExterno?.ativo);
+    const prestadorUuid = String((os as unknown as { prestadorId?: string }).prestadorId || "").trim();
+    const temPrestador = Boolean(
+      (os.prestador || "").trim() ||
+      prestadorUuid ||
+      externoAtivo ||
+      String(os.status || "").toLowerCase() === "alocado",
+    );
+    return !temPrestador;
+  };
 
   const fecharAlocacao = () => {
     setOsAlocando(null);
@@ -900,6 +953,9 @@ const OrdensServicoLista = () => {
     setPrestadorAlocacaoNome("");
     setMotoristaAlocacao("");
     setRepasseAlocacao("");
+    setAbaAlocacao("cadastrado");
+    setStatusPosAlocacao("alocado");
+    setExternoAlocacao({ nome: "", placa: "", documento: "", telefone: "", modeloCor: "", origem: "" });
     setSugestoesAlocacao([]);
     setBuscandoSugestoesAlocacao(false);
     setCalculandoRepasse(false);
@@ -957,6 +1013,9 @@ const OrdensServicoLista = () => {
     setPrestadorAlocacao(null);
     setPrestadorAlocacaoNome("");
     setMotoristaAlocacao("");
+    setAbaAlocacao("cadastrado");
+    setStatusPosAlocacao("alocado");
+    setExternoAlocacao({ nome: "", placa: "", documento: "", telefone: "", modeloCor: "", origem: "" });
     setSugestoesAlocacao([]);
     // Repasse automático: usa o custo já calculado da OS (com fallbacks legados)
     // e permanece editável manualmente no modal.
@@ -995,12 +1054,25 @@ const OrdensServicoLista = () => {
 
   const handleAlocarPrestador = async () => {
     if (!osAlocando) return;
-    if (!prestadorAlocacao) {
+    const modoExterno = abaAlocacao === "externo";
+    if (!modoExterno && !prestadorAlocacao) {
       toast.error("Selecione o prestador.");
       return;
     }
-    // BUG 3 (Lote 2): repasse OPCIONAL. Quando vazio, preserva o custo já
-    // existente da OS (se houver); nunca bloqueia a alocação.
+    const externoNome = externoAlocacao.nome.trim();
+    const externoPlaca = formatarPlacaVeiculo(externoAlocacao.placa);
+    if (modoExterno) {
+      if (!externoNome) {
+        toast.error("Informe o nome completo do prestador externo.");
+        return;
+      }
+      if (externoPlaca.replace(/[^A-Z0-9]/g, "").length < 7) {
+        toast.error("Informe a placa do veículo do prestador externo.");
+        return;
+      }
+    }
+    // Repasse OPCIONAL (ambos os modos): quando vazio, preserva o custo já
+    // existente da OS; nunca usa receita/margem como repasse.
     const repasseInformado = Number(String(repasseAlocacao).replace(",", "."));
     const repasse =
       Number.isFinite(repasseInformado) && repasseInformado > 0 ? repasseInformado : null;
@@ -1008,37 +1080,194 @@ const OrdensServicoLista = () => {
     const custoFinal =
       repasse ?? (Number.isFinite(repasseAnterior) && repasseAnterior > 0 ? repasseAnterior : null);
 
+    // Status após alocar: só altera status em fases iniciais; preserva status
+    // mais avançados (entregue/finalizada/cancelada).
+    const STATUS_PERMITEM_ALOCACAO = ["rascunho", "em_analise", "pendente", "aberta", "agendada"];
+    const statusAtual = String(osAlocando.status || "").toLowerCase().trim();
+    const statusNovo = STATUS_PERMITEM_ALOCACAO.includes(statusAtual)
+      ? statusPosAlocacao
+      : osAlocando.status;
+
     setSalvandoAlocacao(true);
     try {
       const cargaAtual =
-        osAlocando.carga && typeof osAlocando.carga === "object" ? osAlocando.carga : {};
-      const cargaNova = {
-        ...cargaAtual,
-        ...(motoristaAlocacao.trim() ? { motorista: motoristaAlocacao.trim() } : {}),
-      };
+        osAlocando.carga && typeof osAlocando.carga === "object"
+          ? (osAlocando.carga as Record<string, unknown>)
+          : {};
 
-      // `prestador` e `prestador_id` recebem o mesmo UUID (padrão OsMobile) —
-      // o gatilho financeiro cria Receber/Pagar/Pagamentos no UPDATE.
-      // O status da OS é preservado (decisão desta missão).
-      const { error } = await supabase
-        .from("ordens_servico")
-        .update({
+      let historicoAtual: unknown[] = [];
+      try {
+        const { data: histRow } = await supabase
+          .from("ordens_servico")
+          .select("historico")
+          .eq("id", osAlocando.id)
+          .maybeSingle();
+        const histRaw = (histRow as { historico?: unknown } | null)?.historico;
+        if (Array.isArray(histRaw)) historicoAtual = histRaw;
+      } catch {
+        historicoAtual = [];
+      }
+      let usuarioLog = "Operador TMS";
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        usuarioLog = authData?.user?.email || authData?.user?.id || usuarioLog;
+      } catch {
+        // mantém usuário padrão
+      }
+      const entradaHistorico = {
+        data: new Date().toISOString(),
+        acao: modoExterno ? "Prestador externo/avulso alocado" : "Prestador alocado",
+        status_novo: statusNovo,
+        usuario: usuarioLog,
+      };
+      const historicoNovo = [...historicoAtual, entradaHistorico];
+
+      let payloadUpdate: Record<string, unknown>;
+      if (modoExterno) {
+        // Persistência idêntica ao Externo/Avulso do OrdemServicoForm:
+        // prestador/prestador_id ficam NULL (sem FK) e os dados vão em
+        // carga.portadorExterno (ativo=true).
+        const portadorExterno = {
+          ativo: true,
+          nome: externoNome,
+          cpf: externoAlocacao.documento.trim(),
+          placaMoto: externoPlaca,
+          grupoOrigem: externoAlocacao.origem.trim(),
+          modeloCor: externoAlocacao.modeloCor.trim(),
+          telefoneWhatsapp: externoAlocacao.telefone.trim(),
+          pixTipo: "CPF/CNPJ",
+          pixChave: "",
+          pixFavorecido: "",
+          banco: "",
+          agencia: "",
+          conta: "",
+        };
+        payloadUpdate = {
+          prestador: null,
+          prestador_id: null,
+          placa_alocada: externoPlaca,
+          custo_prestador: custoFinal,
+          carga: {
+            ...cargaAtual,
+            portadorExterno,
+            ...(motoristaAlocacao.trim() ? { motorista: motoristaAlocacao.trim() } : {}),
+          },
+          historico: historicoNovo,
+          updated_at: new Date().toISOString(),
+        };
+      } else {
+        // `prestador` e `prestador_id` recebem o mesmo UUID (padrão OsMobile) —
+        // o gatilho financeiro cria Receber/Pagar/Pagamentos no UPDATE.
+        const portadorAnterior =
+          cargaAtual.portadorExterno && typeof cargaAtual.portadorExterno === "object"
+            ? (cargaAtual.portadorExterno as Record<string, unknown>)
+            : null;
+        payloadUpdate = {
           prestador: prestadorAlocacao,
           prestador_id: prestadorAlocacao,
           custo_prestador: custoFinal,
-          carga: cargaNova,
+          carga: {
+            ...cargaAtual,
+            ...(motoristaAlocacao.trim() ? { motorista: motoristaAlocacao.trim() } : {}),
+            ...(portadorAnterior ? { portadorExterno: { ...portadorAnterior, ativo: false } } : {}),
+          },
+          historico: historicoNovo,
           updated_at: new Date().toISOString(),
-        })
+        };
+      }
+      if (STATUS_PERMITEM_ALOCACAO.includes(statusAtual)) {
+        payloadUpdate.status = statusNovo;
+      }
+
+      const { error } = await supabase
+        .from("ordens_servico")
+        .update(payloadUpdate)
         .eq("id", osAlocando.id);
 
       if (error) throw error;
 
+      // Externo/Avulso: sem prestador_id cadastrado o trigger não cria o
+      // financeiro do prestador. Mantém a mesma regra (sem FK/duplicidade)
+      // garantindo financeiro_pagar + pagamentos_prestadores por os_id.
+      if (modoExterno && custoFinal && custoFinal > 0) {
+        try {
+          const dataBase = osAlocando.dataPrevisaoRepasse || osAlocando.data || hojeISOSP();
+          let vencimento = dataBase;
+          if (!osAlocando.dataPrevisaoRepasse && osAlocando.condicaoRepassePrestador !== "avista") {
+            const d = new Date(`${hojeISOSP()}T12:00:00`);
+            d.setDate(d.getDate() + 30);
+            vencimento = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          }
+          const { data: pagarExistente } = await supabase
+            .from("financeiro_pagar")
+            .select("id")
+            .eq("os_id", osAlocando.id)
+            .limit(1)
+            .maybeSingle();
+          if (!pagarExistente) {
+            const { error: errPagar } = await supabase.from("financeiro_pagar").insert([{
+              os_id: osAlocando.id,
+              descricao: `Repasse ${osAlocando.numero || "OS"} (externo)`,
+              valor: custoFinal,
+              data_vencimento: vencimento,
+              data_previsao_pagamento: vencimento,
+              status: "pendente",
+              prestador: externoNome,
+              fornecedor_id: null,
+              fornecedor_nome: externoNome,
+              fornecedor_documento: externoAlocacao.documento.trim() || null,
+              observacoes: "Prestador externo/avulso — sem prestador_id cadastrado",
+            }]);
+            if (errPagar) console.warn("[AlocarPrestador] financeiro_pagar externo:", errPagar.message);
+          }
+          const { data: pagamentoExistente } = await supabase
+            .from("pagamentos_prestadores")
+            .select("id")
+            .eq("os_id", osAlocando.id)
+            .limit(1)
+            .maybeSingle();
+          if (!pagamentoExistente) {
+            const dataServico = osAlocando.dataProgramada || osAlocando.data || hojeISOSP();
+            const { error: errPag } = await supabase.from("pagamentos_prestadores").insert([{
+              prestador_id: null,
+              prestador_nome: externoNome,
+              prestador_documento: externoAlocacao.documento.trim() || "",
+              os_id: osAlocando.id,
+              os_numero: osAlocando.numero || null,
+              quantidade_os: 1,
+              valor_liquido: custoFinal,
+              valor_servicos: custoFinal,
+              status: "pendente",
+              status_conferencia: "em_aberto",
+              status_pagamento: "pendente",
+              origem_lancamento: "os_direta",
+              categoria_financeira: "Custo Logístico",
+              periodo_inicio: dataServico,
+              periodo_fim: dataServico,
+              competencia: dataServico,
+              data_prevista_pagamento: vencimento,
+              impacto_dre: true,
+              impacto_fluxo_caixa: true,
+            }]);
+            if (errPag) console.warn("[AlocarPrestador] pagamentos_prestadores externo:", errPag.message);
+          }
+        } catch (finErr) {
+          console.warn("[AlocarPrestador] Falha ao gerar financeiro do externo:", finErr);
+        }
+      }
+
+      const nomeAlocado = modoExterno
+        ? externoNome
+        : prestadorAlocacaoNome || prestadorAlocacao || "";
+      const statusLabelAlocacao = statusNovo
+        ? STATUS_GLOBAL_INFO[obterStatusGlobalOS(String(statusNovo))]?.label || String(statusNovo)
+        : "";
       toast.success(
-        `Prestador${prestadorAlocacaoNome ? ` ${prestadorAlocacaoNome}` : ""} alocado na OS ${osAlocando.numero || ""}.`,
+        `${modoExterno ? "Prestador externo" : "Prestador"}${nomeAlocado ? ` ${nomeAlocado}` : ""} alocado na OS ${osAlocando.numero || ""}.`,
         {
-          description: custoFinal
-            ? `Repasse: R$ ${custoFinal.toFixed(2)}`
-            : "Sem repasse definido — pode ser informado depois.",
+          description: `${statusLabelAlocacao ? `Status: ${statusLabelAlocacao}. ` : ""}${
+            custoFinal ? `Repasse: R$ ${custoFinal.toFixed(2)}` : "Sem repasse definido — pode ser informado depois."
+          }`,
         },
       );
       fecharAlocacao();
@@ -1049,6 +1278,85 @@ const OrdensServicoLista = () => {
       );
     } finally {
       setSalvandoAlocacao(false);
+    }
+  };
+
+  /** Copia os dados de identificação do motorista/veículo para cliente/portaria. */
+  const copiarDadosMotoristaCliente = async (os: OrdemServico) => {
+    try {
+      const externo = os.carga?.portadorExterno;
+      const externoAtivo = Boolean(externo?.ativo);
+      let nome = String(os.prestador || "").trim();
+      let placa = String(os.veiculoPlaca || "").trim();
+      let veiculo = String(os.veiculoTipo || "").trim();
+      let documento = "";
+      let telefone = "";
+
+      if (externoAtivo && externo) {
+        nome = String(externo.nome || nome).trim();
+        placa = String(externo.placaMoto || placa).trim();
+        documento = String(externo.cpf || "").trim();
+        telefone = String(externo.telefoneWhatsapp || "").trim();
+        veiculo = String(externo.modeloCor || veiculo).trim();
+      } else {
+        const prestadorIdRaw = String((os as unknown as { prestadorId?: string }).prestadorId || "").trim();
+        const prestadorEhUuid = /^[0-9a-f-]{36}$/i.test(String(os.prestador || ""));
+        try {
+          if (prestadorIdRaw || prestadorEhUuid) {
+            const idBusca = prestadorIdRaw || String(os.prestador);
+            const { data: pr } = await supabase
+              .from("prestadores")
+              .select("nome_completo, cpf_cnpj, telefone, whatsapp")
+              .eq("id", idBusca)
+              .maybeSingle();
+            if (pr) {
+              nome = String(pr.nome_completo || nome).trim();
+              documento = String(pr.cpf_cnpj || "").trim();
+              telefone = String(pr.telefone || pr.whatsapp || "").trim();
+            }
+          } else if (nome) {
+            const { data: pr } = await supabase
+              .from("prestadores")
+              .select("nome_completo, cpf_cnpj, telefone, whatsapp")
+              .eq("nome_completo", nome)
+              .limit(1)
+              .maybeSingle();
+            if (pr) {
+              documento = String(pr.cpf_cnpj || "").trim();
+              telefone = String(pr.telefone || pr.whatsapp || "").trim();
+            }
+          }
+        } catch {
+          // dados extras opcionais; copia mesmo sem eles
+        }
+      }
+
+      const texto = montarDadosMotoristaCliente({
+        numeroOs: os.numero,
+        nomeCompleto: nome,
+        veiculo,
+        placa,
+        documento,
+        telefone,
+        status: os.status,
+      });
+      try {
+        await navigator.clipboard.writeText(texto);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = texto;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      toast.success("Dados do motorista copiados para o cliente/portaria!");
+    } catch (err) {
+      toast.error(
+        "Não foi possível copiar os dados: " + (err instanceof Error ? err.message : String(err)),
+      );
     }
   };
 
@@ -1375,6 +1683,19 @@ const OrdensServicoLista = () => {
   };
 
   const clientesDisponiveis = clientesFiltro;
+  const rotaResumoAlocacao = osAlocando
+    ? resumoRotaOSDetalhado(osAlocando.enderecos || []).texto ||
+      osAlocando.unidade ||
+      "Rota não informada"
+    : "";
+  const veiculoResumoAlocacao = osAlocando
+    ? [osAlocando.veiculoTipo, osAlocando.veiculoPlaca].filter(Boolean).join(" · ") ||
+      "Veículo não informado"
+    : "";
+  const repassePrevistoAlocacao =
+    Number(osAlocando?.custoPrestador || 0) > 0
+      ? Number(osAlocando?.custoPrestador).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+      : null;
 
   if (modoForm) {
     return (
@@ -1751,6 +2072,8 @@ const OrdensServicoLista = () => {
                   const atrasada = isAtrasada(os);
                   const comOcorrencia = os.status === "ocorrencia";
                   const semPrestador = osSemPrestador(os);
+                  const portadorExterno = os.carga?.portadorExterno;
+                  const externoAtivo = Boolean(portadorExterno?.ativo);
                   const naRede = Boolean(os.id && redePorOS[os.id]);
                   const redeAceita = Boolean(os.id && redePorOS[os.id] === "aceita");
                   const farolSla = classificarSlaAlocacao((os as OSComDataCriacao).createdAt, semPrestador);
@@ -1890,19 +2213,47 @@ const OrdensServicoLista = () => {
                                </span>
                              )}
                            </div>
-                         ) : (
-                          <div className="flex items-center gap-2">
-                            <Avatar className="w-7 h-7 border border-muted shadow-sm">
-                              <AvatarFallback className="text-[9px] font-bold bg-primary/5 text-primary">
-                                {os.prestador ? os.prestador[0] : "?"}
-                              </AvatarFallback>
-                            </Avatar>
-                            <div className="flex flex-col">
-                              <span className="text-sm font-medium">{os.prestador || "Pendente"}</span>
-                              <span className="text-[10px] font-bold text-orange-600">{os.veiculoPlaca || "—"}</span>
-                            </div>
-                          </div>
-                        )}
+                          ) : (
+                           <div className="flex flex-col gap-1">
+                             <div className="flex items-center gap-2">
+                               <Avatar className="w-7 h-7 border border-muted shadow-sm">
+                                 <AvatarFallback className="text-[9px] font-bold bg-primary/5 text-primary">
+                                   {(externoAtivo ? portadorExterno?.nome : os.prestador)?.[0] || "?"}
+                                 </AvatarFallback>
+                               </Avatar>
+                               <div className="flex flex-col min-w-0">
+                                 <span className="flex flex-wrap items-center gap-1 text-sm font-medium">
+                                   <span className="truncate">
+                                     {externoAtivo ? (portadorExterno?.nome || "Externo") : (os.prestador || "Pendente")}
+                                   </span>
+                                   {externoAtivo && (
+                                     <Badge variant="outline" className="h-4 border-orange-200 bg-orange-50 px-1 text-[8px] font-bold text-orange-700">
+                                       Externo / Avulso
+                                     </Badge>
+                                   )}
+                                 </span>
+                                 <span className="text-[10px] font-bold text-orange-600">
+                                   {externoAtivo
+                                     ? (portadorExterno?.placaMoto || os.veiculoPlaca || "—")
+                                     : (os.veiculoPlaca || "—")}
+                                 </span>
+                               </div>
+                             </div>
+                             <Button
+                               type="button"
+                               variant="outline"
+                               size="sm"
+                               className="h-6 w-fit gap-1 px-1.5 text-[9px] font-bold text-slate-700 hover:bg-slate-50"
+                               title="Copiar dados do motorista para cliente/portaria"
+                               onClick={(e) => {
+                                 e.stopPropagation();
+                                 void copiarDadosMotoristaCliente(os);
+                               }}
+                             >
+                               <Copy className="h-3 w-3" /> Copiar p/ cliente
+                             </Button>
+                           </div>
+                         )}
                       </TableCell>
                       <TableCell>
                         <Badge className={`${obterClasseBadgeGlobal(os.status, "preenchido")} inline-flex items-center whitespace-nowrap text-[9px] uppercase font-bold py-0.5 px-2`}>
@@ -2128,112 +2479,224 @@ const OrdensServicoLista = () => {
 
       {/* Modal Alocar Prestador */}
       <Dialog open={!!osAlocando} onOpenChange={(open) => { if (!open) fecharAlocacao(); }}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="w-[96vw] max-w-2xl max-h-[92vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <UserPlus className="h-5 w-5 text-orange-500" /> Alocar Prestador
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="rounded-lg bg-muted/40 p-3 text-xs">
-              <p className="font-semibold text-slate-800">
-                {osAlocando?.numero || "OS"}
-                {osAlocando?.cliente ? ` · ${osAlocando.cliente}` : ""}
-              </p>
-              <p className="text-muted-foreground">
-                O status da OS é preservado; ao alocar, o financeiro (receber, pagar e pagamentos) é gerado
-                automaticamente.
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="gap-1.5 border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                onClick={() => void sugerirPrestadoresAlocacao()}
-                disabled={buscandoSugestoesAlocacao}
-              >
-                {buscandoSugestoesAlocacao ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4" />
-                )}
-                {buscandoSugestoesAlocacao ? "Analisando..." : "Sugerir Melhores Prestadores"}
-              </Button>
-              <span className="text-[10px] text-muted-foreground">Requisitos + score (0–100)</span>
-            </div>
-
-            {sugestoesAlocacao.length > 0 && (
-              <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-indigo-100 bg-indigo-50/40 p-2">
-                {sugestoesAlocacao.map((s, i) => (
-                  <div
-                    key={s.prestadorId}
-                    className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2"
-                  >
-                    <span className="text-[11px] font-black text-slate-500">{i + 1}º</span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <p className="truncate text-xs font-bold text-slate-800">{s.nome}</p>
-                        <Badge
-                          variant="outline"
-                          className={`text-[9px] font-bold ${PERFORMANCE_CORES[s.categoriaPerformance]}`}
-                        >
-                          {s.categoriaPerformance}
-                        </Badge>
-                      </div>
-                      <p className="truncate text-[10px] text-slate-500">
-                        {s.veiculo?.tipo || "—"}
-                        {s.veiculo?.capacidadeKg ? ` · ${s.veiculo.capacidadeKg}kg` : ""}
-                        {s.regiao ? ` · ${s.regiao}` : ""}
-                      </p>
-                      <p className="truncate text-[10px] text-emerald-700">{s.motivos.slice(0, 3).join(" · ")}</p>
-                    </div>
-                    <Badge className={i === 0 ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"}>
-                      {s.compatibilidade}%
-                    </Badge>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="h-7 bg-emerald-600 px-2 text-[11px] text-white hover:bg-emerald-700"
-                      onClick={() => {
-                        setPrestadorAlocacao(s.prestadorId);
-                        setPrestadorAlocacaoNome(s.nome);
-                        void preencherRepasseAoSelecionar(s.prestadorId);
-                      }}
-                    >
-                      Selecionar
-                    </Button>
-                  </div>
-                ))}
+            {osAlocando && (
+              <div className="rounded-xl border border-orange-100 bg-gradient-to-r from-orange-50 via-white to-white p-3 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-bold text-slate-800">
+                    {osAlocando.numero || "OS"}
+                    {osAlocando.cliente ? ` · ${osAlocando.cliente}` : ""}
+                  </p>
+                  <Badge className={`${obterClasseBadgeGlobal(osAlocando.status, "preenchido")} text-[10px]`}>
+                    {STATUS_GLOBAL_INFO[obterStatusGlobalOS(osAlocando.status)].label}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-muted-foreground">
+                  <span className="truncate"><strong className="text-slate-700">Rota:</strong> {rotaResumoAlocacao}</span>
+                  <span className="truncate"><strong className="text-slate-700">Veículo:</strong> {veiculoResumoAlocacao}</span>
+                  {repassePrevistoAlocacao && (
+                    <span><strong className="text-slate-700">Repasse previsto:</strong> {repassePrevistoAlocacao}</span>
+                  )}
+                </div>
+                <p className="text-muted-foreground">
+                  {statusPosAlocacao === "em_rota"
+                    ? "Ao alocar, o status muda para Em Rota e o financeiro (receber, pagar e pagamentos) é gerado automaticamente."
+                    : "Ao alocar, o status muda para Alocado e o financeiro (receber, pagar e pagamentos) é gerado automaticamente."}
+                </p>
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <Label>Prestador *</Label>
-              <SearchableSelect
-                table="prestadores"
-                labelField="nome_completo"
-                searchFields={["nome_completo", "cpf_cnpj", "telefone", "whatsapp"]}
-                placeholder="Buscar prestador (nome, CPF/CNPJ, telefone)..."
-                value={prestadorAlocacao}
-                onChange={(value, record) => {
-                  setPrestadorAlocacao(value);
-                  setPrestadorAlocacaoNome(String(record?.nome_completo || ""));
-                  if (value) void preencherRepasseAoSelecionar(value);
-                }}
-              />
+            {/* Abas Cadastrado | Externo / Avulso (padrão visual do OrdemServicoForm) */}
+            <div className="grid grid-cols-2 gap-2 rounded-xl bg-muted/40 p-1">
+              <button
+                type="button"
+                onClick={() => setAbaAlocacao("cadastrado")}
+                className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+                  abaAlocacao === "cadastrado"
+                    ? "bg-white text-orange-700 shadow-sm ring-1 ring-orange-200"
+                    : "text-slate-600 hover:bg-white/60"
+                }`}
+              >
+                <Truck className="h-3.5 w-3.5" /> Cadastrado
+              </button>
+              <button
+                type="button"
+                onClick={() => setAbaAlocacao("externo")}
+                className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+                  abaAlocacao === "externo"
+                    ? "bg-white text-orange-700 shadow-sm ring-1 ring-orange-200"
+                    : "text-slate-600 hover:bg-white/60"
+                }`}
+              >
+                <UserPlus className="h-3.5 w-3.5" /> Externo / Avulso
+              </button>
             </div>
 
-            <div className="space-y-1.5">
-              <Label>Nome do motorista (opcional)</Label>
-              <Input
-                value={motoristaAlocacao}
-                onChange={(e) => setMotoristaAlocacao(e.target.value)}
-                placeholder="Ex.: João Silva"
-              />
-            </div>
+            {abaAlocacao === "cadastrado" ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5 border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                    onClick={() => void sugerirPrestadoresAlocacao()}
+                    disabled={buscandoSugestoesAlocacao}
+                  >
+                    {buscandoSugestoesAlocacao ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    {buscandoSugestoesAlocacao ? "Analisando..." : "Sugerir Melhores Prestadores"}
+                  </Button>
+                  <span className="text-[10px] text-muted-foreground">Requisitos + score (0–100)</span>
+                </div>
+
+                {sugestoesAlocacao.length > 0 && (
+                  <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-indigo-100 bg-indigo-50/40 p-2">
+                    {sugestoesAlocacao.map((s, i) => (
+                      <div
+                        key={s.prestadorId}
+                        className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2"
+                      >
+                        <span className="text-[11px] font-black text-slate-500">{i + 1}º</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <p className="truncate text-xs font-bold text-slate-800">{s.nome}</p>
+                            <Badge
+                              variant="outline"
+                              className={`text-[9px] font-bold ${PERFORMANCE_CORES[s.categoriaPerformance]}`}
+                            >
+                              {s.categoriaPerformance}
+                            </Badge>
+                          </div>
+                          <p className="truncate text-[10px] text-slate-500">
+                            {s.veiculo?.tipo || "—"}
+                            {s.veiculo?.capacidadeKg ? ` · ${s.veiculo.capacidadeKg}kg` : ""}
+                            {s.regiao ? ` · ${s.regiao}` : ""}
+                          </p>
+                          <p className="truncate text-[10px] text-emerald-700">{s.motivos.slice(0, 3).join(" · ")}</p>
+                        </div>
+                        <Badge className={i === 0 ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"}>
+                          {s.compatibilidade}%
+                        </Badge>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-7 bg-emerald-600 px-2 text-[11px] text-white hover:bg-emerald-700"
+                          onClick={() => {
+                            setPrestadorAlocacao(s.prestadorId);
+                            setPrestadorAlocacaoNome(s.nome);
+                            void preencherRepasseAoSelecionar(s.prestadorId);
+                          }}
+                        >
+                          Selecionar
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label>Prestador *</Label>
+                  <SearchableSelect
+                    table="prestadores"
+                    labelField="nome_completo"
+                    searchFields={["nome_completo", "cpf_cnpj", "telefone", "whatsapp"]}
+                    placeholder="Buscar prestador (nome, CPF/CNPJ, telefone)..."
+                    value={prestadorAlocacao}
+                    onChange={(value, record) => {
+                      setPrestadorAlocacao(value);
+                      setPrestadorAlocacaoNome(String(record?.nome_completo || ""));
+                      if (value) void preencherRepasseAoSelecionar(value);
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>Nome do motorista (opcional)</Label>
+                  <Input
+                    value={motoristaAlocacao}
+                    onChange={(e) => setMotoristaAlocacao(e.target.value)}
+                    placeholder="Ex.: João Silva"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="space-y-3 rounded-xl border border-orange-200 bg-orange-50/40 p-3">
+                <p className="text-xs font-bold uppercase tracking-wider text-orange-700">
+                  Identificação do prestador externo
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label>Nome Completo *</Label>
+                    <Input
+                      value={externoAlocacao.nome}
+                      onChange={(e) => setExternoAlocacao((p) => ({ ...p, nome: e.target.value }))}
+                      placeholder="Ex.: João da Silva"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Placa do Veículo *</Label>
+                    <Input
+                      value={externoAlocacao.placa}
+                      onChange={(e) =>
+                        setExternoAlocacao((p) => ({ ...p, placa: formatarPlacaVeiculo(e.target.value) }))
+                      }
+                      placeholder="ABC-1D23"
+                      className="font-mono uppercase"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Documento / CPF (opcional)</Label>
+                    <Input
+                      value={externoAlocacao.documento}
+                      onChange={(e) =>
+                        setExternoAlocacao((p) => ({ ...p, documento: formatarDocumentoMotorista(e.target.value) }))
+                      }
+                      placeholder="000.000.000-00"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Telefone / WhatsApp (opcional)</Label>
+                    <Input
+                      type="tel"
+                      value={externoAlocacao.telefone}
+                      onChange={(e) =>
+                        setExternoAlocacao((p) => ({ ...p, telefone: formatarTelefoneMotorista(e.target.value) }))
+                      }
+                      placeholder="(11) 99999-9999"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Modelo / Cor (opcional)</Label>
+                    <Input
+                      value={externoAlocacao.modeloCor}
+                      onChange={(e) => setExternoAlocacao((p) => ({ ...p, modeloCor: e.target.value }))}
+                      placeholder="Ex.: Honda CG 160 Preta"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Origem do Prestador (opcional)</Label>
+                    <Input
+                      value={externoAlocacao.origem}
+                      onChange={(e) => setExternoAlocacao((p) => ({ ...p, origem: e.target.value }))}
+                      placeholder="Ex.: Indicação, FreteBras, Grupo de WhatsApp"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Persistido em <code>carga.portadorExterno</code> (origem manual_tms) sem vínculo de prestador cadastrado — não gera erro de FK.
+                </p>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label>Repasse do prestador (R$) — opcional</Label>
@@ -2253,7 +2716,40 @@ const OrdensServicoLista = () => {
               <p className="text-[11px] text-muted-foreground">
                 {calculandoRepasse
                   ? "Calculando pela tabela da cotação vinculada..."
-                  : "Se vazio, usa a tabela/cotação quando existir. Pode ficar em branco — não bloqueia a alocação."}
+                  : "Se vazio, usa a tabela/cotação quando existir. Pode ficar em branco — não bloqueia a alocação. Nunca usa a receita/margem como repasse."}
+              </p>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border bg-slate-50/70 p-3">
+              <Label className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                Status após alocar
+              </Label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStatusPosAlocacao("alocado")}
+                  className={`rounded-lg border px-3 py-2 text-xs font-bold transition ${
+                    statusPosAlocacao === "alocado"
+                      ? "border-blue-400 bg-blue-50 text-blue-700 ring-2 ring-blue-100"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  Alocado
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusPosAlocacao("em_rota")}
+                  className={`rounded-lg border px-3 py-2 text-xs font-bold transition ${
+                    statusPosAlocacao === "em_rota"
+                      ? "border-indigo-400 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-100"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  Em Rota
+                </button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Aplica a OS em Rascunho, Em análise, Pendente, Aberta ou Agendada; status mais avançados são preservados.
               </p>
             </div>
           </div>

@@ -2,7 +2,7 @@ import type { DistanceResult } from "@/services/maps/types";
 import { obterClasseBadgeGlobal, obterLabelGlobal, type StatusGlobal } from "./statusGlobal";
 
 export type OSStatus = 
-  | "rascunho" | "em_analise" | "pendente" | "agendada" | "em_andamento" | "em_rota" 
+  | "rascunho" | "em_analise" | "pendente" | "agendada" | "alocado" | "em_andamento" | "em_rota" 
   | "coletado" | "entregue" | "finalizada" | "cancelada" | "ocorrencia";
 
 export interface StatusInfo {
@@ -15,6 +15,7 @@ export const STATUS_OPERACIONAL: Record<OSStatus, StatusInfo> = {
   "em_analise": { label: "Em análise", twClass: "bg-orange-400 text-white" },
   "pendente": { label: "Pendente", twClass: "bg-amber-500 text-white" },
   "agendada": { label: "Alocado", twClass: "bg-blue-600 text-white" },
+  "alocado": { label: "Alocado", twClass: "bg-blue-600 text-white" },
   "em_andamento": { label: "Carregando", twClass: "bg-orange-500 text-white" },
   "em_rota": { label: "Em Rota", twClass: "bg-indigo-600 text-white" },
   "coletado": { label: "Carregando", twClass: "bg-orange-500 text-white" },
@@ -35,6 +36,8 @@ const MAPA_STATUS_OS_GLOBAL: Record<string, StatusGlobal> = {
   em_analise: "em_analise",
   pendente: "pendente",
   agendada: "alocado",
+  alocado: "alocado",
+  alocada: "alocado",
   em_andamento: "carregando",
   em_rota: "em_rota",
   coletado: "carregando",
@@ -213,6 +216,8 @@ export interface PortadorExterno {
   cpf: string;
   placaMoto: string;
   grupoOrigem: string;
+  /** Modelo / cor do veículo do prestador externo (útil para portaria). */
+  modeloCor?: string;
   /** FIX-USABILIDADE — dados financeiros do prestador avulso */
   telefoneWhatsapp?: string;
   pixTipo?: string;

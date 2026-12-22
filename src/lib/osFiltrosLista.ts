@@ -22,6 +22,7 @@ export const STATUS_SLA_PENDENTE_KPI = [
 
 /** Status de execução reais (banco + App + variações legadas). */
 export const STATUS_EM_ANDAMENTO_OS = [
+  "alocado",
   "em_andamento",
   "em_rota",
   "em_entrega",

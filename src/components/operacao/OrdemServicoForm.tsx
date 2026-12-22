@@ -335,6 +335,7 @@ const emptyPortadorExterno = (): PortadorExterno => ({
   cpf: "",
   placaMoto: "",
   grupoOrigem: "",
+  modeloCor: "",
   telefoneWhatsapp: "",
   pixTipo: "CPF/CNPJ",
   pixChave: "",
@@ -1821,8 +1822,7 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
 
   const adicionarParadaOS = (tipo: OSEndereco["tipo"] = "entrega") => {
     const atual = data.enderecos || [];
-    const tipoEfetivo = tipo === "entrega" ? "entrega" : tipo;
-    const novaParada = emptyEnd(tipoEfetivo);
+    const novaParada = tipo === "entrega" ? emptyEnd("entrega") : emptyEnd(tipo);
     // Regra existente: RETORNO sempre permanece como última parada.
     const { paradas: normalizada, posicaoInsercao } = inserirParadaAntesDoRetorno(atual, novaParada);
     update("enderecos", normalizada);
@@ -3267,10 +3267,11 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
   };
 
   const STATUS_TRANSICOES_VALIDAS: Record<string, string[]> = {
-    em_analise: ["rascunho", "pendente", "cancelada"],
-    rascunho: ["pendente", "cancelada"],
-    pendente: ["agendada", "cancelada"],
-    agendada: ["em_andamento", "em_rota", "cancelada"],
+    em_analise: ["rascunho", "pendente", "alocado", "cancelada"],
+    rascunho: ["pendente", "alocado", "cancelada"],
+    pendente: ["agendada", "alocado", "cancelada"],
+    agendada: ["alocado", "em_andamento", "em_rota", "cancelada"],
+    alocado: ["em_andamento", "em_rota", "cancelada"],
     em_andamento: ["coletado", "em_rota", "ocorrencia", "cancelada"],
     em_rota: ["coletado", "entregue", "ocorrencia", "cancelada"],
     coletado: ["entregue", "em_rota", "ocorrencia", "cancelada"],
@@ -6530,6 +6531,9 @@ const OrdemServicoForm = ({ os, modo, onVoltar, onSalvar }: Props) => {
                         </Field>
                         <Field label="Telefone / WhatsApp">
                           <Input type="tel" value={portadorExterno.telefoneWhatsapp || ""} readOnly={readOnly} onChange={(e) => updatePortador("telefoneWhatsapp", e.target.value)} placeholder="(11) 99999-9999" />
+                        </Field>
+                        <Field label="Modelo / Cor (opcional)">
+                          <Input value={portadorExterno.modeloCor || ""} readOnly={readOnly} onChange={(e) => updatePortador("modeloCor", e.target.value)} placeholder="Ex.: Honda CG 160 Preta" />
                         </Field>
                         <Field label="Origem do Prestador" className="md:col-span-2">
                           <Input value={portadorExterno.grupoOrigem} readOnly={readOnly} onChange={(e) => updatePortador("grupoOrigem", e.target.value)} placeholder="Ex.: Indicação, FreteBras, Grupo de WhatsApp" />

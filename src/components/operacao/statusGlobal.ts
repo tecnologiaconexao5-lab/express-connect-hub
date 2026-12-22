@@ -126,6 +126,8 @@ const MAPA_OS_PARA_GLOBAL: Record<string, StatusGlobal> = {
   rascunho:     "rascunho",
   pendente:     "pendente",
   agendada:     "alocado",
+  alocado:      "alocado",
+  alocada:      "alocado",
   em_andamento: "carregando",
   em_rota:      "em_rota",
   coletado:     "carregando",
@@ -200,7 +202,7 @@ export function mapearGlobalParaOS(statusGlobal: StatusGlobal): string {
   const mapa: Record<StatusGlobal, string> = {
     rascunho:       "rascunho",
     pendente:       "pendente",
-    alocado:        "agendada",
+    alocado:        "alocado",
     carregando:     "em_andamento",
     em_rota:        "em_rota",
     entregue:       "entregue",
