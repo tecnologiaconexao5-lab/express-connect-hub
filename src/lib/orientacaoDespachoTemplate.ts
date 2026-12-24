@@ -120,6 +120,66 @@ const normalizar = (valor: unknown): string =>
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
 
+// Valores provisórios/placeholders que NÃO devem virar conteúdo no despacho.
+const PLACEHOLDERS_DESPACHO = new Set([
+  "",
+  "-",
+  "—",
+  "--",
+  "n/a",
+  "null",
+  "a confirmar",
+  "destino a confirmar",
+  "a confirmar - destino a confirmar",
+  "a confirmar destino a confirmar",
+  "centro - base",
+  "centro-base",
+]);
+
+/**
+ * Sanitiza valores do despacho: devolve "" para nulos, traços e textos
+ * provisórios de endereço/destino (ex.: "A confirmar - Destino a confirmar",
+ * "Centro - Base"). Mantém o texto original quando há conteúdo real.
+ */
+export function limparValorDespacho(valor: unknown): string {
+  const t = texto(valor);
+  if (!t) return "";
+  const chave = normalizar(t).replace(/\s+/g, " ").trim();
+  if (PLACEHOLDERS_DESPACHO.has(chave)) return "";
+  return t;
+}
+
+const primeiroTextoLimpo = (...valores: unknown[]): string => {
+  for (const valor of valores) {
+    const t = limparValorDespacho(valor);
+    if (t) return t;
+  }
+  return "";
+};
+
+// Capitalização suave: garante inicial maiúscula em logradouros/valores que
+// vieram totalmente em minúsculo, sem alterar siglas/números (CTO, SP, NF).
+const capitalizarSuave = (valor: string): string => {
+  const t = valor.trim();
+  if (!t) return "";
+  const primeira = t.charAt(0);
+  if (primeira === primeira.toLowerCase() && primeira !== primeira.toUpperCase()) {
+    return primeira.toUpperCase() + t.slice(1);
+  }
+  return t;
+};
+
+// Converte um inteiro isolado em "N volume(s)"; preserva descrições completas.
+const formatarVolume = (valor: string): string => {
+  const t = limparValorDespacho(valor);
+  if (!t) return "";
+  if (/^\d+$/.test(t)) {
+    const n = Number(t);
+    return `${n} volume${n === 1 ? "" : "s"}`;
+  }
+  return t;
+};
+
 const comoRegistro = (valor: unknown): Record<string, unknown> | null => {
   if (!valor || typeof valor !== "object" || Array.isArray(valor)) return null;
   return valor as Record<string, unknown>;
@@ -329,40 +389,43 @@ const rotuloTipoParada = (ponto: PontoOrientacaoDespacho): string => {
 };
 
 const extrairLogradouro = (ponto: PontoOrientacaoDespacho): string => {
-  const logradouro = texto(ponto?.logradouro);
-  if (logradouro) return logradouro;
-  const endereco = texto(ponto?.endereco);
+  const logradouro = limparValorDespacho(ponto?.logradouro);
+  if (logradouro) return capitalizarSuave(logradouro);
+  const endereco = limparValorDespacho(ponto?.endereco);
   if (!endereco) return "";
-  return endereco.split(",")[0].trim();
+  const primeiro = endereco.split(",")[0].trim();
+  return capitalizarSuave(limparValorDespacho(primeiro));
 };
 
 const extrairNumero = (ponto: PontoOrientacaoDespacho): string => {
-  const numero = texto(ponto?.numero);
+  const numero = limparValorDespacho(ponto?.numero);
   if (numero) return numero;
-  const endereco = texto(ponto?.endereco);
+  const endereco = limparValorDespacho(ponto?.endereco);
   if (!endereco) return "";
   const match = endereco.match(/,\s*(\d+[A-Za-z0-9-]*)\b/);
   return match ? match[1] : "";
 };
 
 const formatarCep = (cep: unknown): string => {
-  const digitos = texto(cep).replace(/\D/g, "");
+  const t = limparValorDespacho(cep);
+  if (!t) return "";
+  const digitos = t.replace(/\D/g, "");
   if (digitos.length === 8) return `${digitos.slice(0, 5)}-${digitos.slice(5)}`;
-  return texto(cep) || "—";
+  return t;
 };
 
 const resolverHorario = (ponto: PontoOrientacaoDespacho): string => {
-  const inicio = primeiroTexto(ponto?.janelaInicio, ponto?.janela_inicio);
-  const fim = primeiroTexto(ponto?.janelaFim, ponto?.janela_fim);
+  const inicio = primeiroTextoLimpo(ponto?.janelaInicio, ponto?.janela_inicio);
+  const fim = primeiroTextoLimpo(ponto?.janelaFim, ponto?.janela_fim);
   if (inicio && fim) return `${inicio}–${fim}`;
   if (inicio) return inicio;
   if (fim) return fim;
-  const limite = texto(ponto?.horarioLimite);
+  const limite = limparValorDespacho(ponto?.horarioLimite);
   return limite || "A combinar";
 };
 
 const resolverProcurar = (ponto: PontoOrientacaoDespacho): string => {
-  const nome = primeiroTexto(
+  const nome = primeiroTextoLimpo(
     ponto?.contatoNome,
     ponto?.nomeContato,
     ponto?.nome_contato,
@@ -374,14 +437,16 @@ const resolverProcurar = (ponto: PontoOrientacaoDespacho): string => {
     ponto?.destinatario,
     ponto?.remetente,
   );
-  const telefone = primeiroTexto(
+  const telefone = primeiroTextoLimpo(
     ponto?.telefoneContato,
     ponto?.telefone_contato,
     ponto?.contatoTelefone,
     ponto?.contato_telefone,
     ponto?.telefone,
   );
-  const extras = [texto(ponto?.setor), texto(ponto?.portaria)].filter(Boolean).join(" · ");
+  const extras = [limparValorDespacho(ponto?.setor), limparValorDespacho(ponto?.portaria)]
+    .filter(Boolean)
+    .join(" · ");
   const base = [nome, telefone].filter(Boolean).join(" — ");
   if (base && extras) return `${base} (${extras})`;
   if (base) return base;
@@ -390,15 +455,15 @@ const resolverProcurar = (ponto: PontoOrientacaoDespacho): string => {
 };
 
 const resolverItens = (ponto: PontoOrientacaoDespacho, data: DadosOrientacaoDespacho): string => {
-  const item = primeiroTexto(ponto?.itens, ponto?.material);
-  if (item) return item;
+  const item = primeiroTextoLimpo(ponto?.itens, ponto?.material);
+  if (item) return formatarVolume(item);
   const carga = comoRegistro(data.carga);
-  const volumes = primeiroTexto(ponto?.volumes, data.volumes, carga?.volumes);
-  return volumes || "—";
+  const volumes = primeiroTextoLimpo(ponto?.volumes, data.volumes, carga?.volumes);
+  return formatarVolume(volumes);
 };
 
 const resolverObservacaoPonto = (ponto: PontoOrientacaoDespacho): string =>
-  primeiroTexto(
+  primeiroTextoLimpo(
     ponto?.observacaoPonto,
     ponto?.observacao_ponto,
     ponto?.observacao,
@@ -411,13 +476,14 @@ const montarConsultaMaps = (ponto: PontoOrientacaoDespacho): string => {
   const partes = [
     extrairLogradouro(ponto),
     extrairNumero(ponto),
-    texto(ponto?.bairro),
-    texto(ponto?.cidade),
-    texto(ponto?.uf) || texto(ponto?.estado),
-    texto(ponto?.cep),
+    limparValorDespacho(ponto?.bairro),
+    limparValorDespacho(ponto?.cidade),
+    limparValorDespacho(ponto?.uf) || limparValorDespacho(ponto?.estado),
+    limparValorDespacho(ponto?.cep),
   ].filter(Boolean);
-  const consulta = partes.length > 0 ? partes.join(" ") : texto(ponto?.endereco);
-  return consulta ? encodeURIComponent(consulta) : "";
+  const consulta = partes.length > 0 ? partes.join(" ") : limparValorDespacho(ponto?.endereco);
+  if (!consulta) return "";
+  return encodeURIComponent(consulta).replace(/%20/g, "+");
 };
 
 export function gerarOrientacaoDespacho(data: DadosOrientacaoDespacho): string {
@@ -434,7 +500,7 @@ export function gerarOrientacaoDespacho(data: DadosOrientacaoDespacho): string {
   const pagamento = resolverPagamento(d);
   const status = rotuloStatusOrientacaoDespacho(primeiroTexto(d.status, d.statusOperacional));
   const observacaoGeral =
-    primeiroTexto(
+    primeiroTextoLimpo(
       d.observacoesGerais,
       d.observacaoTorre,
       d.instrucoesOperacionaisOS,
@@ -453,12 +519,12 @@ export function gerarOrientacaoDespacho(data: DadosOrientacaoDespacho): string {
   pontos.forEach((ponto, idx) => {
     const numeroParada = String(idx + 1).padStart(2, "0");
     const rotulo = rotuloTipoParada(ponto);
-    const logradouro = extrairLogradouro(ponto) || "—";
-    const numero = extrairNumero(ponto) || "—";
-    const complemento = texto(ponto?.complemento) || "—";
-    const bairro = texto(ponto?.bairro) || "—";
-    const cidade = texto(ponto?.cidade) || "—";
-    const uf = texto(ponto?.uf) || texto(ponto?.estado) || "—";
+    const logradouro = extrairLogradouro(ponto);
+    const numero = extrairNumero(ponto);
+    const complemento = limparValorDespacho(ponto?.complemento);
+    const bairro = limparValorDespacho(ponto?.bairro);
+    const cidade = limparValorDespacho(ponto?.cidade);
+    const uf = limparValorDespacho(ponto?.uf) || limparValorDespacho(ponto?.estado);
     const cep = formatarCep(ponto?.cep);
     const horario = resolverHorario(ponto);
     const procurar = resolverProcurar(ponto);
@@ -466,14 +532,22 @@ export function gerarOrientacaoDespacho(data: DadosOrientacaoDespacho): string {
     const itens = resolverItens(ponto, d);
     const observacaoPonto = resolverObservacaoPonto(ponto);
     const consultaMaps = montarConsultaMaps(ponto);
-    const rota = consultaMaps ? `https://maps.google.com/?q=${consultaMaps}` : "—";
+    const rota = consultaMaps ? `https://maps.google.com/?q=${consultaMaps}` : "Aguardando endereço";
+
+    const local = [
+      [logradouro, numero].filter(Boolean).join(", "),
+      complemento,
+    ].filter(Boolean).join(" — ");
+    const cidadeUf = [cidade, uf].filter(Boolean).join("/");
+    const blocoLocal = [bairro, cidadeUf].filter(Boolean).join(", ");
+    const localidadeLinha = [blocoLocal, cep].filter(Boolean).join(" · ");
 
     linhas.push(`PARADA ${numeroParada} — ${rotulo}`);
-    linhas.push(`Local: ${logradouro}, ${numero} — ${complemento}`);
-    linhas.push(`Bairro/UF: ${bairro}, ${cidade}/${uf} · ${cep}`);
+    linhas.push(`Local: ${local || "A confirmar"}`);
+    if (localidadeLinha) linhas.push(`Bairro/UF: ${localidadeLinha}`);
     linhas.push(`Horário: ${horario}`);
     linhas.push(`Procurar: ${procurar}`);
-    linhas.push(`${verbo}: ${itens}`);
+    if (itens) linhas.push(`${verbo}: ${itens}`);
     if (observacaoPonto) linhas.push(`Obs.: ${observacaoPonto}`);
     linhas.push(`Rota: ${rota}`);
     linhas.push("");

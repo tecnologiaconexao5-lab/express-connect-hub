@@ -1128,6 +1128,8 @@ export interface ComprovanteOSResumo {
   cliente: string;
   clienteId?: string | null;
   prestadorNome: string | null;
+  /** Telefone/WhatsApp do motorista alocado (para "Abrir WhatsApp" do despacho). */
+  prestadorTelefone?: string | null;
   placa: string | null;
   veiculoTipo: string | null;
   tipoServico?: string | null;
@@ -1345,6 +1347,20 @@ export async function buscarComprovanteOS(
 
     const primeiraEntrega = entregas[0];
     const prestadorNome = entregas.find((e) => e.prestador_nome)?.prestador_nome || null;
+    // Telefone do motorista alocado (best-effort) para o botão "Abrir WhatsApp".
+    const prestadorIdAloc = entregas.find((e) => e.prestador_id)?.prestador_id || null;
+    let prestadorTelefone: string | null = null;
+    if (prestadorIdAloc && UUID_RE.test(prestadorIdAloc)) {
+      const { data: prest } = await supabase
+        .from("prestadores")
+        .select("telefone, whatsapp")
+        .eq("id", prestadorIdAloc)
+        .maybeSingle();
+      if (prest) {
+        const reg = prest as Record<string, unknown>;
+        prestadorTelefone = texto(reg.telefone) || texto(reg.whatsapp) || null;
+      }
+    }
     const placa = texto(os?.placa_alocada) || primeiraEntrega?.veiculo_placa || null;
     const veiculoTipo = texto(os?.tipo_veiculo) || texto(os?.veiculo_alocado) || primeiraEntrega?.veiculo_tipo || null;
     const status = texto(os?.status) || primeiraEntrega?.status_operacao || "—";
@@ -1674,6 +1690,7 @@ export async function buscarComprovanteOS(
       cliente: clienteNome || "—",
       clienteId: clienteIdRaw && UUID_RE.test(clienteIdRaw) ? clienteIdRaw : null,
       prestadorNome,
+      prestadorTelefone,
       placa,
       veiculoTipo,
       tipoServico: texto(os?.tipo_operacao) || null,

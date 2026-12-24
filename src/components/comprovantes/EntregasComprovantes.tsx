@@ -44,6 +44,7 @@ import { Lightbox, type LightboxMedia } from "@/components/ui/lightbox";
 import { eventTypeToLabel } from "@/components/torre-controle/eventAdapter";
 import { formatarDataBR, formatarHoraBR } from "@/lib/formatDates";
 import { gerarOrientacaoDespacho } from "@/lib/orientacaoDespachoTemplate";
+import { obterInfoGlobal, obterClasseBadgeGlobal } from "@/components/operacao/statusGlobal";
 import DiarioOsDrawer from "@/components/operacao/DiarioOsDrawer";
 import {
   filtrarEventosDiario,
@@ -103,6 +104,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
   const [textoDespacho, setTextoDespacho] = useState("");
   const [despachoEditado, setDespachoEditado] = useState(false);
   const [copiadoDespacho, setCopiadoDespacho] = useState(false);
+  const [modoDespacho, setModoDespacho] = useState<"previa" | "editar">("previa");
   const [pontoManual, setPontoManual] = useState<PontoComprovanteOS | null>(null);
   const [dialogEnvioOpen, setDialogEnvioOpen] = useState(false);
   const [previewPdf, setPreviewPdf] = useState<{ url: string; filename: string } | null>(null);
@@ -285,7 +287,7 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
     try {
       await navigator.clipboard.writeText(textoAtual);
       setCopiadoDespacho(true);
-      toast.success("Mensagem [DESPACHO] copiada!");
+      toast.success("Despacho copiado!");
       setTimeout(() => setCopiadoDespacho(false), 2000);
     } catch {
       toast.error("Não foi possível copiar a mensagem.");
@@ -296,6 +298,28 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
     setDespachoEditado(false);
     setTextoDespacho(mensagemDespachoPadrao);
   }, [mensagemDespachoPadrao]);
+
+  const abrirWhatsAppDespacho = useCallback(() => {
+    const textoAtual = textoDespacho || mensagemDespachoPadrao;
+    if (!textoAtual) return;
+    const telefone = String(resumo?.prestadorTelefone || "").replace(/\D/g, "");
+    const url = telefone
+      ? `https://wa.me/${telefone}?text=${encodeURIComponent(textoAtual)}`
+      : `https://wa.me/?text=${encodeURIComponent(textoAtual)}`;
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }, [textoDespacho, mensagemDespachoPadrao, resumo]);
+
+  // Dados críticos pendentes no despacho (endereço/contato/CEP em falta).
+  const despachoPendente = useMemo(() => {
+    const atual = textoDespacho || mensagemDespachoPadrao;
+    if (!atual) return false;
+    if (atual.includes("A confirmar") || atual.includes("Aguardando endereço")) return true;
+    return (resumo?.pontos || []).some(
+      (p) => !p.cep || !String(p.cep).replace(/\D/g, ""),
+    );
+  }, [textoDespacho, mensagemDespachoPadrao, resumo]);
 
   const handleBaixarPDF = useCallback(async () => {
     if (!resumo || !osId) return;
@@ -545,8 +569,11 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         </div>
         <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 bg-slate-50/60">
           {resumo?.status && (
-            <Badge variant="outline" className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[10px]">
-              {resumo.status}
+            <Badge
+              variant="outline"
+              className={`text-[10px] ${obterClasseBadgeGlobal(resumo.status, "suave")}`}
+            >
+              {obterInfoGlobal(resumo.status).label}
             </Badge>
           )}
           <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 text-[10px]">
@@ -580,9 +607,12 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
       </Card>
 
       <Tabs defaultValue="comprovantes" className="flex min-h-0 flex-1 flex-col">
-        <TabsList className="grid w-full shrink-0 grid-cols-2">
+        <TabsList className="grid w-full shrink-0 grid-cols-3">
           <TabsTrigger value="comprovantes" className="gap-1.5 text-xs">
             <Camera className="w-3.5 h-3.5" /> Comprovantes & Entrega
+          </TabsTrigger>
+          <TabsTrigger value="despacho" className="gap-1.5 text-xs">
+            <MessageCircle className="w-3.5 h-3.5" /> Despacho (WhatsApp)
           </TabsTrigger>
           <TabsTrigger value="timeline" className="gap-1.5 text-xs">
             <Clock className="w-3.5 h-3.5" /> Linha do Tempo
@@ -590,59 +620,6 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
         </TabsList>
 
         <TabsContent value="comprovantes" className="mt-3 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
-          {/* PADRÃO [DESPACHO] — campo copiável/editável (Torre de Controle) */}
-          {resumo && (
-            <Card className="border shadow-sm overflow-hidden">
-              <CardHeader className="border-b bg-slate-50/60 px-4 py-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <MessageCircle className="w-4 h-4 text-[#F97316]" />
-                    <div>
-                      <CardTitle className="text-xs font-black text-slate-700 uppercase tracking-widest">
-                        [DESPACHO] — Torre de Controle (WhatsApp)
-                      </CardTitle>
-                      <CardDescription className="text-[11px] text-slate-500">
-                        Campo editável: ajuste se necessário e copie para enviar ao motorista.
-                      </CardDescription>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-[11px] font-semibold"
-                      onClick={regerarDespacho}
-                      title="Regerar o texto a partir dos dados atuais da OS"
-                    >
-                      Regerar
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="h-7 text-[11px] font-semibold gap-1 bg-[#2E1065] text-white hover:bg-[#24104f]"
-                      onClick={() => void copiarDespacho()}
-                    >
-                      {copiadoDespacho ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiadoDespacho ? "Copiado!" : "Copiar [DESPACHO]"}
-                    </Button>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="p-3">
-                <Textarea
-                  value={textoDespacho}
-                  onChange={(e) => {
-                    setTextoDespacho(e.target.value);
-                    setDespachoEditado(true);
-                  }}
-                  aria-label="Mensagem de despacho da OS"
-                  className="min-h-[280px] bg-white font-mono text-xs leading-relaxed"
-                />
-              </CardContent>
-            </Card>
-          )}
-
           {/* PONTOS DA ROTA — Coleta + Entrega 1..N (grid 2 colunas no desktop) */}
           {resumo && resumo.pontos.length > 0 && (
             <div className="space-y-3">
@@ -677,6 +654,17 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                     {copiadoPontos ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     {copiadoPontos ? "Copiado!" : "Copiar Pontos"}
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1.5 text-[11px] font-semibold border-[#F97316]/40 text-[#EA580C] hover:bg-[#F97316]/10"
+                    onClick={() => void copiarDespacho()}
+                    title="Copiar o despacho [DESPACHO] para o WhatsApp"
+                  >
+                    {copiadoDespacho ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiadoDespacho ? "Copiado!" : "Copiar Despacho"}
+                  </Button>
                 </div>
               </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -688,6 +676,113 @@ export default function EntregasComprovantes({ osId, numeroOs }: EntregasComprov
                   onExportarFotosPonto: (p) => void exportarFotos([p], rotuloNumeroOS(resumo.numero)),
                 }))}
               </div>
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="despacho" className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1">
+          {resumo ? (
+            <Card className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+              <CardHeader className="border-b border-slate-100 bg-white px-4 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-slate-500" />
+                    <div>
+                      <CardTitle className="text-xs font-black uppercase tracking-widest text-slate-700">
+                        [DESPACHO] — WhatsApp
+                      </CardTitle>
+                      <CardDescription className="text-[11px] text-slate-500">
+                        Ajuste o texto se necessário e envie ao motorista.
+                      </CardDescription>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 gap-1 bg-[#2E1065] text-[11px] font-semibold text-white hover:bg-[#24104f]"
+                      onClick={() => void copiarDespacho()}
+                    >
+                      {copiadoDespacho ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiadoDespacho ? "Copiado!" : "Copiar Despacho"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 gap-1 text-[11px] font-semibold border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                      onClick={abrirWhatsAppDespacho}
+                      title="Abrir o WhatsApp com o despacho (motorista alocado quando houver)"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" /> Abrir WhatsApp
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-[11px] font-semibold"
+                      onClick={regerarDespacho}
+                      title="Regerar o texto a partir dos dados atuais da OS"
+                    >
+                      Regerar
+                    </Button>
+                    <div className="flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setModoDespacho("previa")}
+                        className={`h-6 rounded px-2 text-[11px] font-semibold transition ${
+                          modoDespacho === "previa"
+                            ? "bg-white text-slate-800 shadow-sm"
+                            : "text-slate-500 hover:text-slate-700"
+                        }`}
+                      >
+                        Prévia
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setModoDespacho("editar")}
+                        className={`h-6 rounded px-2 text-[11px] font-semibold transition ${
+                          modoDespacho === "editar"
+                            ? "bg-white text-slate-800 shadow-sm"
+                            : "text-slate-500 hover:text-slate-700"
+                        }`}
+                      >
+                        Editar texto
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 p-3">
+                {despachoPendente && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    Complete endereço/contato antes de enviar ao motorista.
+                  </div>
+                )}
+                {modoDespacho === "previa" ? (
+                  <div className="min-h-[300px] whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50/60 p-4 font-mono text-xs leading-relaxed text-slate-800">
+                    {textoDespacho || mensagemDespachoPadrao || "Sem dados para gerar o despacho."}
+                  </div>
+                ) : (
+                  <Textarea
+                    value={textoDespacho}
+                    onChange={(e) => {
+                      setTextoDespacho(e.target.value);
+                      setDespachoEditado(true);
+                    }}
+                    aria-label="Mensagem de despacho da OS"
+                    className="min-h-[300px] bg-white font-mono text-xs leading-relaxed"
+                  />
+                )}
+                <p className="text-[10px] text-slate-400">
+                  Exibe apenas o repasse do prestador (sem receita ou margem).
+                </p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 p-8 text-center">
+              <p className="text-sm font-bold text-slate-500">Sem dados para o despacho</p>
             </div>
           )}
         </TabsContent>

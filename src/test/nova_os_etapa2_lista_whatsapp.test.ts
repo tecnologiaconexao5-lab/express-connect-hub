@@ -118,19 +118,20 @@ describe("C) Template 2 — WhatsApp padrão [DESPACHO] (Torre de Controle)", ()
 
   it("C.2 paradas com endereço completo, número e CEP", () => {
     expect(msg).toContain("PARADA 01 — COLETA");
-    expect(msg).toContain("Local: Rua das Flores, 1234 — —");
+    expect(msg).toContain("Local: Rua das Flores, 1234");
+    expect(msg).not.toContain("— —");
     expect(msg).toContain("Bairro/UF: Vila Madalena, São Paulo/SP · 01310-100");
     expect(msg).toContain("PARADA 02 — ENTREGA");
-    expect(msg).toContain("Local: Av. Paulista, 1000 — —");
+    expect(msg).toContain("Local: Av. Paulista, 1000");
     expect(msg).toContain("Bairro/UF: Bela Vista, São Paulo/SP · 01310-100");
   });
 
   it("C.3 links do Google Maps incluem número, bairro, cidade, UF e CEP", () => {
     expect(msg).toContain(
-      "Rota: https://maps.google.com/?q=Rua%20das%20Flores%201234%20Vila%20Madalena%20S%C3%A3o%20Paulo%20SP%2001310-100",
+      "Rota: https://maps.google.com/?q=Rua+das+Flores+1234+Vila+Madalena+S%C3%A3o+Paulo+SP+01310-100",
     );
     expect(msg).toContain(
-      "Rota: https://maps.google.com/?q=Av.%20Paulista%201000%20Bela%20Vista%20S%C3%A3o%20Paulo%20SP%2001310-100",
+      "Rota: https://maps.google.com/?q=Av.+Paulista+1000+Bela+Vista+S%C3%A3o+Paulo+SP+01310-100",
     );
   });
 
